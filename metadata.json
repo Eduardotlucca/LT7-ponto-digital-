@@ -1,0 +1,6 @@
+{
+  "name": "Ponto Digital",
+  "description": "Sistema profissional de controlo de assiduidade e jornada de trabalho para empresas em Portugal.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

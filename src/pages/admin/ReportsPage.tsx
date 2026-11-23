@@ -1,0 +1,438 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { BarChart3, Download, Euro, Eye, FileText, Loader2, Plus } from 'lucide-react';
+import {
+  collection,
+  doc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+} from 'firebase/firestore';
+import { PageHeader } from '../../components/common/PageHeader';
+import { PdfPreviewModal } from '../../components/reports/PdfPreviewModal';
+import { db, handleFirestoreError } from '../../config/firebase';
+import { useAuth } from '../../contexts/AuthContext';
+import { apiRequest } from '../../services/api';
+import { recordAuditEntry } from '../../services/audit';
+import {
+  EmployeeRecord,
+  OperationType,
+  ReportRecord,
+  ScheduleRecord,
+  TimeEntryRecord,
+  WorkplaceRecord,
+} from '../../types/domain';
+import { formatCurrencyEUR } from '../../utils/formatters';
+import {
+  buildMonthlyReportData,
+  getCurrentLisbonMonthInputValue,
+  monthInputToPeriodLabel,
+  MonthlyReportData,
+} from '../../utils/monthlyReport';
+import { generateMonthlyReportPdf } from '../../utils/pdfReportGenerator';
+
+interface PdfPreviewState {
+  title: string;
+  periodLabel: string;
+  filename: string;
+  blobUrl: string;
+  summary: MonthlyReportData;
+}
+
+export function ReportsPage() {
+  const { profile, company } = useAuth();
+  const [reports, setReports] = useState<ReportRecord[]>([]);
+  const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
+  const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentLisbonMonthInputValue);
+  const [selectedEmployeeUid, setSelectedEmployeeUid] = useState<string>('ALL');
+  const [loading, setLoading] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [openingReportId, setOpeningReportId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [pdfPreview, setPdfPreview] = useState<PdfPreviewState | null>(null);
+
+  const revokePreviewUrl = useCallback((url?: string | null) => {
+    if (url) {
+      URL.revokeObjectURL(url);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pdfPreview?.blobUrl) {
+        URL.revokeObjectURL(pdfPreview.blobUrl);
+      }
+    };
+  }, [pdfPreview?.blobUrl]);
+
+  const loadReportsAndEmployees = useCallback(async () => {
+    if (!profile?.companyId || !profile.uid) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const scopeConstraint =
+        profile.role === 'SUPERADMIN'
+          ? where('companyId', '==', profile.companyId)
+          : where('adminUids', 'array-contains', profile.uid);
+
+      const [reportsSnap, employeesSnap] = await Promise.all([
+        getDocs(query(collection(db, 'reports'), scopeConstraint)),
+        getDocs(query(collection(db, 'employees'), scopeConstraint)),
+      ]);
+
+      const reportList = reportsSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as ReportRecord)
+        .filter((r) => r.companyId === profile.companyId)
+        .reverse();
+      setReports(reportList);
+
+      const empList = employeesSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
+        .filter((e) => e.companyId === profile.companyId)
+        .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'));
+      setEmployees(empList);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'reports');
+    } finally {
+      setLoading(false);
+    }
+  }, [profile?.companyId, profile?.role, profile?.uid]);
+
+  useEffect(() => {
+    void loadReportsAndEmployees();
+  }, [loadReportsAndEmployees]);
+
+  const buildPdfForPeriod = useCallback(
+    async (title: string, periodLabel: string, filterEmployeeUid?: string | null) => {
+      if (!profile?.companyId || !profile.uid || !company) {
+        throw new Error('Selecione uma empresa ativa para gerar o relatório PDF.');
+      }
+
+      const scopeConstraint =
+        profile.role === 'SUPERADMIN'
+          ? where('companyId', '==', profile.companyId)
+          : where('adminUids', 'array-contains', profile.uid);
+
+      const [entriesSnap, empSnap, schedSnap, wpSnap] = await Promise.all([
+        getDocs(query(collection(db, 'timeEntries'), scopeConstraint)),
+        getDocs(query(collection(db, 'employees'), scopeConstraint)),
+        getDocs(query(collection(db, 'schedules'), scopeConstraint)),
+        getDocs(query(collection(db, 'workplaces'), scopeConstraint)),
+      ]);
+
+      const entries = entriesSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord)
+        .filter((item) => item.companyId === profile.companyId);
+      const empList = empSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
+        .filter((item) => item.companyId === profile.companyId);
+      const schedList = schedSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as ScheduleRecord)
+        .filter((item) => item.companyId === profile.companyId);
+      const wpList = wpSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as WorkplaceRecord)
+        .filter((item) => item.companyId === profile.companyId);
+
+      const summary = buildMonthlyReportData({
+        company,
+        periodLabel,
+        entries,
+        employees: empList,
+        schedules: schedList,
+        workplaces: wpList,
+        filterEmployeeUid: filterEmployeeUid ?? null,
+      });
+
+      const generated = generateMonthlyReportPdf(title, summary);
+      return { generated, summary };
+    },
+    [company, profile?.companyId, profile?.role, profile?.uid]
+  );
+
+  const handleOpenReport = async (rep: ReportRecord, downloadOnly = false) => {
+    setActionError(null);
+    setOpeningReportId(rep.id);
+    try {
+      const { generated, summary } = await buildPdfForPeriod(
+        rep.title,
+        rep.periodLabel,
+        rep.employeeUid ?? null
+      );
+
+      if (downloadOnly) {
+        const anchor = document.createElement('a');
+        anchor.href = generated.blobUrl;
+        anchor.download = generated.filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(generated.blobUrl), 10000);
+      } else {
+        setPdfPreview((prev) => {
+          revokePreviewUrl(prev?.blobUrl);
+          return {
+            title: rep.title,
+            periodLabel: rep.periodLabel,
+            filename: generated.filename,
+            blobUrl: generated.blobUrl,
+            summary,
+          };
+        });
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Não foi possível abrir o PDF.');
+    } finally {
+      setOpeningReportId(null);
+    }
+  };
+
+  const handleGenerateMonthlyPdf = async () => {
+    if (!profile?.companyId || !company) return;
+    setActionError(null);
+    setCreating(true);
+    try {
+      const periodLabel = monthInputToPeriodLabel(selectedMonth);
+      const targetEmp =
+        selectedEmployeeUid !== 'ALL'
+          ? employees.find((e) => e.uid === selectedEmployeeUid) ?? null
+          : null;
+      const filterUid = targetEmp && !targetEmp.uid.startsWith('pendente-') ? targetEmp.uid : null;
+      const reportTitle = targetEmp
+        ? `Mapa Mensal de Ponto — ${targetEmp.fullName} (${periodLabel})`
+        : `Mapa Mensal de Assiduidade — ${periodLabel}`;
+
+      const prepared = await apiRequest<{
+        title: string;
+        periodLabel: string;
+        format: 'PDF';
+        status: 'PREPARADO' | 'GERADO';
+      }>('/api/reports/blueprint', {
+        method: 'POST',
+        body: JSON.stringify({
+          companyId: profile.companyId,
+          title: reportTitle.slice(0, 140),
+          periodLabel,
+        }),
+      });
+
+      const adminUids = company.adminUids.includes(profile.uid)
+        ? company.adminUids
+        : [...company.adminUids, profile.uid].slice(0, 10);
+
+      const reportRef = doc(collection(db, 'reports'));
+      await setDoc(reportRef, {
+        companyId: profile.companyId,
+        employeeUid: filterUid,
+        title: prepared.title,
+        periodLabel: prepared.periodLabel,
+        format: prepared.format,
+        status: 'GERADO',
+        requestedByUid: profile.uid,
+        adminUids,
+        createdAt: serverTimestamp(),
+      });
+
+      await recordAuditEntry({
+        companyId: profile.companyId,
+        actorUid: profile.uid,
+        actorRole: profile.role,
+        action: 'RELATORIO_PDF_GERADO',
+        targetCollection: 'reports',
+        targetId: reportRef.id,
+        summary: `Relatório mensal PDF gerado para ${prepared.periodLabel}${targetEmp ? ` (${targetEmp.fullName})` : ''}.`.slice(
+          0,
+          290
+        ),
+        adminUids,
+      });
+
+      const { generated, summary } = await buildPdfForPeriod(
+        prepared.title,
+        prepared.periodLabel,
+        filterUid
+      );
+      setPdfPreview((prev) => {
+        revokePreviewUrl(prev?.blobUrl);
+        return {
+          title: prepared.title,
+          periodLabel: prepared.periodLabel,
+          filename: generated.filename,
+          blobUrl: generated.blobUrl,
+          summary,
+        };
+      });
+
+      await loadReportsAndEmployees();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Erro ao gerar relatório mensal PDF.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const normalRate =
+    typeof company?.normalHourlyRateEur === 'number' ? company.normalHourlyRateEur : 8.5;
+  const overtimeRate =
+    typeof company?.overtimeHourlyRateEur === 'number' ? company.overtimeHourlyRateEur : 12.75;
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="Relatórios mensais PDF"
+        subtitle="Apuramento automático de horas normais, horas extras e totais em EUR com abertura imediata em PDF."
+        actions={
+          <button
+            type="button"
+            disabled={creating || !company}
+            onClick={() => void handleGenerateMonthlyPdf()}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+          >
+            {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+            <span>{creating ? 'A gerar PDF...' : 'Gerar e abrir PDF mensal'}</span>
+          </button>
+        }
+      />
+
+      {/* Parâmetros de apuramento e taxas da empresa */}
+      <div className="grid gap-4 rounded-2xl border border-slate-200 bg-white p-5 lg:grid-cols-3">
+        <div>
+          <label className="text-xs font-semibold text-slate-700">Mês / Ano do relatório</label>
+          <input
+            type="month"
+            value={selectedMonth}
+            onChange={(e) => setSelectedMonth(e.target.value)}
+            className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+          />
+        </div>
+
+        <div>
+          <label className="text-xs font-semibold text-slate-700">Âmbito de colaboradores</label>
+          <select
+            value={selectedEmployeeUid}
+            onChange={(e) => setSelectedEmployeeUid(e.target.value)}
+            className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500"
+          >
+            <option value="ALL">Toda a empresa</option>
+            {employees
+              .filter((e) => !e.uid.startsWith('pendente-'))
+              .map((emp) => (
+                <option key={emp.id} value={emp.uid}>
+                  {emp.fullName}
+                </option>
+              ))}
+          </select>
+        </div>
+
+        <div className="flex flex-col justify-between rounded-xl border border-indigo-100 bg-indigo-50/50 px-4 py-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+              <Euro className="h-3.5 w-3.5 text-indigo-600" />
+              Valores hora da empresa
+            </span>
+            <Link
+              to="/admin/configuracoes"
+              className="text-[11px] font-semibold text-indigo-700 hover:underline"
+            >
+              Alterar valores
+            </Link>
+          </div>
+          <p className="mt-1 text-xs text-slate-600 tabular-nums">
+            Hora normal: <strong className="text-slate-900">{formatCurrencyEUR(normalRate)}/h</strong>{' '}
+            · Hora extra:{' '}
+            <strong className="text-amber-700">{formatCurrencyEUR(overtimeRate)}/h</strong>
+          </p>
+        </div>
+      </div>
+
+      {actionError && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          {actionError}
+        </div>
+      )}
+
+      <div className="rounded-2xl border border-slate-200 bg-white">
+        {loading ? (
+          <div className="flex items-center gap-2 p-6 text-sm text-slate-500">
+            <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+            <span>A carregar relatórios...</span>
+          </div>
+        ) : reports.length === 0 ? (
+          <div className="flex flex-col items-center justify-center p-10 text-center">
+            <BarChart3 className="h-8 w-8 text-slate-300" />
+            <p className="mt-2 text-sm font-semibold text-slate-700">Sem relatórios gerados</p>
+            <p className="mt-1 text-xs text-slate-500">
+              Selecione o mês acima e clique em &ldquo;Gerar e abrir PDF mensal&rdquo; para calcular horas normais, extras e abrir o documento.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {reports.map((rep) => {
+              const isBusy = openingReportId === rep.id;
+              return (
+                <div
+                  key={rep.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-6 py-4"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                      <FileText className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold text-slate-900">{rep.title}</p>
+                      <p className="text-xs text-slate-500">
+                        Período {rep.periodLabel} · Formato {rep.format} ·{' '}
+                        <span className="font-semibold text-emerald-700">{rep.status}</span>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleOpenReport(rep, false)}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
+                    >
+                      {isBusy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" />
+                      )}
+                      <span>Abrir PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleOpenReport(rep, true)}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Descarregar</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <PdfPreviewModal
+        isOpen={Boolean(pdfPreview)}
+        title={pdfPreview?.title ?? ''}
+        periodLabel={pdfPreview?.periodLabel ?? ''}
+        filename={pdfPreview?.filename ?? 'relatorio.pdf'}
+        blobUrl={pdfPreview?.blobUrl ?? null}
+        summary={pdfPreview?.summary ?? null}
+        onClose={() => {
+          revokePreviewUrl(pdfPreview?.blobUrl);
+          setPdfPreview(null);
+        }}
+      />
+    </div>
+  );
+}

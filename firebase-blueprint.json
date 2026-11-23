@@ -1,0 +1,381 @@
+{
+  "entities": {
+    "Plan": {
+      "title": "Plan",
+      "description": "Plano de subscrição SaaS em EUR para empresas clientes do Ponto Digital.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "monthlyPriceEur": { "type": "number" },
+        "maxEmployees": { "type": "number" },
+        "features": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "monthlyPriceEur", "maxEmployees", "features", "active", "createdAt", "updatedAt"]
+    },
+    "GlobalSetting": {
+      "title": "GlobalSetting",
+      "description": "Parâmetros globais da plataforma Ponto Digital.",
+      "type": "object",
+      "properties": {
+        "defaultTimezone": { "type": "string", "maxLength": 40 },
+        "defaultCurrency": { "type": "string", "maxLength": 10 },
+        "auditRetentionDays": { "type": "number" },
+        "requireGpsByDefault": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["defaultTimezone", "defaultCurrency", "auditRetentionDays", "requireGpsByDefault", "updatedByUid", "updatedAt"]
+    },
+    "Invitation": {
+      "title": "Invitation",
+      "description": "Convite de acesso associado a um e-mail verificado, papel e empresa.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "role": { "type": "string", "enum": ["ADMINISTRADOR", "FUNCIONARIO"], "maxLength": 20 },
+        "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "jobTitle": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["PENDENTE", "ACEITE"], "maxLength": 20 },
+        "adminUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "fullName", "role", "companyId", "status", "adminUids", "createdAt", "updatedAt"]
+    },
+    "Company": {
+      "title": "Company",
+      "description": "Empresa cliente isolada por companyId na arquitetura multiempresa.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "nif": { "type": "string", "pattern": "^[0-9]{9}$", "maxLength": 9 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 200 },
+        "postalCode": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{3}$", "maxLength": 8 },
+        "city": { "type": "string", "maxLength": 80 },
+        "timezone": { "type": "string", "maxLength": 40 },
+        "currency": { "type": "string", "maxLength": 10 },
+        "planId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["ATIVA", "SUSPENSA", "TRIAL"], "maxLength": 20 },
+        "requireGpsOnClock": { "type": "boolean" },
+        "maxGpsAccuracyMeters": { "type": "number" },
+        "pushRemindersEnabled": { "type": "boolean" },
+        "reminderGraceMinutes": { "type": "number" },
+        "toleranceMinutes": { "type": "number" },
+        "normalHourlyRateEur": { "type": "number" },
+        "overtimeHourlyRateEur": { "type": "number" },
+        "workplaceIds": { "type": "array" },
+        "adminUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "nif", "email", "phone", "address", "postalCode", "city", "timezone", "currency", "planId", "status", "requireGpsOnClock", "toleranceMinutes", "adminUids", "createdAt", "updatedAt"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Conta de utilizador autenticada com perfil RBAC e associação a empresa.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "role": { "type": "string", "enum": ["SUPERADMIN", "ADMINISTRADOR", "FUNCIONARIO"], "maxLength": 20 },
+        "companyId": { "type": "string", "maxLength": 128 },
+        "jobTitle": { "type": "string", "maxLength": 100 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "email", "role", "active", "createdAt", "updatedAt"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Ficha de funcionário associada a uma empresa.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "nif": { "type": "string", "pattern": "^[0-9]{9}$", "maxLength": 9 },
+        "jobTitle": { "type": "string", "maxLength": 100 },
+        "department": { "type": "string", "maxLength": 100 },
+        "scheduleId": { "type": "string", "maxLength": 128 },
+        "workplaceId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["ATIVO", "INATIVO"], "maxLength": 20 },
+        "adminUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "uid", "fullName", "status", "adminUids", "createdAt", "updatedAt"]
+    },
+    "Workplace": {
+      "title": "Workplace",
+      "description": "Local de trabalho da empresa preparado para perímetro GPS.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 200 },
+        "postalCode": { "type": "string", "maxLength": 16 },
+        "city": { "type": "string", "maxLength": 80 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "radiusMeters": { "type": "number" },
+        "active": { "type": "boolean" },
+        "adminUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "name", "radiusMeters", "active", "adminUids", "createdAt", "updatedAt"]
+    },
+    "Schedule": {
+      "title": "Schedule",
+      "description": "Jornada e horário de trabalho configurado pela empresa.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "startTime": { "type": "string", "maxLength": 10 },
+        "endTime": { "type": "string", "maxLength": 10 },
+        "breakMinutes": { "type": "number" },
+        "dailyMinutes": { "type": "number" },
+        "workDays": { "type": "array" },
+        "active": { "type": "boolean" },
+        "adminUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "name", "startTime", "endTime", "breakMinutes", "dailyMinutes", "workDays", "active", "adminUids", "createdAt", "updatedAt"]
+    },
+    "TimeEntry": {
+      "title": "TimeEntry",
+      "description": "Registo de ponto imutável associado a funcionário e empresa, preparado para GPS.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 140 },
+        "type": { "type": "string", "enum": ["ENTRADA", "PAUSA_INICIO", "PAUSA_FIM", "SAIDA"], "maxLength": 24 },
+        "recordedAtIso": { "type": "string", "maxLength": 40 },
+        "timezone": { "type": "string", "maxLength": 40 },
+        "source": { "type": "string", "enum": ["PWA", "PAINEL"], "maxLength": 20 },
+        "gpsStatus": { "type": "string", "enum": ["VALIDADO_PERIMETRO", "CAPTURADO", "DISPENSA_GPS", "PENDENTE_MODULO_GPS", "INDISPONIVEL"], "maxLength": 30 },
+        "gpsCapturedAtIso": { "type": "string", "maxLength": 40 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "accuracyMeters": { "type": "number" },
+        "workplaceId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "workplaceName": { "type": "string", "maxLength": 120 },
+        "distanceMeters": { "type": "number" },
+        "geofenceRadiusMeters": { "type": "number" },
+        "geofenceStatus": { "type": "string", "enum": ["DENTRO_PERIMETRO", "FORA_PERIMETRO", "SEM_PERIMETRO_ATIVO"], "maxLength": 30 },
+        "verificationMethod": { "type": "string", "enum": ["BIOMETRIA_WEBAUTHN", "SESSAO_PADRAO"], "maxLength": 30 },
+        "biometricCredentialId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "biometricVerifiedAtIso": { "type": "string", "maxLength": 40 },
+        "integrityHash": { "type": "string", "maxLength": 128 },
+        "adminUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "employeeUid", "employeeName", "type", "recordedAtIso", "timezone", "source", "gpsStatus", "integrityHash", "adminUids", "createdAt"]
+    },
+    "Occurrence": {
+      "title": "Occurrence",
+      "description": "Ocorrência laboral (férias, falta justificada, atraso, baixa) associada a empresa.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 140 },
+        "type": { "type": "string", "enum": ["FERIAS", "FALTA_JUSTIFICADA", "ATRASO", "BAIXA_MEDICA", "OUTRO"], "maxLength": 30 },
+        "dateLabel": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["PENDENTE", "APROVADA", "REJEITADA"], "maxLength": 20 },
+        "adminUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "employeeUid", "employeeName", "type", "dateLabel", "notes", "status", "adminUids", "createdAt", "updatedAt"]
+    },
+    "Timesheet": {
+      "title": "Timesheet",
+      "description": "Espelho de ponto mensal por funcionário e empresa.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 140 },
+        "periodLabel": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["ABERTO", "FECHADO", "ASSINADO"], "maxLength": 20 },
+        "adminUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "employeeUid", "employeeName", "periodLabel", "status", "adminUids", "createdAt", "updatedAt"]
+    },
+    "Signature": {
+      "title": "Signature",
+      "description": "Registo preparado para assinatura digital do funcionário e responsável da empresa.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "timesheetId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 140 },
+        "periodLabel": { "type": "string", "maxLength": 40 },
+        "employeeSigned": { "type": "boolean" },
+        "employerSigned": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["AGUARDA_FUNCIONARIO", "AGUARDA_EMPRESA", "CONCLUIDA"], "maxLength": 30 },
+        "adminUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "timesheetId", "employeeUid", "employeeName", "periodLabel", "employeeSigned", "employerSigned", "status", "adminUids", "createdAt", "updatedAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Metadados de estrutura preparada para geração de relatórios PDF.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeUid": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 140 },
+        "periodLabel": { "type": "string", "maxLength": 40 },
+        "format": { "type": "string", "enum": ["PDF"], "maxLength": 10 },
+        "status": { "type": "string", "enum": ["PREPARADO", "GERADO"], "maxLength": 20 },
+        "requestedByUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "adminUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "title", "periodLabel", "format", "status", "requestedByUid", "adminUids", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Trilha de auditoria imutável append-only.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "actorRole": { "type": "string", "enum": ["SUPERADMIN", "ADMINISTRADOR", "FUNCIONARIO"], "maxLength": 20 },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetCollection": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "adminUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorRole", "action", "targetCollection", "targetId", "summary", "adminUids", "createdAt"]
+    },
+    "BiometricCredential": {
+      "title": "BiometricCredential",
+      "description": "Credencial WebAuthn (Face ID / Touch ID / Biometria do dispositivo) vinculada ao utilizador e empresa.",
+      "type": "object",
+      "properties": {
+        "credentialId": { "type": "string", "minLength": 8, "maxLength": 512 },
+        "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "ownerUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "publicKeySpki": { "type": "string", "minLength": 32, "maxLength": 1024 },
+        "algorithm": { "type": "number" },
+        "deviceLabel": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "lastUsedAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["credentialId", "companyId", "ownerUid", "publicKeySpki", "algorithm", "deviceLabel", "lastUsedAtIso", "createdAt", "updatedAt"]
+    },
+    "PushSubscription": {
+      "title": "PushSubscription",
+      "description": "Subscrição Web Push PWA de um colaborador para lembretes de marcação de ponto.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "ownerUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "endpoint": { "type": "string", "minLength": 10, "maxLength": 2048 },
+        "p256dh": { "type": "string", "minLength": 10, "maxLength": 512 },
+        "auth": { "type": "string", "minLength": 10, "maxLength": 256 },
+        "vapidPublicKey": { "type": "string", "minLength": 20, "maxLength": 256 },
+        "deviceLabel": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "enabled": { "type": "boolean" },
+        "adminUids": { "type": "array" },
+        "lastNotifiedAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "ownerUid", "employeeName", "endpoint", "p256dh", "auth", "vapidPublicKey", "deviceLabel", "enabled", "adminUids", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/plans/{planId}": {
+      "schema": { "$ref": "#/entities/Plan" },
+      "description": "Planos SaaS disponíveis na plataforma."
+    },
+    "/globalSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/GlobalSetting" },
+      "description": "Configurações globais geridas pelo Superadministrador."
+    },
+    "/invitations/{inviteId}": {
+      "schema": { "$ref": "#/entities/Invitation" },
+      "description": "Convites de utilizador indexados por hash/hex do e-mail."
+    },
+    "/companies/{companyId}": {
+      "schema": { "$ref": "#/entities/Company" },
+      "description": "Empresas clientes com isolamento multiempresa."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Perfis de utilizadores e papéis de acesso."
+    },
+    "/employees/{employeeId}": {
+      "schema": { "$ref": "#/entities/Employee" },
+      "description": "Funcionários associados a cada empresa."
+    },
+    "/workplaces/{workplaceId}": {
+      "schema": { "$ref": "#/entities/Workplace" },
+      "description": "Locais de trabalho preparados para perímetro GPS."
+    },
+    "/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/Schedule" },
+      "description": "Jornadas e horários configurados por empresa."
+    },
+    "/timeEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/TimeEntry" },
+      "description": "Registos de ponto imutáveis."
+    },
+    "/occurrences/{occurrenceId}": {
+      "schema": { "$ref": "#/entities/Occurrence" },
+      "description": "Ocorrências e justificações associadas à empresa."
+    },
+    "/timesheets/{timesheetId}": {
+      "schema": { "$ref": "#/entities/Timesheet" },
+      "description": "Espelhos de ponto mensais."
+    },
+    "/signatures/{signatureId}": {
+      "schema": { "$ref": "#/entities/Signature" },
+      "description": "Assinaturas de espelhos de ponto."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Report" },
+      "description": "Estrutura preparada para geração de relatórios PDF."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Trilha de auditoria append-only."
+    },
+    "/biometricCredentials/{credDocId}": {
+      "schema": { "$ref": "#/entities/BiometricCredential" },
+      "description": "Credenciais biométricas WebAuthn (Face ID / Touch ID) associadas a colaboradores."
+    },
+    "/pushSubscriptions/{subDocId}": {
+      "schema": { "$ref": "#/entities/PushSubscription" },
+      "description": "Subscrições Web Push PWA de colaboradores para lembretes de marcação de ponto."
+    }
+  }
+}

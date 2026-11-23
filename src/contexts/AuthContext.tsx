@@ -1,0 +1,449 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  User,
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
+import {
+  arrayUnion,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { auth, db, googleProvider, handleFirestoreError } from '../config/firebase';
+import { apiRequest } from '../services/api';
+import {
+  CompanyRecord,
+  EmployeeRecord,
+  OperationType,
+  UserProfileRecord,
+} from '../types/domain';
+
+const SUPERADMIN_EMAIL = 'lucas.torres9158@gmail.com';
+const SUPERADMIN_COMPANY_STORAGE_KEY = 'pd_superadmin_company_id';
+
+interface AuthContextValue {
+  firebaseUser: User | null;
+  profile: UserProfileRecord | null;
+  company: CompanyRecord | null;
+  employeeRecord: EmployeeRecord | null;
+  isSuperadmin: boolean;
+  availableCompanies: CompanyRecord[];
+  selectedCompanyId: string | null;
+  selectCompany: (companyId: string) => void;
+  reloadCompanies: () => Promise<void>;
+  loading: boolean;
+  authError: string | null;
+  loginWithGoogle: () => Promise<void>;
+  loginWithEmail: (email: string, password: string) => Promise<void>;
+  recoverPassword: (email: string) => Promise<void>;
+  logout: () => Promise<void>;
+  refreshSession: () => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+async function seedDefaultPlatformData(superadminUid: string): Promise<void> {
+  const plansSnap = await getDocs(collection(db, 'plans'));
+  if (plansSnap.empty) {
+    const defaultPlans = [
+      {
+        id: 'starter',
+        name: 'Starter',
+        monthlyPriceEur: 29,
+        maxEmployees: 15,
+        features: ['Até 15 funcionários', 'PWA mobile e painel web', 'Auditoria base'],
+        active: true,
+      },
+      {
+        id: 'profissional',
+        name: 'Profissional',
+        monthlyPriceEur: 69,
+        maxEmployees: 60,
+        features: ['Até 60 funcionários', 'Locais com perímetro GPS', 'Relatórios PDF e assinaturas'],
+        active: true,
+      },
+      {
+        id: 'enterprise',
+        name: 'Enterprise',
+        monthlyPriceEur: 149,
+        maxEmployees: 250,
+        features: ['Até 250 funcionários', 'Múltiplas sedes', 'Suporte prioritário PT-PT'],
+        active: true,
+      },
+    ];
+
+    for (const plan of defaultPlans) {
+      await setDoc(doc(db, 'plans', plan.id), {
+        name: plan.name,
+        monthlyPriceEur: plan.monthlyPriceEur,
+        maxEmployees: plan.maxEmployees,
+        features: plan.features,
+        active: plan.active,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  const settingsRef = doc(db, 'globalSettings', 'default');
+  const settingsSnap = await getDoc(settingsRef);
+  if (!settingsSnap.exists()) {
+    await setDoc(settingsRef, {
+      defaultTimezone: 'Europe/Lisbon',
+      defaultCurrency: 'EUR',
+      auditRetentionDays: 1825,
+      requireGpsByDefault: true,
+      updatedByUid: superadminUid,
+      updatedAt: serverTimestamp(),
+    });
+  }
+}
+
+function getStoredSuperadminCompanyId(): string | null {
+  try {
+    return window.localStorage.getItem(SUPERADMIN_COMPANY_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function setStoredSuperadminCompanyId(companyId: string | null): void {
+  try {
+    if (companyId) {
+      window.localStorage.setItem(SUPERADMIN_COMPANY_STORAGE_KEY, companyId);
+    } else {
+      window.localStorage.removeItem(SUPERADMIN_COMPANY_STORAGE_KEY);
+    }
+  } catch {
+    // Ignorar erros de armazenamento privado
+  }
+}
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [rawProfile, setRawProfile] = useState<UserProfileRecord | null>(null);
+  const [memberCompany, setMemberCompany] = useState<CompanyRecord | null>(null);
+  const [availableCompanies, setAvailableCompanies] = useState<CompanyRecord[]>([]);
+  const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(() =>
+    getStoredSuperadminCompanyId()
+  );
+  const [myEmployeeDocs, setMyEmployeeDocs] = useState<EmployeeRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const fetchAllCompaniesForSuperadmin = useCallback(async (preferredId?: string | null) => {
+    const snap = await getDocs(collection(db, 'companies'));
+    const list = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }) as CompanyRecord)
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-PT'));
+
+    setAvailableCompanies(list);
+
+    const candidateId = preferredId ?? getStoredSuperadminCompanyId();
+    const matched = candidateId ? list.find((c) => c.id === candidateId) : undefined;
+    const fallback = list.find((c) => c.status === 'ATIVA') ?? list[0] ?? null;
+    const nextId = matched?.id ?? fallback?.id ?? null;
+
+    setSelectedCompanyId(nextId);
+    setStoredSuperadminCompanyId(nextId);
+  }, []);
+
+  const loadUserContext = useCallback(
+    async (user: User | null) => {
+      if (!user) {
+        setRawProfile(null);
+        setMemberCompany(null);
+        setAvailableCompanies([]);
+        setMyEmployeeDocs([]);
+        setAuthError(null);
+        setLoading(false);
+        return;
+      }
+
+      setLoading(true);
+      setAuthError(null);
+
+      try {
+        // Validação de token no backend Node.js
+        await apiRequest('/api/auth/verify-session', { method: 'POST' });
+
+        const emailLower = (user.email ?? '').trim().toLowerCase();
+        const userRef = doc(db, 'users', user.uid);
+        let userSnap = await getDoc(userRef);
+
+        // Arranque automático para Superadministrador ou reivindicação de convite verificado
+        if (!userSnap.exists()) {
+          if (emailLower === SUPERADMIN_EMAIL && user.emailVerified) {
+            await setDoc(userRef, {
+              uid: user.uid,
+              fullName: user.displayName?.trim() || 'Superadministrador',
+              email: emailLower,
+              role: 'SUPERADMIN',
+              companyId: null,
+              jobTitle: 'Administração Global',
+              active: true,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            await seedDefaultPlatformData(user.uid);
+            userSnap = await getDoc(userRef);
+          } else if (emailLower && user.emailVerified) {
+            const inviteRef = doc(db, 'invitations', emailLower);
+            const inviteSnap = await getDoc(inviteRef);
+            if (inviteSnap.exists() && inviteSnap.data().status === 'PENDENTE') {
+              const invite = inviteSnap.data() as {
+                fullName: string;
+                role: 'ADMINISTRADOR' | 'FUNCIONARIO';
+                companyId: string;
+                jobTitle?: string;
+              };
+
+              await setDoc(userRef, {
+                uid: user.uid,
+                fullName: invite.fullName,
+                email: emailLower,
+                role: invite.role,
+                companyId: invite.companyId,
+                ...(invite.jobTitle ? { jobTitle: invite.jobTitle } : {}),
+                active: true,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+
+              if (invite.role === 'ADMINISTRADOR') {
+                await updateDoc(doc(db, 'companies', invite.companyId), {
+                  adminUids: arrayUnion(user.uid),
+                  updatedAt: serverTimestamp(),
+                });
+              } else if (invite.role === 'FUNCIONARIO') {
+                const empSnap = await getDocs(
+                  query(collection(db, 'employees'), where('email', '==', emailLower))
+                );
+                for (const empDoc of empSnap.docs) {
+                  await updateDoc(empDoc.ref, {
+                    uid: user.uid,
+                    updatedAt: serverTimestamp(),
+                  });
+                }
+              }
+
+              await updateDoc(inviteRef, {
+                status: 'ACEITE',
+                updatedAt: serverTimestamp(),
+              });
+
+              userSnap = await getDoc(userRef);
+            }
+          }
+        }
+
+        if (!userSnap.exists()) {
+          setRawProfile(null);
+          setMemberCompany(null);
+          setAvailableCompanies([]);
+          setMyEmployeeDocs([]);
+          setAuthError(
+            'Esta conta ainda não tem convite ativo no Ponto Digital. Solicite acesso ao administrador da sua empresa.'
+          );
+          return;
+        }
+
+        const loadedProfile = userSnap.data() as UserProfileRecord;
+        if (!loadedProfile.active) {
+          setRawProfile(null);
+          setMemberCompany(null);
+          setAvailableCompanies([]);
+          setMyEmployeeDocs([]);
+          setAuthError('A sua conta encontra-se desativada. Contacte o administrador.');
+          return;
+        }
+
+        setRawProfile(loadedProfile);
+
+        if (loadedProfile.role === 'SUPERADMIN') {
+          await seedDefaultPlatformData(user.uid);
+          await fetchAllCompaniesForSuperadmin();
+          setMemberCompany(null);
+
+          try {
+            const empSnap = await getDocs(
+              query(collection(db, 'employees'), where('uid', '==', user.uid))
+            );
+            setMyEmployeeDocs(
+              empSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
+            );
+          } catch {
+            setMyEmployeeDocs([]);
+          }
+        } else {
+          setAvailableCompanies([]);
+          if (loadedProfile.companyId) {
+            const companyPath = `companies/${loadedProfile.companyId}`;
+            try {
+              const companySnap = await getDoc(doc(db, 'companies', loadedProfile.companyId));
+              setMemberCompany(
+                companySnap.exists()
+                  ? ({ id: companySnap.id, ...companySnap.data() } as CompanyRecord)
+                  : null
+              );
+            } catch (err) {
+              handleFirestoreError(err, OperationType.GET, companyPath);
+            }
+
+            if (loadedProfile.role === 'FUNCIONARIO') {
+              try {
+                const empSnap = await getDocs(
+                  query(collection(db, 'employees'), where('uid', '==', user.uid))
+                );
+                setMyEmployeeDocs(
+                  empSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
+                );
+              } catch (err) {
+                handleFirestoreError(err, OperationType.LIST, 'employees');
+              }
+            } else {
+              setMyEmployeeDocs([]);
+            }
+          } else {
+            setMemberCompany(null);
+            setMyEmployeeDocs([]);
+          }
+        }
+      } catch (err) {
+        setRawProfile(null);
+        setMemberCompany(null);
+        setAvailableCompanies([]);
+        setMyEmployeeDocs([]);
+        setAuthError(
+          err instanceof Error ? err.message : 'Não foi possível validar a sessão.'
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [fetchAllCompaniesForSuperadmin]
+  );
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      void loadUserContext(user);
+    });
+    return () => unsubscribe();
+  }, [loadUserContext]);
+
+  const isSuperadmin = rawProfile?.role === 'SUPERADMIN';
+
+  const activeSuperadminCompany = useMemo(() => {
+    if (!isSuperadmin) return null;
+    if (availableCompanies.length === 0) return null;
+    return (
+      availableCompanies.find((c) => c.id === selectedCompanyId) ??
+      availableCompanies[0] ??
+      null
+    );
+  }, [availableCompanies, isSuperadmin, selectedCompanyId]);
+
+  const company = isSuperadmin ? activeSuperadminCompany : memberCompany;
+
+  const profile = useMemo<UserProfileRecord | null>(() => {
+    if (!rawProfile) return null;
+    if (rawProfile.role === 'SUPERADMIN') {
+      return {
+        ...rawProfile,
+        companyId: activeSuperadminCompany?.id ?? null,
+      };
+    }
+    return rawProfile;
+  }, [activeSuperadminCompany?.id, rawProfile]);
+
+  const employeeRecord = useMemo<EmployeeRecord | null>(() => {
+    const activeCompanyId = company?.id;
+    if (!activeCompanyId) return null;
+    return (
+      myEmployeeDocs.find((e) => e.companyId === activeCompanyId) ??
+      myEmployeeDocs[0] ??
+      null
+    );
+  }, [company?.id, myEmployeeDocs]);
+
+  const selectCompany = useCallback((companyId: string) => {
+    setSelectedCompanyId(companyId);
+    setStoredSuperadminCompanyId(companyId);
+  }, []);
+
+  const reloadCompanies = useCallback(async () => {
+    if (!isSuperadmin) return;
+    await fetchAllCompaniesForSuperadmin(selectedCompanyId);
+  }, [fetchAllCompaniesForSuperadmin, isSuperadmin, selectedCompanyId]);
+
+  const loginWithGoogle = async () => {
+    setAuthError(null);
+    await signInWithPopup(auth, googleProvider);
+  };
+
+  const loginWithEmail = async (email: string, password: string) => {
+    setAuthError(null);
+    await signInWithEmailAndPassword(auth, email.trim(), password);
+  };
+
+  const recoverPassword = async (email: string) => {
+    await sendPasswordResetEmail(auth, email.trim());
+  };
+
+  const logout = async () => {
+    await signOut(auth);
+    setRawProfile(null);
+    setMemberCompany(null);
+    setAvailableCompanies([]);
+    setMyEmployeeDocs([]);
+    setAuthError(null);
+  };
+
+  const refreshSession = async () => {
+    await loadUserContext(auth.currentUser);
+  };
+
+  return (
+    <AuthContext.Provider
+      value={{
+        firebaseUser,
+        profile,
+        company,
+        employeeRecord,
+        isSuperadmin,
+        availableCompanies,
+        selectedCompanyId: company?.id ?? null,
+        selectCompany,
+        reloadCompanies,
+        loading,
+        authError,
+        loginWithGoogle,
+        loginWithEmail,
+        recoverPassword,
+        logout,
+        refreshSession,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth() {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth deve ser utilizado dentro de AuthProvider.');
+  }
+  return ctx;
+}

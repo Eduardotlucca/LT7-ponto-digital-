@@ -1,0 +1,136 @@
+import { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, Check, Loader2, X } from 'lucide-react';
+import { collection, doc, getDocs, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import { PageHeader } from '../../components/common/PageHeader';
+import { db, handleFirestoreError } from '../../config/firebase';
+import { useAuth } from '../../contexts/AuthContext';
+import { recordAuditEntry } from '../../services/audit';
+import { OccurrenceRecord, OperationType } from '../../types/domain';
+
+export function OccurrencesPage() {
+  const { profile } = useAuth();
+  const [occurrences, setOccurrences] = useState<OccurrenceRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const loadOccurrences = useCallback(async () => {
+    if (!profile?.companyId) return;
+    setLoading(true);
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'occurrences'), where('companyId', '==', profile.companyId))
+      );
+      setOccurrences(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as OccurrenceRecord));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'occurrences');
+    } finally {
+      setLoading(false);
+    }
+  }, [profile?.companyId]);
+
+  useEffect(() => {
+    void loadOccurrences();
+  }, [loadOccurrences]);
+
+  const handleDecision = async (occ: OccurrenceRecord, nextStatus: 'APROVADA' | 'REJEITADA') => {
+    if (!profile?.companyId) return;
+    try {
+      await updateDoc(doc(db, 'occurrences', occ.id), {
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+      await recordAuditEntry({
+        companyId: profile.companyId,
+        actorUid: profile.uid,
+        actorRole: profile.role,
+        action: `OCORRENCIA_${nextStatus}`,
+        targetCollection: 'occurrences',
+        targetId: occ.id,
+        summary: `Ocorrência de ${occ.employeeName} (${occ.dateLabel}) marcada como ${nextStatus}.`,
+        adminUids: occ.adminUids,
+      });
+      await loadOccurrences();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `occurrences/${occ.id}`);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="Ocorrências"
+        subtitle="Gestão de faltas, férias, atrasos e justificações submetidas na empresa."
+      />
+
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+        {loading ? (
+          <div className="flex items-center gap-2 p-6 text-sm text-slate-500">
+            <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+            <span>A carregar ocorrências...</span>
+          </div>
+        ) : occurrences.length === 0 ? (
+          <div className="flex flex-col items-center justify-center p-10 text-center">
+            <AlertTriangle className="h-8 w-8 text-slate-300" />
+            <p className="mt-2 text-sm font-semibold text-slate-700">Sem ocorrências registadas</p>
+            <p className="mt-1 text-xs text-slate-500">
+              Pedidos de férias, ausências e justificações dos colaboradores surgirão aqui.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                <tr>
+                  <th className="px-5 py-3">Funcionário</th>
+                  <th className="px-5 py-3">Tipo</th>
+                  <th className="px-5 py-3">Data</th>
+                  <th className="px-5 py-3">Estado</th>
+                  <th className="px-5 py-3 text-right">Decisão</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {occurrences.map((occ) => (
+                  <tr key={occ.id}>
+                    <td className="px-5 py-3.5 font-semibold text-slate-900">
+                      {occ.employeeName}
+                    </td>
+                    <td className="px-5 py-3.5 text-slate-700">{occ.type}</td>
+                    <td className="px-5 py-3.5 font-mono text-xs text-slate-600 tabular-nums">
+                      {occ.dateLabel}
+                    </td>
+                    <td className="px-5 py-3.5 text-xs font-semibold text-slate-700">
+                      {occ.status}
+                    </td>
+                    <td className="px-5 py-3.5 text-right">
+                      {occ.status === 'PENDENTE' ? (
+                        <div className="inline-flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleDecision(occ, 'APROVADA')}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            <span>Aprovar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDecision(occ, 'REJEITADA')}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            <span>Rejeitar</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-400">Concluída</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

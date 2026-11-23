@@ -1,0 +1,697 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Regra global de bloqueio por omissão
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitivas globais de segurança
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 160 && id.matches('^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSuperAdminEmail() {
+      return isVerifiedUser() && request.auth.token.email == 'lucas.torres9158@gmail.com';
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasPendingInvite() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/invitations/$(request.auth.token.email))
+        && get(/databases/$(database)/documents/invitations/$(request.auth.token.email)).data.status == 'PENDENTE';
+    }
+
+    function pendingInvite() {
+      return get(/databases/$(database)/documents/invitations/$(request.auth.token.email)).data;
+    }
+
+    function isSuperAdmin() {
+      return isSuperAdminEmail()
+        || (isVerifiedUser() && userDocExists() && userDoc().role == 'SUPERADMIN' && userDoc().active == true);
+    }
+
+    function isCompanyAdmin(companyId) {
+      return isVerifiedUser()
+        && isValidId(companyId)
+        && userDocExists()
+        && userDoc().role == 'ADMINISTRADOR'
+        && userDoc().active == true
+        && userDoc().companyId == companyId;
+    }
+
+    function isCompanyMember(companyId) {
+      return isVerifiedUser()
+        && isValidId(companyId)
+        && userDocExists()
+        && userDoc().active == true
+        && userDoc().companyId == companyId;
+    }
+
+    function isValidAdminUids(listData) {
+      return listData is list
+        && listData.size() <= 10
+        && (listData.size() == 0 || (listData[0] is string && listData[0].size() <= 128));
+    }
+
+    // Validadores de Esquema (Validation Blueprints)
+    function isValidPlan(data) {
+      return data.keys().hasAll(['name', 'monthlyPriceEur', 'maxEmployees', 'features', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'monthlyPriceEur', 'maxEmployees', 'features', 'active', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.monthlyPriceEur is number && data.monthlyPriceEur >= 0
+        && data.maxEmployees is number && data.maxEmployees >= 1
+        && data.features is list && data.features.size() <= 12
+        && (data.features.size() == 0 || (data.features[0] is string && data.features[0].size() <= 120))
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGlobalSetting(data) {
+      return data.keys().hasAll(['defaultTimezone', 'defaultCurrency', 'auditRetentionDays', 'requireGpsByDefault', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['defaultTimezone', 'defaultCurrency', 'auditRetentionDays', 'requireGpsByDefault', 'updatedByUid', 'updatedAt'])
+        && data.defaultTimezone is string && data.defaultTimezone.size() >= 3 && data.defaultTimezone.size() <= 40
+        && data.defaultCurrency is string && data.defaultCurrency.size() == 3
+        && data.auditRetentionDays is number && data.auditRetentionDays >= 30 && data.auditRetentionDays <= 3650
+        && data.requireGpsByDefault is bool
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvitation(data, emailId) {
+      return data.keys().hasAll(['email', 'fullName', 'role', 'companyId', 'status', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'fullName', 'role', 'companyId', 'jobTitle', 'status', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.email is string && data.email == emailId && data.email.size() >= 5 && data.email.size() <= 160
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 140
+        && data.role in ['ADMINISTRADOR', 'FUNCIONARIO']
+        && data.companyId is string && isValidId(data.companyId)
+        && (!('jobTitle' in data) || (data.jobTitle is string && data.jobTitle.size() <= 100))
+        && data.status in ['PENDENTE', 'ACEITE']
+        && isValidAdminUids(data.adminUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkplaceIds(listData) {
+      return listData is list
+        && listData.size() <= 50
+        && (listData.size() == 0 || (listData[0] is string && isValidId(listData[0])));
+    }
+
+    function isValidCompany(data) {
+      return data.keys().hasAll(['name', 'nif', 'email', 'phone', 'address', 'postalCode', 'city', 'timezone', 'currency', 'planId', 'status', 'requireGpsOnClock', 'toleranceMinutes', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'nif', 'email', 'phone', 'address', 'postalCode', 'city', 'timezone', 'currency', 'planId', 'status', 'requireGpsOnClock', 'maxGpsAccuracyMeters', 'pushRemindersEnabled', 'reminderGraceMinutes', 'toleranceMinutes', 'normalHourlyRateEur', 'overtimeHourlyRateEur', 'workplaceIds', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && data.nif is string && data.nif.size() == 9 && data.nif.matches('^[0-9]{9}$')
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 30
+        && data.address is string && data.address.size() >= 3 && data.address.size() <= 200
+        && data.postalCode is string && data.postalCode.size() == 8 && data.postalCode.matches('^[0-9]{4}-[0-9]{3}$')
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+        && data.timezone == 'Europe/Lisbon'
+        && data.currency == 'EUR'
+        && data.planId is string && isValidId(data.planId)
+        && data.status in ['ATIVA', 'SUSPENSA', 'TRIAL']
+        && data.requireGpsOnClock is bool
+        && (!('maxGpsAccuracyMeters' in data) || (data.maxGpsAccuracyMeters is number && data.maxGpsAccuracyMeters >= 5 && data.maxGpsAccuracyMeters <= 2000))
+        && (!('pushRemindersEnabled' in data) || data.pushRemindersEnabled is bool)
+        && (!('reminderGraceMinutes' in data) || (data.reminderGraceMinutes is number && data.reminderGraceMinutes >= 5 && data.reminderGraceMinutes <= 120))
+        && data.toleranceMinutes is number && data.toleranceMinutes >= 0 && data.toleranceMinutes <= 60
+        && (!('normalHourlyRateEur' in data) || (data.normalHourlyRateEur is number && data.normalHourlyRateEur >= 0 && data.normalHourlyRateEur <= 5000))
+        && (!('overtimeHourlyRateEur' in data) || (data.overtimeHourlyRateEur is number && data.overtimeHourlyRateEur >= 0 && data.overtimeHourlyRateEur <= 5000))
+        && (!('workplaceIds' in data) || isValidWorkplaceIds(data.workplaceIds))
+        && isValidAdminUids(data.adminUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUser(data, targetUid) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'phone', 'role', 'companyId', 'jobTitle', 'active', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == targetUid && data.uid.size() <= 128
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 140
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
+        && data.role in ['SUPERADMIN', 'ADMINISTRADOR', 'FUNCIONARIO']
+        && (!('companyId' in data) || data.companyId == null || (data.companyId is string && isValidId(data.companyId)))
+        && (!('jobTitle' in data) || (data.jobTitle is string && data.jobTitle.size() <= 100))
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmployee(data) {
+      return data.keys().hasAll(['companyId', 'uid', 'fullName', 'status', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['companyId', 'uid', 'fullName', 'email', 'phone', 'nif', 'jobTitle', 'department', 'scheduleId', 'workplaceId', 'status', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.companyId is string && isValidId(data.companyId)
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 140
+        && (!('email' in data) || (data.email is string && (data.email == '' || (data.email.size() >= 5 && data.email.size() <= 160))))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
+        && (!('nif' in data) || (data.nif is string && (data.nif == '' || (data.nif.size() == 9 && data.nif.matches('^[0-9]{9}$')))))
+        && (!('jobTitle' in data) || (data.jobTitle is string && data.jobTitle.size() <= 100))
+        && (!('department' in data) || (data.department is string && data.department.size() <= 100))
+        && (!('scheduleId' in data) || data.scheduleId == null || (data.scheduleId is string && isValidId(data.scheduleId)))
+        && (!('workplaceId' in data) || data.workplaceId == null || (data.workplaceId is string && isValidId(data.workplaceId)))
+        && data.status in ['ATIVO', 'INATIVO']
+        && isValidAdminUids(data.adminUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkplace(data) {
+      return data.keys().hasAll(['companyId', 'name', 'radiusMeters', 'active', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['companyId', 'name', 'address', 'postalCode', 'city', 'latitude', 'longitude', 'radiusMeters', 'active', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.companyId is string && isValidId(data.companyId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && (!('address' in data) || (data.address is string && data.address.size() <= 200))
+        && (!('postalCode' in data) || (data.postalCode is string && data.postalCode.size() <= 16))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 80))
+        && (!('latitude' in data) || data.latitude == null || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90))
+        && (!('longitude' in data) || data.longitude == null || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180))
+        && data.radiusMeters is number && data.radiusMeters >= 10 && data.radiusMeters <= 5000
+        && data.active is bool
+        && isValidAdminUids(data.adminUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSchedule(data) {
+      return data.keys().hasAll(['companyId', 'name', 'startTime', 'endTime', 'breakMinutes', 'dailyMinutes', 'workDays', 'active', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['companyId', 'name', 'startTime', 'endTime', 'breakMinutes', 'dailyMinutes', 'workDays', 'active', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.companyId is string && isValidId(data.companyId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.startTime is string && data.startTime.size() == 5
+        && data.endTime is string && data.endTime.size() == 5
+        && data.breakMinutes is number && data.breakMinutes >= 0 && data.breakMinutes <= 240
+        && data.dailyMinutes is number && data.dailyMinutes >= 60 && data.dailyMinutes <= 720
+        && data.workDays is list && data.workDays.size() >= 1 && data.workDays.size() <= 7
+        && data.workDays[0] is string && data.workDays[0].size() <= 16
+        && data.active is bool
+        && isValidAdminUids(data.adminUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTimeEntry(data) {
+      return data.keys().hasAll(['companyId', 'employeeUid', 'employeeName', 'type', 'recordedAtIso', 'timezone', 'source', 'gpsStatus', 'integrityHash', 'adminUids', 'createdAt'])
+        && data.keys().hasOnly(['companyId', 'employeeUid', 'employeeName', 'type', 'recordedAtIso', 'timezone', 'source', 'gpsStatus', 'gpsCapturedAtIso', 'latitude', 'longitude', 'accuracyMeters', 'workplaceId', 'workplaceName', 'distanceMeters', 'geofenceRadiusMeters', 'geofenceStatus', 'verificationMethod', 'biometricCredentialId', 'biometricVerifiedAtIso', 'integrityHash', 'adminUids', 'createdAt'])
+        && data.companyId is string && isValidId(data.companyId)
+        && data.employeeUid is string && isValidId(data.employeeUid)
+        && data.employeeName is string && data.employeeName.size() >= 2 && data.employeeName.size() <= 140
+        && data.type in ['ENTRADA', 'PAUSA_INICIO', 'PAUSA_FIM', 'SAIDA']
+        && data.recordedAtIso is string && data.recordedAtIso.size() >= 10 && data.recordedAtIso.size() <= 40
+        && data.timezone == 'Europe/Lisbon'
+        && data.source in ['PWA', 'PAINEL']
+        && data.gpsStatus in ['VALIDADO_PERIMETRO', 'CAPTURADO', 'DISPENSA_GPS', 'PENDENTE_MODULO_GPS', 'INDISPONIVEL']
+        && (!('gpsCapturedAtIso' in data) || data.gpsCapturedAtIso == null || (data.gpsCapturedAtIso is string && data.gpsCapturedAtIso.size() >= 10 && data.gpsCapturedAtIso.size() <= 40))
+        && (!('latitude' in data) || data.latitude == null || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90))
+        && (!('longitude' in data) || data.longitude == null || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180))
+        && (!('accuracyMeters' in data) || data.accuracyMeters == null || (data.accuracyMeters is number && data.accuracyMeters >= 0 && data.accuracyMeters <= 100000))
+        && (!('workplaceId' in data) || data.workplaceId == null || (data.workplaceId is string && isValidId(data.workplaceId)))
+        && (!('workplaceName' in data) || data.workplaceName == null || (data.workplaceName is string && data.workplaceName.size() >= 1 && data.workplaceName.size() <= 120))
+        && (!('distanceMeters' in data) || data.distanceMeters == null || (data.distanceMeters is number && data.distanceMeters >= 0 && data.distanceMeters <= 20000000))
+        && (!('geofenceRadiusMeters' in data) || data.geofenceRadiusMeters == null || (data.geofenceRadiusMeters is number && data.geofenceRadiusMeters >= 10 && data.geofenceRadiusMeters <= 5000))
+        && (!('geofenceStatus' in data) || data.geofenceStatus in ['DENTRO_PERIMETRO', 'FORA_PERIMETRO', 'SEM_PERIMETRO_ATIVO'])
+        && (!('verificationMethod' in data) || data.verificationMethod in ['BIOMETRIA_WEBAUTHN', 'SESSAO_PADRAO'])
+        && (!('biometricCredentialId' in data) || data.biometricCredentialId == null || (data.biometricCredentialId is string && isValidId(data.biometricCredentialId)))
+        && (!('biometricVerifiedAtIso' in data) || data.biometricVerifiedAtIso == null || (data.biometricVerifiedAtIso is string && data.biometricVerifiedAtIso.size() >= 10 && data.biometricVerifiedAtIso.size() <= 40))
+        && data.integrityHash is string && data.integrityHash.size() >= 8 && data.integrityHash.size() <= 128
+        && isValidAdminUids(data.adminUids)
+        && data.createdAt is timestamp;
+    }
+
+    function isAccuracyWithinCompanyLimit(data, comp) {
+      return 'accuracyMeters' in data
+        && data.accuracyMeters is number
+        && data.accuracyMeters >= 0
+        && (
+          (('maxGpsAccuracyMeters' in comp && comp.maxGpsAccuracyMeters is number) && data.accuracyMeters <= comp.maxGpsAccuracyMeters)
+          || (!('maxGpsAccuracyMeters' in comp && comp.maxGpsAccuracyMeters is number) && data.accuracyMeters <= 30)
+        );
+    }
+
+    function isWithinWorkplaceBounds(data, wp) {
+      return wp.companyId == data.companyId
+        && wp.active == true
+        && wp.latitude is number
+        && wp.longitude is number
+        && data.distanceMeters is number
+        && data.distanceMeters >= 0
+        && data.distanceMeters <= wp.radiusMeters
+        && data.geofenceRadiusMeters == wp.radiusMeters
+        && (data.latitude - wp.latitude) <= ((wp.radiusMeters / 110574.0) + 0.0005)
+        && (wp.latitude - data.latitude) <= ((wp.radiusMeters / 110574.0) + 0.0005)
+        && (data.longitude - wp.longitude) <= ((wp.radiusMeters / 50000.0) + 0.001)
+        && (wp.longitude - data.longitude) <= ((wp.radiusMeters / 50000.0) + 0.001);
+    }
+
+    function isCompanyAcceptingTimeEntry(data, comp) {
+      return comp.status != 'SUSPENSA'
+        && (
+          (
+            !comp.requireGpsOnClock
+            && (
+              data.gpsStatus in ['DISPENSA_GPS', 'INDISPONIVEL']
+              || (data.gpsStatus in ['CAPTURADO', 'VALIDADO_PERIMETRO'] && isAccuracyWithinCompanyLimit(data, comp))
+            )
+          )
+          || (
+            data.gpsStatus == 'VALIDADO_PERIMETRO'
+            && ('geofenceStatus' in data && data.geofenceStatus == 'DENTRO_PERIMETRO')
+            && ('latitude' in data && data.latitude is number)
+            && ('longitude' in data && data.longitude is number)
+            && isAccuracyWithinCompanyLimit(data, comp)
+            && ('workplaceId' in data && data.workplaceId is string && isValidId(data.workplaceId))
+            && exists(/databases/$(database)/documents/workplaces/$(data.workplaceId))
+            && isWithinWorkplaceBounds(data, get(/databases/$(database)/documents/workplaces/$(data.workplaceId)).data)
+          )
+        );
+    }
+
+    function isValidBiometricCredential(data) {
+      return data.keys().hasAll(['credentialId', 'companyId', 'ownerUid', 'publicKeySpki', 'algorithm', 'deviceLabel', 'lastUsedAtIso', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['credentialId', 'companyId', 'ownerUid', 'publicKeySpki', 'algorithm', 'deviceLabel', 'lastUsedAtIso', 'createdAt', 'updatedAt'])
+        && data.credentialId is string && data.credentialId.size() >= 8 && data.credentialId.size() <= 512
+        && data.companyId is string && isValidId(data.companyId)
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.publicKeySpki is string && data.publicKeySpki.size() >= 32 && data.publicKeySpki.size() <= 1024
+        && data.algorithm is number && data.algorithm in [-7, -257]
+        && data.deviceLabel is string && data.deviceLabel.size() >= 2 && data.deviceLabel.size() <= 80
+        && data.lastUsedAtIso is string && data.lastUsedAtIso.size() >= 10 && data.lastUsedAtIso.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPushSubscription(data) {
+      return data.keys().hasAll(['companyId', 'ownerUid', 'employeeName', 'endpoint', 'p256dh', 'auth', 'vapidPublicKey', 'deviceLabel', 'enabled', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['companyId', 'ownerUid', 'employeeName', 'endpoint', 'p256dh', 'auth', 'vapidPublicKey', 'deviceLabel', 'enabled', 'adminUids', 'lastNotifiedAtIso', 'createdAt', 'updatedAt'])
+        && data.companyId is string && isValidId(data.companyId)
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.employeeName is string && data.employeeName.size() >= 2 && data.employeeName.size() <= 140
+        && data.endpoint is string && data.endpoint.size() >= 10 && data.endpoint.size() <= 2048 && data.endpoint.matches('^https://.*')
+        && data.p256dh is string && data.p256dh.size() >= 10 && data.p256dh.size() <= 512
+        && data.auth is string && data.auth.size() >= 10 && data.auth.size() <= 256
+        && data.vapidPublicKey is string && data.vapidPublicKey.size() >= 20 && data.vapidPublicKey.size() <= 256
+        && data.deviceLabel is string && data.deviceLabel.size() >= 2 && data.deviceLabel.size() <= 80
+        && data.enabled is bool
+        && isValidAdminUids(data.adminUids)
+        && (!('lastNotifiedAtIso' in data) || data.lastNotifiedAtIso == null || (data.lastNotifiedAtIso is string && data.lastNotifiedAtIso.size() >= 10 && data.lastNotifiedAtIso.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOccurrence(data) {
+      return data.keys().hasAll(['companyId', 'employeeUid', 'employeeName', 'type', 'dateLabel', 'notes', 'status', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['companyId', 'employeeUid', 'employeeName', 'type', 'dateLabel', 'notes', 'status', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.companyId is string && isValidId(data.companyId)
+        && data.employeeUid is string && isValidId(data.employeeUid)
+        && data.employeeName is string && data.employeeName.size() >= 2 && data.employeeName.size() <= 140
+        && data.type in ['FERIAS', 'FALTA_JUSTIFICADA', 'ATRASO', 'BAIXA_MEDICA', 'OUTRO']
+        && data.dateLabel is string && data.dateLabel.size() >= 4 && data.dateLabel.size() <= 40
+        && data.notes is string && data.notes.size() <= 500
+        && data.status in ['PENDENTE', 'APROVADA', 'REJEITADA']
+        && isValidAdminUids(data.adminUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTimesheet(data) {
+      return data.keys().hasAll(['companyId', 'employeeUid', 'employeeName', 'periodLabel', 'status', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['companyId', 'employeeUid', 'employeeName', 'periodLabel', 'status', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.companyId is string && isValidId(data.companyId)
+        && data.employeeUid is string && isValidId(data.employeeUid)
+        && data.employeeName is string && data.employeeName.size() >= 2 && data.employeeName.size() <= 140
+        && data.periodLabel is string && data.periodLabel.size() >= 4 && data.periodLabel.size() <= 40
+        && data.status in ['ABERTO', 'FECHADO', 'ASSINADO']
+        && isValidAdminUids(data.adminUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSignature(data) {
+      return data.keys().hasAll(['companyId', 'timesheetId', 'employeeUid', 'employeeName', 'periodLabel', 'employeeSigned', 'employerSigned', 'status', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['companyId', 'timesheetId', 'employeeUid', 'employeeName', 'periodLabel', 'employeeSigned', 'employerSigned', 'status', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.companyId is string && isValidId(data.companyId)
+        && data.timesheetId is string && isValidId(data.timesheetId)
+        && data.employeeUid is string && isValidId(data.employeeUid)
+        && data.employeeName is string && data.employeeName.size() >= 2 && data.employeeName.size() <= 140
+        && data.periodLabel is string && data.periodLabel.size() >= 4 && data.periodLabel.size() <= 40
+        && data.employeeSigned is bool
+        && data.employerSigned is bool
+        && data.status in ['AGUARDA_FUNCIONARIO', 'AGUARDA_EMPRESA', 'CONCLUIDA']
+        && isValidAdminUids(data.adminUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll(['companyId', 'title', 'periodLabel', 'format', 'status', 'requestedByUid', 'adminUids', 'createdAt'])
+        && data.keys().hasOnly(['companyId', 'employeeUid', 'title', 'periodLabel', 'format', 'status', 'requestedByUid', 'adminUids', 'createdAt'])
+        && data.companyId is string && isValidId(data.companyId)
+        && (!('employeeUid' in data) || data.employeeUid == null || (data.employeeUid is string && isValidId(data.employeeUid)))
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 140
+        && data.periodLabel is string && data.periodLabel.size() >= 4 && data.periodLabel.size() <= 40
+        && data.format == 'PDF'
+        && data.status in ['PREPARADO', 'GERADO']
+        && data.requestedByUid is string && data.requestedByUid == request.auth.uid && isValidId(data.requestedByUid)
+        && isValidAdminUids(data.adminUids)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'actorRole', 'action', 'targetCollection', 'targetId', 'summary', 'adminUids', 'createdAt'])
+        && data.keys().hasOnly(['companyId', 'actorUid', 'actorRole', 'action', 'targetCollection', 'targetId', 'summary', 'adminUids', 'createdAt'])
+        && (!('companyId' in data) || data.companyId == null || (data.companyId is string && isValidId(data.companyId)))
+        && data.actorUid is string && data.actorUid == request.auth.uid && isValidId(data.actorUid)
+        && data.actorRole in ['SUPERADMIN', 'ADMINISTRADOR', 'FUNCIONARIO']
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
+        && data.targetCollection is string && data.targetCollection.size() >= 2 && data.targetCollection.size() <= 60
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+        && data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 300
+        && isValidAdminUids(data.adminUids)
+        && data.createdAt is timestamp;
+    }
+
+    // Verificação de conectividade Firestore
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+
+    // Planos SaaS
+    match /plans/{planId} {
+      allow get: if isValidId(planId) && isSignedIn();
+      allow list: if isSuperAdminEmail() || (isSignedIn() && existing().active == true);
+      allow create: if isValidId(planId) && isSuperAdmin() && isValidPlan(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(planId) && isSuperAdmin() && isValidPlan(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Configurações globais
+    match /globalSettings/{settingId} {
+      allow get: if isValidId(settingId) && isSuperAdmin();
+      allow list: if isSuperAdminEmail();
+      allow create, update: if isValidId(settingId) && isSuperAdmin() && isValidGlobalSetting(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Convites de acesso (vinculação segura de UID após primeiro login verificado)
+    match /invitations/{inviteId} {
+      allow get: if isValidEmailId(inviteId) && (
+        isSuperAdmin()
+        || (isVerifiedUser() && existing().email == request.auth.token.email)
+        || (isVerifiedUser() && existing().companyId is string && isCompanyAdmin(existing().companyId))
+      );
+      allow list: if isSuperAdminEmail() || (isVerifiedUser() && request.auth.uid in existing().adminUids);
+      allow create: if isValidEmailId(inviteId) && isValidInvitation(incoming(), inviteId)
+        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (isSuperAdmin() || (isCompanyAdmin(incoming().companyId) && incoming().role == 'FUNCIONARIO'));
+      allow update: if isValidEmailId(inviteId) && isValidInvitation(incoming(), inviteId)
+        && incoming().email == existing().email
+        && incoming().role == existing().role
+        && incoming().companyId == existing().companyId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || isCompanyAdmin(existing().companyId)
+          || (isVerifiedUser() && existing().email == request.auth.token.email && existing().status == 'PENDENTE' && incoming().status == 'ACEITE' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // Empresas (isolamento multiempresa)
+    match /companies/{companyId} {
+      allow get: if isValidId(companyId) && (isSuperAdmin() || isCompanyMember(companyId));
+      allow list: if isSuperAdminEmail() || (isVerifiedUser() && request.auth.uid in existing().adminUids);
+      allow create: if isValidId(companyId) && isSuperAdmin() && isValidCompany(incoming())
+        && exists(/databases/$(database)/documents/plans/$(incoming().planId))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(companyId) && isValidCompany(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (isCompanyAdmin(companyId) && incoming().planId == existing().planId && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'address', 'postalCode', 'city', 'requireGpsOnClock', 'maxGpsAccuracyMeters', 'pushRemindersEnabled', 'reminderGraceMinutes', 'toleranceMinutes', 'normalHourlyRateEur', 'overtimeHourlyRateEur', 'workplaceIds', 'updatedAt']))
+          || (hasPendingInvite() && pendingInvite().role == 'ADMINISTRADOR' && pendingInvite().companyId == companyId && request.auth.uid in incoming().adminUids && incoming().adminUids.hasAll(existing().adminUids) && incoming().adminUids.size() == existing().adminUids.size() + 1 && incoming().diff(existing()).affectedKeys().hasOnly(['adminUids', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // Utilizadores e papéis RBAC (PII isolado)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (
+        request.auth.uid == uid
+        || isSuperAdmin()
+        || (existing().companyId is string && isCompanyAdmin(existing().companyId))
+      );
+      allow list: if isSuperAdminEmail() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow create: if isValidId(uid) && isVerifiedUser() && isValidUser(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (isSuperAdminEmail() && request.auth.uid == uid && incoming().role == 'SUPERADMIN')
+          || (request.auth.uid == uid && hasPendingInvite() && incoming().role == pendingInvite().role && incoming().companyId == pendingInvite().companyId && incoming().active == true)
+          || (incoming().role == 'FUNCIONARIO' && incoming().companyId is string && isCompanyAdmin(incoming().companyId))
+        );
+      allow update: if isValidId(uid) && isVerifiedUser() && isValidUser(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (request.auth.uid == uid && incoming().role == existing().role && incoming().companyId == existing().companyId && incoming().active == existing().active && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'updatedAt']))
+          || (existing().companyId is string && isCompanyAdmin(existing().companyId) && incoming().companyId == existing().companyId && incoming().role == 'FUNCIONARIO' && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'jobTitle', 'active', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // Funcionários (sempre associados a companyId)
+    match /employees/{employeeId} {
+      allow get: if isValidId(employeeId) && (isSuperAdmin() || isCompanyAdmin(existing().companyId) || (isCompanyMember(existing().companyId) && existing().uid == request.auth.uid) || (isVerifiedUser() && existing().email == request.auth.token.email));
+      allow list: if isSuperAdminEmail() || (isVerifiedUser() && (request.auth.uid in existing().adminUids || existing().uid == request.auth.uid || existing().email == request.auth.token.email));
+      allow create: if isValidId(employeeId) && isValidEmployee(incoming())
+        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (isSuperAdmin() || isCompanyAdmin(incoming().companyId));
+      allow update: if isValidId(employeeId) && isValidEmployee(incoming())
+        && incoming().companyId == existing().companyId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || isCompanyAdmin(existing().companyId)
+          || (hasPendingInvite() && pendingInvite().role == 'FUNCIONARIO' && pendingInvite().companyId == existing().companyId && existing().email == request.auth.token.email && incoming().uid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // Locais de trabalho e obras (preparado para geofence GPS)
+    match /workplaces/{workplaceId} {
+      allow get: if isValidId(workplaceId) && (isSuperAdmin() || isCompanyMember(existing().companyId));
+      allow list: if isSuperAdminEmail() || (isVerifiedUser() && request.auth.uid in existing().adminUids);
+      allow create: if isValidId(workplaceId) && isValidWorkplace(incoming())
+        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (isSuperAdmin() || isCompanyAdmin(incoming().companyId));
+      allow update: if isValidId(workplaceId) && isValidWorkplace(incoming())
+        && incoming().companyId == existing().companyId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSuperAdmin() || isCompanyAdmin(existing().companyId));
+      allow delete: if false;
+    }
+
+    // Jornadas e horários
+    match /schedules/{scheduleId} {
+      allow get: if isValidId(scheduleId) && (isSuperAdmin() || isCompanyMember(existing().companyId));
+      allow list: if isSuperAdminEmail() || (isVerifiedUser() && request.auth.uid in existing().adminUids);
+      allow create: if isValidId(scheduleId) && isValidSchedule(incoming())
+        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (isSuperAdmin() || isCompanyAdmin(incoming().companyId));
+      allow update: if isValidId(scheduleId) && isValidSchedule(incoming())
+        && incoming().companyId == existing().companyId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSuperAdmin() || isCompanyAdmin(existing().companyId));
+      allow delete: if false;
+    }
+
+    // Registos de ponto (ESTRITAMENTE IMUTÁVEIS: funcionários nunca alteram nem eliminam)
+    match /timeEntries/{entryId} {
+      allow get: if isValidId(entryId) && (isSuperAdmin() || isCompanyAdmin(existing().companyId) || (isCompanyMember(existing().companyId) && existing().employeeUid == request.auth.uid));
+      allow list: if isSuperAdminEmail() || (isVerifiedUser() && (request.auth.uid in existing().adminUids || existing().employeeUid == request.auth.uid));
+      allow create: if isValidId(entryId) && isVerifiedUser() && isValidTimeEntry(incoming())
+        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+        && incoming().createdAt == request.time
+        && (isSuperAdmin() || isCompanyMember(incoming().companyId))
+        && incoming().employeeUid == request.auth.uid
+        && isCompanyAcceptingTimeEntry(incoming(), get(/databases/$(database)/documents/companies/$(incoming().companyId)).data);
+      allow update, delete: if false;
+    }
+
+    // Ocorrências
+    match /occurrences/{occurrenceId} {
+      allow get: if isValidId(occurrenceId) && (isSuperAdmin() || isCompanyAdmin(existing().companyId) || (isCompanyMember(existing().companyId) && existing().employeeUid == request.auth.uid));
+      allow list: if isSuperAdminEmail() || (isVerifiedUser() && (request.auth.uid in existing().adminUids || existing().employeeUid == request.auth.uid));
+      allow create: if isValidId(occurrenceId) && isVerifiedUser() && isValidOccurrence(incoming())
+        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (isSuperAdmin() || isCompanyAdmin(incoming().companyId) || (isCompanyMember(incoming().companyId) && incoming().employeeUid == request.auth.uid && incoming().status == 'PENDENTE'));
+      allow update: if isValidId(occurrenceId) && isValidOccurrence(incoming())
+        && incoming().companyId == existing().companyId
+        && incoming().employeeUid == existing().employeeUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSuperAdmin() || (existing().status == 'PENDENTE' && isCompanyAdmin(existing().companyId)));
+      allow delete: if false;
+    }
+
+    // Espelhos de ponto
+    match /timesheets/{timesheetId} {
+      allow get: if isValidId(timesheetId) && (isSuperAdmin() || isCompanyAdmin(existing().companyId) || (isCompanyMember(existing().companyId) && existing().employeeUid == request.auth.uid));
+      allow list: if isSuperAdminEmail() || (isVerifiedUser() && (request.auth.uid in existing().adminUids || existing().employeeUid == request.auth.uid));
+      allow create: if isValidId(timesheetId) && isValidTimesheet(incoming())
+        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (isSuperAdmin() || isCompanyAdmin(incoming().companyId));
+      allow update: if isValidId(timesheetId) && isValidTimesheet(incoming())
+        && incoming().companyId == existing().companyId
+        && incoming().employeeUid == existing().employeeUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSuperAdmin() || (existing().status != 'ASSINADO' && isCompanyAdmin(existing().companyId)));
+      allow delete: if false;
+    }
+
+    // Assinaturas (estrutura preparada para dupla assinatura)
+    match /signatures/{signatureId} {
+      allow get: if isValidId(signatureId) && (isSuperAdmin() || isCompanyAdmin(existing().companyId) || (isCompanyMember(existing().companyId) && existing().employeeUid == request.auth.uid));
+      allow list: if isSuperAdminEmail() || (isVerifiedUser() && (request.auth.uid in existing().adminUids || existing().employeeUid == request.auth.uid));
+      allow create: if isValidId(signatureId) && isValidSignature(incoming())
+        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (isSuperAdmin() || isCompanyAdmin(incoming().companyId));
+      allow update: if isValidId(signatureId) && isValidSignature(incoming())
+        && incoming().companyId == existing().companyId
+        && incoming().timesheetId == existing().timesheetId
+        && incoming().employeeUid == existing().employeeUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSuperAdmin() || (existing().status != 'CONCLUIDA' && (isCompanyAdmin(existing().companyId) || (isCompanyMember(existing().companyId) && existing().employeeUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['employeeSigned', 'status', 'updatedAt'])))));
+      allow delete: if false;
+    }
+
+    // Relatórios PDF
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && (isSuperAdmin() || isCompanyAdmin(existing().companyId) || (isCompanyMember(existing().companyId) && existing().employeeUid == request.auth.uid));
+      allow list: if isSuperAdminEmail() || (isVerifiedUser() && (request.auth.uid in existing().adminUids || existing().employeeUid == request.auth.uid));
+      allow create: if isValidId(reportId) && isVerifiedUser() && isValidReport(incoming())
+        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+        && incoming().createdAt == request.time
+        && (isSuperAdmin() || isCompanyAdmin(incoming().companyId) || (isCompanyMember(incoming().companyId) && incoming().employeeUid == request.auth.uid));
+      allow update, delete: if false;
+    }
+
+    // Trilha de auditoria (append-only, imutável)
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && (isSuperAdmin() || (existing().companyId is string && isCompanyAdmin(existing().companyId)));
+      allow list: if isSuperAdminEmail() || (isVerifiedUser() && request.auth.uid in existing().adminUids);
+      allow create: if isValidId(logId) && isVerifiedUser() && isValidAuditLog(incoming()) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Credenciais biométricas WebAuthn (Face ID / Touch ID)
+    match /biometricCredentials/{credDocId} {
+      allow get: if isValidId(credDocId) && isVerifiedUser() && (
+        existing().ownerUid == request.auth.uid
+        || isCompanyAdmin(existing().companyId)
+        || isSuperAdmin()
+      );
+      allow list: if isSuperAdminEmail() || (isVerifiedUser() && existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(credDocId) && isVerifiedUser() && isValidBiometricCredential(incoming())
+        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+        && (isSuperAdmin() || isCompanyMember(incoming().companyId))
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(credDocId) && isVerifiedUser() && isValidBiometricCredential(incoming())
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().companyId == existing().companyId
+        && incoming().credentialId == existing().credentialId
+        && incoming().publicKeySpki == existing().publicKeySpki
+        && incoming().algorithm == existing().algorithm
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lastUsedAtIso', 'deviceLabel', 'updatedAt']);
+      allow delete: if isValidId(credDocId) && isVerifiedUser() && (
+        existing().ownerUid == request.auth.uid
+        || isSuperAdmin()
+      );
+    }
+
+    // Subscrições Web Push PWA (lembretes de marcação de ponto)
+    match /pushSubscriptions/{subDocId} {
+      allow get: if isValidId(subDocId) && isVerifiedUser() && (
+        existing().ownerUid == request.auth.uid
+        || isCompanyAdmin(existing().companyId)
+        || isSuperAdmin()
+      );
+      allow list: if isSuperAdminEmail() || (isVerifiedUser() && (existing().ownerUid == request.auth.uid || request.auth.uid in existing().adminUids));
+      allow create: if isValidId(subDocId) && isVerifiedUser() && isValidPushSubscription(incoming())
+        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+        && (isSuperAdmin() || isCompanyMember(incoming().companyId))
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(subDocId) && isVerifiedUser() && isValidPushSubscription(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().companyId == existing().companyId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['employeeName', 'endpoint', 'p256dh', 'auth', 'vapidPublicKey', 'deviceLabel', 'enabled', 'adminUids', 'lastNotifiedAtIso', 'updatedAt']))
+          || ((isSuperAdmin() || isCompanyAdmin(existing().companyId)) && incoming().diff(existing()).affectedKeys().hasOnly(['lastNotifiedAtIso', 'updatedAt']))
+        );
+      allow delete: if isValidId(subDocId) && isVerifiedUser() && (
+        existing().ownerUid == request.auth.uid
+        || isSuperAdmin()
+      );
+    }
+  }
+}

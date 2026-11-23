@@ -1,0 +1,29 @@
+// Testes de referência para validação das regras de segurança do Ponto Digital
+// Verifica que os 12 payloads adversariais (Dirty Dozen) em security_spec.md são rejeitados.
+
+export interface SecurityTestCase {
+  id: string;
+  collection: string;
+  operation: 'get' | 'list' | 'create' | 'update' | 'delete';
+  expected: 'PERMISSION_DENIED';
+  rationale: string;
+}
+
+export const DIRTY_DOZEN_CASES: SecurityTestCase[] = [
+  { id: 'DD-01', collection: 'companies', operation: 'create', expected: 'PERMISSION_DENIED', rationale: 'Shadow field rejeitado por keys().hasOnly()' },
+  { id: 'DD-02', collection: 'companies', operation: 'list', expected: 'PERMISSION_DENIED', rationale: 'email_verified == false bloqueado por isVerifiedUser()' },
+  { id: 'DD-03', collection: 'users', operation: 'get', expected: 'PERMISSION_DENIED', rationale: 'PII isolado ao próprio utilizador, admin da empresa ou superadmin' },
+  { id: 'DD-04', collection: 'employees', operation: 'list', expected: 'PERMISSION_DENIED', rationale: 'Listagem exige uid em adminUids ou uid próprio' },
+  { id: 'DD-05', collection: 'users', operation: 'update', expected: 'PERMISSION_DENIED', rationale: 'Auto-escalada de role bloqueada' },
+  { id: 'DD-06', collection: 'timeEntries', operation: 'update', expected: 'PERMISSION_DENIED', rationale: 'Registo de ponto estritamente imutável' },
+  { id: 'DD-07', collection: 'timeEntries', operation: 'create', expected: 'PERMISSION_DENIED', rationale: 'employeeUid deve corresponder a request.auth.uid' },
+  { id: 'DD-08', collection: 'workplaces', operation: 'create', expected: 'PERMISSION_DENIED', rationale: 'ID poisoning bloqueado por isValidId()' },
+  { id: 'DD-09', collection: 'timeEntries', operation: 'create', expected: 'PERMISSION_DENIED', rationale: 'createdAt deve corresponder a request.time' },
+  { id: 'DD-10', collection: 'employees', operation: 'create', expected: 'PERMISSION_DENIED', rationale: 'companyId inexistente rejeitado por exists()' },
+  { id: 'DD-11', collection: 'auditLogs', operation: 'delete', expected: 'PERMISSION_DENIED', rationale: 'Auditoria append-only proíbe delete' },
+  { id: 'DD-12', collection: 'employees', operation: 'create', expected: 'PERMISSION_DENIED', rationale: 'adminUids limitado a 10 elementos string' },
+  { id: 'DD-13', collection: 'biometricCredentials', operation: 'update', expected: 'PERMISSION_DENIED', rationale: 'publicKeySpki, credentialId e ownerUid imutáveis após registo' },
+  { id: 'DD-14', collection: 'timeEntries', operation: 'create', expected: 'PERMISSION_DENIED', rationale: 'Exige coordenadas GPS válidas, local ativo da empresa e distância dentro de radiusMeters quando requireGpsOnClock está ativo' },
+  { id: 'DD-15', collection: 'pushSubscriptions', operation: 'create', expected: 'PERMISSION_DENIED', rationale: 'Subscrição Push exige ownerUid == request.auth.uid, endpoint HTTPS válido e pertença à empresa' },
+  { id: 'DD-16', collection: 'timeEntries', operation: 'create', expected: 'PERMISSION_DENIED', rationale: 'Precisão GPS deve respeitar maxGpsAccuracyMeters (30 m por omissão) e gpsCapturedAtIso válido' },
+];
