@@ -1,14 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Building2, Fingerprint, LayoutDashboard, Loader2, Plus, Search, X } from 'lucide-react';
-import {
-  collection,
-  doc,
-  getDocs,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-} from 'firebase/firestore';
+import { collection, doc, getDocs, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
@@ -93,7 +86,11 @@ export function CompaniesPage() {
       setFormError('O valor da hora normal deve estar entre 0 e 5000 EUR.');
       return;
     }
-    if (!Number.isFinite(parsedOvertimeRate) || parsedOvertimeRate < 0 || parsedOvertimeRate > 5000) {
+    if (
+      !Number.isFinite(parsedOvertimeRate) ||
+      parsedOvertimeRate < 0 ||
+      parsedOvertimeRate > 5000
+    ) {
       setFormError('O valor da hora extra deve estar entre 0 e 5000 EUR.');
       return;
     }
@@ -213,8 +210,7 @@ export function CompaniesPage() {
 
   const filtered = companies.filter(
     (c) =>
-      c.name.toLowerCase().includes(search.trim().toLowerCase()) ||
-      c.nif.includes(search.trim())
+      c.name.toLowerCase().includes(search.trim().toLowerCase()) || c.nif.includes(search.trim())
   );
 
   const planMap = new Map(plans.map((p) => [p.id, p]));
@@ -290,13 +286,13 @@ export function CompaniesPage() {
                         {c.postalCode} · {c.city}
                       </td>
                       <td className="px-5 py-3.5 text-xs text-slate-700">
-                        {plan ? `${plan.name} · ${formatCurrencyEUR(plan.monthlyPriceEur)}/mês` : c.planId}
+                        {plan
+                          ? `${plan.name} · ${formatCurrencyEUR(plan.monthlyPriceEur)}/mês`
+                          : c.planId}
                       </td>
                       <td className="px-5 py-3.5 text-xs font-semibold">
                         <span
-                          className={
-                            c.status === 'ATIVA' ? 'text-emerald-700' : 'text-amber-700'
-                          }
+                          className={c.status === 'ATIVA' ? 'text-emerald-700' : 'text-amber-700'}
                         >
                           {c.status}
                         </span>
@@ -447,14 +443,17 @@ export function CompaniesPage() {
                 >
                   {plans.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} — {formatCurrencyEUR(p.monthlyPriceEur)}/mês (até {p.maxEmployees} funcionários)
+                      {p.name} — {formatCurrencyEUR(p.monthlyPriceEur)}/mês (até {p.maxEmployees}{' '}
+                      funcionários)
                     </option>
                   ))}
                 </select>
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700">Valor hora normal (€/h)</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  Valor hora normal (€/h)
+                </label>
                 <input
                   required
                   type="number"
@@ -468,7 +467,9 @@ export function CompaniesPage() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700">Valor hora extra (€/h)</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  Valor hora extra (€/h)
+                </label>
                 <input
                   required
                   type="number"

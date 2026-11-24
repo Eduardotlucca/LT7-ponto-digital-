@@ -80,41 +80,54 @@ export function PdfPreviewModal({
         </div>
 
         {summary && (
-          <div className="grid gap-3 border-b border-slate-100 bg-slate-50/70 px-5 py-3 sm:grid-cols-4">
-            <div>
-              <p className="text-[11px] font-medium text-slate-500">Horas normais</p>
-              <p className="text-sm font-bold text-slate-900 tabular-nums">
-                {formatMinutesAsHoursPT(summary.totalNormalMinutes)} ·{' '}
-                {formatCurrencyEUR(summary.totalNormalPayEur)}
-              </p>
-              <p className="text-[11px] text-slate-400 tabular-nums">
-                Taxa: {formatCurrencyEUR(summary.normalHourlyRateEur)}/h
-              </p>
-            </div>
-            <div>
-              <p className="text-[11px] font-medium text-slate-500">Horas extras</p>
-              <p className="text-sm font-bold text-amber-700 tabular-nums">
-                {formatMinutesAsHoursPT(summary.totalOvertimeMinutes)} ·{' '}
-                {formatCurrencyEUR(summary.totalOvertimePayEur)}
-              </p>
-              <p className="text-[11px] text-slate-400 tabular-nums">
-                Taxa: {formatCurrencyEUR(summary.overtimeHourlyRateEur)}/h
-              </p>
-            </div>
-            <div>
-              <p className="text-[11px] font-medium text-slate-500">Dias registados</p>
-              <p className="text-sm font-bold text-slate-900 tabular-nums">
-                {summary.totalDaysCount} registo(s) diário(s)
-              </p>
-              <p className="text-[11px] text-slate-400 tabular-nums">
-                {summary.employeeSummaries.length} colaborador(es)
-              </p>
-            </div>
-            <div>
-              <p className="text-[11px] font-medium text-slate-500">Total apurado</p>
-              <p className="text-base font-extrabold text-emerald-700 tabular-nums">
-                {formatCurrencyEUR(summary.totalPayEur)}
-              </p>
+          <div className="border-b border-slate-100 bg-slate-50/70 px-5 py-3">
+            <div className="grid gap-3 sm:grid-cols-4">
+              <div>
+                <p className="text-[11px] font-medium text-slate-500">Horas normais</p>
+                <p className="text-sm font-bold text-slate-900 tabular-nums">
+                  {formatMinutesAsHoursPT(summary.totalNormalMinutes)} ·{' '}
+                  {formatCurrencyEUR(summary.totalNormalPayEur)}
+                </p>
+                <p className="text-[11px] text-slate-400 tabular-nums">
+                  Taxa: {formatCurrencyEUR(summary.normalHourlyRateEur)}/h
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-medium text-slate-500">Horas extras</p>
+                <p className="text-sm font-bold text-amber-700 tabular-nums">
+                  {formatMinutesAsHoursPT(summary.totalOvertimeMinutes)} ·{' '}
+                  {formatCurrencyEUR(summary.totalOvertimePayEur)}
+                </p>
+                <p className="text-[11px] text-slate-400 tabular-nums">
+                  Taxa: {formatCurrencyEUR(summary.overtimeHourlyRateEur)}/h
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-medium text-slate-500">Jornada e pausas</p>
+                <p className="text-sm font-bold text-slate-900 tabular-nums">
+                  {formatMinutesAsHoursPT(summary.totalWorkedMinutes)} ({summary.totalDaysCount}{' '}
+                  dia(s))
+                </p>
+                <p className="text-[11px] text-slate-400 tabular-nums">
+                  Pausas: {formatMinutesAsHoursPT(summary.totalPausedMinutes ?? 0)} ·{' '}
+                  {summary.employeeSummaries.length} colab. · {summary.workplaceSummaries.length}{' '}
+                  obra(s)
+                  {summary.totalTransfersCount > 0
+                    ? ` · ${summary.totalTransfersCount} transf.`
+                    : ''}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-medium text-slate-500">Total apurado</p>
+                <p className="text-base font-extrabold text-emerald-700 tabular-nums">
+                  {formatCurrencyEUR(summary.totalPayEur)}
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  {summary.validation?.validatedByServer
+                    ? 'Validado no servidor (registos imutáveis)'
+                    : 'Apuramento Europe/Lisbon'}
+                </p>
+              </div>
             </div>
           </div>
         )}
@@ -127,7 +140,8 @@ export function PdfPreviewModal({
             className="h-[58vh] w-full rounded-xl border border-slate-200 bg-white sm:h-[62vh]"
           />
           <p className="mt-2 text-center text-[11px] text-slate-500">
-            Se o seu navegador ou telemóvel não exibir PDFs embutidos, clique em &ldquo;Descarregar PDF&rdquo; para abrir o documento diretamente.
+            Se o seu navegador ou telemóvel não exibir PDFs embutidos, clique em &ldquo;Descarregar
+            PDF&rdquo; para abrir o documento diretamente.
           </p>
         </div>
       </div>

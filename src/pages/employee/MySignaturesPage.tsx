@@ -59,9 +59,7 @@ export function MySignaturesPage() {
             {signatures.map((sig) => (
               <div key={sig.id} className="flex items-center justify-between px-5 py-4">
                 <div>
-                  <p className="text-sm font-semibold text-slate-900">
-                    Espelho {sig.periodLabel}
-                  </p>
+                  <p className="text-sm font-semibold text-slate-900">Espelho {sig.periodLabel}</p>
                   <p className="text-xs text-slate-500">
                     Colaborador: {sig.employeeSigned ? 'Assinado' : 'Pendente'} · Empresa:{' '}
                     {sig.employerSigned ? 'Assinado' : 'Pendente'}

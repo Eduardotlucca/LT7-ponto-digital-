@@ -12,19 +12,28 @@ export function SignaturesPage() {
   const [loading, setLoading] = useState(true);
 
   const loadSignatures = useCallback(async () => {
-    if (!profile?.companyId) return;
+    if (!profile?.companyId || !profile.uid) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
-      const snap = await getDocs(
-        query(collection(db, 'signatures'), where('companyId', '==', profile.companyId))
+      const scopeConstraint =
+        profile.role === 'SUPERADMIN'
+          ? where('companyId', '==', profile.companyId)
+          : where('adminUids', 'array-contains', profile.uid);
+      const snap = await getDocs(query(collection(db, 'signatures'), scopeConstraint));
+      setSignatures(
+        snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as SignatureRecord)
+          .filter((item) => item.companyId === profile.companyId)
       );
-      setSignatures(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as SignatureRecord));
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'signatures');
     } finally {
       setLoading(false);
     }
-  }, [profile?.companyId]);
+  }, [profile?.companyId, profile?.role, profile?.uid]);
 
   useEffect(() => {
     void loadSignatures();
@@ -50,8 +59,8 @@ export function SignaturesPage() {
               Estrutura de assinaturas preparada
             </p>
             <p className="mt-1 max-w-md text-xs text-slate-500">
-              A coleção <code className="font-mono">signatures</code> e as regras de validação
-              dupla (colaborador e entidade patronal) já se encontram ativas para o módulo de assinatura.
+              A coleção <code className="font-mono">signatures</code> e as regras de validação dupla
+              (colaborador e entidade patronal) já se encontram ativas para o módulo de assinatura.
             </p>
           </div>
         ) : (
@@ -69,9 +78,7 @@ export function SignaturesPage() {
               <tbody className="divide-y divide-slate-100">
                 {signatures.map((sig) => (
                   <tr key={sig.id}>
-                    <td className="px-5 py-3.5 font-semibold text-slate-900">
-                      {sig.employeeName}
-                    </td>
+                    <td className="px-5 py-3.5 font-semibold text-slate-900">{sig.employeeName}</td>
                     <td className="px-5 py-3.5 text-slate-600">{sig.periodLabel}</td>
                     <td className="px-5 py-3.5 text-xs">
                       {sig.employeeSigned ? 'Assinado' : 'Pendente'}

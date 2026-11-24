@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+.vapid-keys.json
+.push-reminders-state.json
+.aistudio/

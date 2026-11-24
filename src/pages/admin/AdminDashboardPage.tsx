@@ -2,10 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, Clock, Loader2, MapPin, RefreshCw, Users } from 'lucide-react';
 import { collection, getDocs, query, where } from 'firebase/firestore';
+import { AuditLog } from '../../components/admin/AuditLog';
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import {
+  AuditLogRecord,
   EmployeeRecord,
   OccurrenceRecord,
   OperationType,
@@ -24,37 +26,70 @@ export function AdminDashboardPage() {
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
   const [entries, setEntries] = useState<TimeEntryRecord[]>([]);
   const [occurrences, setOccurrences] = useState<OccurrenceRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [auditError, setAuditError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const loadOverview = useCallback(async () => {
-    if (!profile?.companyId) {
+    if (!profile?.companyId || !profile.uid) {
       setLoading(false);
       return;
     }
     setLoading(true);
+    setAuditError(null);
     try {
       const cid = profile.companyId;
+      const scopeConstraint =
+        profile.role === 'SUPERADMIN'
+          ? where('companyId', '==', cid)
+          : where('adminUids', 'array-contains', profile.uid);
+
       const [empSnap, wpSnap, entriesSnap, occSnap] = await Promise.all([
-        getDocs(query(collection(db, 'employees'), where('companyId', '==', cid))),
-        getDocs(query(collection(db, 'workplaces'), where('companyId', '==', cid))),
-        getDocs(query(collection(db, 'timeEntries'), where('companyId', '==', cid))),
-        getDocs(query(collection(db, 'occurrences'), where('companyId', '==', cid))),
+        getDocs(query(collection(db, 'employees'), scopeConstraint)),
+        getDocs(query(collection(db, 'workplaces'), scopeConstraint)),
+        getDocs(query(collection(db, 'timeEntries'), scopeConstraint)),
+        getDocs(query(collection(db, 'occurrences'), scopeConstraint)),
       ]);
 
-      setEmployees(empSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord));
-      setWorkplaces(wpSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as WorkplaceRecord));
-      const loadedEntries = entriesSnap.docs.map(
-        (d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord
+      setEmployees(
+        empSnap.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
+          .filter((item) => item.companyId === cid)
       );
+      setWorkplaces(
+        wpSnap.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as WorkplaceRecord)
+          .filter((item) => item.companyId === cid)
+      );
+      const loadedEntries = entriesSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord)
+        .filter((item) => item.companyId === cid);
       loadedEntries.sort((a, b) => b.recordedAtIso.localeCompare(a.recordedAtIso));
       setEntries(loadedEntries);
-      setOccurrences(occSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as OccurrenceRecord));
+      setOccurrences(
+        occSnap.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as OccurrenceRecord)
+          .filter((item) => item.companyId === cid)
+      );
+
+      try {
+        const auditSnap = await getDocs(query(collection(db, 'auditLogs'), scopeConstraint));
+        const loadedAudit = auditSnap.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as AuditLogRecord)
+          .filter((item) => item.companyId === cid);
+        setAuditLogs(loadedAudit);
+      } catch (err) {
+        console.error('Firestore Error (auditLogs list):', err);
+        setAuditError(
+          'Não foi possível carregar os registos de auditoria. Verifique as permissões ou tente novamente.'
+        );
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'admin-dashboard');
     } finally {
       setLoading(false);
     }
-  }, [profile?.companyId]);
+  }, [profile?.companyId, profile?.role, profile?.uid]);
 
   useEffect(() => {
     void loadOverview();
@@ -197,6 +232,14 @@ export function AdminDashboardPage() {
               </div>
             )}
           </section>
+
+          <AuditLog
+            logs={auditLogs}
+            loading={loading}
+            error={auditError}
+            companyName={company?.name}
+            onRefresh={() => void loadOverview()}
+          />
 
           <section className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-5 sm:flex-row sm:items-center sm:justify-between">
             <div>

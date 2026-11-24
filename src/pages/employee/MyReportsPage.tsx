@@ -3,7 +3,6 @@ import { Download, Eye, FileText, Loader2, Plus } from 'lucide-react';
 import {
   collection,
   doc,
-  getDoc,
   getDocs,
   query,
   serverTimestamp,
@@ -15,16 +14,8 @@ import { PdfPreviewModal } from '../../components/reports/PdfPreviewModal';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { apiRequest } from '../../services/api';
+import { OperationType, ReportRecord } from '../../types/domain';
 import {
-  EmployeeRecord,
-  OperationType,
-  ReportRecord,
-  ScheduleRecord,
-  TimeEntryRecord,
-  WorkplaceRecord,
-} from '../../types/domain';
-import {
-  buildMonthlyReportData,
   getCurrentLisbonMonthInputValue,
   monthInputToPeriodLabel,
   MonthlyReportData,
@@ -96,66 +87,19 @@ export function MyReportsPage() {
         throw new Error('Sessão de empresa não carregada para gerar o extrato PDF.');
       }
 
-      const [entriesSnap, empSnap] = await Promise.all([
-        getDocs(query(collection(db, 'timeEntries'), where('employeeUid', '==', profile.uid))),
-        getDocs(query(collection(db, 'employees'), where('uid', '==', profile.uid))),
-      ]);
-
-      const entries = entriesSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord)
-        .filter((e) => e.companyId === profile.companyId);
-
-      const empRecords = empSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
-        .filter((e) => e.companyId === profile.companyId);
-
-      const currentEmp = empRecords[0];
-      const schedules: ScheduleRecord[] = [];
-      const workplaces: WorkplaceRecord[] = [];
-
-      if (currentEmp?.scheduleId) {
-        const schedDoc = await getDoc(doc(db, 'schedules', currentEmp.scheduleId));
-        if (schedDoc.exists()) {
-          schedules.push({ id: schedDoc.id, ...schedDoc.data() } as ScheduleRecord);
-        }
-      }
-      if (currentEmp?.workplaceId) {
-        const wpDoc = await getDoc(doc(db, 'workplaces', currentEmp.workplaceId));
-        if (wpDoc.exists()) {
-          workplaces.push({ id: wpDoc.id, ...wpDoc.data() } as WorkplaceRecord);
-        }
-      }
-
-      const fallbackEmployees: EmployeeRecord[] =
-        empRecords.length > 0
-          ? empRecords
-          : [
-              {
-                id: profile.uid,
-                companyId: profile.companyId,
-                uid: profile.uid,
-                fullName: profile.fullName,
-                email: profile.email,
-                jobTitle: profile.jobTitle ?? '',
-                status: 'ATIVO',
-                adminUids: company.adminUids,
-              },
-            ];
-
-      const summary = buildMonthlyReportData({
-        company,
-        periodLabel,
-        entries,
-        employees: fallbackEmployees,
-        schedules,
-        workplaces,
-        filterEmployeeUid: profile.uid,
+      const summary = await apiRequest<MonthlyReportData>('/api/workday/calculate', {
+        method: 'POST',
+        body: JSON.stringify({
+          companyId: profile.companyId,
+          period: periodLabel,
+          employeeUid: profile.uid,
+        }),
       });
 
       const generated = generateMonthlyReportPdf(title, summary);
       return { generated, summary };
     },
-    [company, profile]
+    [company, profile?.companyId, profile?.uid]
   );
 
   const handleOpenReport = async (rep: ReportRecord, downloadOnly = false) => {
@@ -223,10 +167,7 @@ export function MyReportsPage() {
         createdAt: serverTimestamp(),
       });
 
-      const { generated, summary } = await buildPersonalPdf(
-        prepared.title,
-        prepared.periodLabel
-      );
+      const { generated, summary } = await buildPersonalPdf(prepared.title, prepared.periodLabel);
       setPdfPreview((prev) => {
         revokePreviewUrl(prev?.blobUrl);
         return {
@@ -266,7 +207,11 @@ export function MyReportsPage() {
               onClick={() => void handleGeneratePersonalPdf()}
               className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
             >
-              {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+              {creating ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Plus className="h-4 w-4" />
+              )}
               <span>{creating ? 'A gerar...' : 'Gerar e abrir PDF'}</span>
             </button>
           </div>
@@ -290,7 +235,8 @@ export function MyReportsPage() {
             <FileText className="h-8 w-8 text-slate-300" />
             <p className="mt-2 text-sm font-semibold text-slate-700">Sem relatórios individuais</p>
             <p className="mt-1 text-xs text-slate-500">
-              Escolha o mês acima e clique em &ldquo;Gerar e abrir PDF&rdquo; para visualizar e descarregar o seu extrato mensal.
+              Escolha o mês acima e clique em &ldquo;Gerar e abrir PDF&rdquo; para visualizar e
+              descarregar o seu extrato mensal.
             </p>
           </div>
         ) : (

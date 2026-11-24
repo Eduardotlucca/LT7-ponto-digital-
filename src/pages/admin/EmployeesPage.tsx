@@ -1,5 +1,19 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Loader2, Pencil, Plus, Search, Users, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  HardHat,
+  KeyRound,
+  Loader2,
+  Pencil,
+  Plus,
+  Search,
+  ShieldCheck,
+  Users,
+  Wand2,
+  X,
+} from 'lucide-react';
 import {
   collection,
   doc,
@@ -10,16 +24,32 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { getCurrentLisbonDateKey } from '../../../shared/workdayEngine';
+import { EmployeeAccessModal } from '../../components/admin/EmployeeAccessModal';
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { recordAuditEntry } from '../../services/audit';
+import { applyCompensationRateUpdate } from '../../services/compensation';
 import {
+  createEmployeeWithOptionalAccess,
+  generateSecureTemporaryPassword,
+  getEmployeeAccessStatus,
+  isSyntheticAuthEmail,
+  isValidEmployeeUsernameFormat,
+  normalizeEmployeeUsername,
+  validateEmployeeAccessInput,
+} from '../../services/employeeAccess';
+import {
+  CompensationRateRecord,
   EmployeeRecord,
   OperationType,
   ScheduleRecord,
   WorkplaceRecord,
+  getEmployeeAssignedWorkplaceIds,
 } from '../../types/domain';
+import { mapFirebaseAuthError } from '../../utils/firebaseAuthErrors';
+import { formatCurrencyEUR, formatDateTimePT } from '../../utils/formatters';
 
 interface EmployeeFormState {
   fullName: string;
@@ -28,35 +58,70 @@ interface EmployeeFormState {
   nif: string;
   jobTitle: string;
   department: string;
-  workplaceId: string;
+  employeeGroup: string;
+  workplaceIds: string[];
   scheduleId: string;
+  normalHourlyRateEur: string;
+  overtimeHourlyRateEur: string;
+  rateEffectiveFrom: string;
+  createAccess: boolean;
+  username: string;
+  password: string;
+  confirmPassword: string;
+  accessActive: boolean;
+  forcePasswordChange: boolean;
 }
 
-const EMPTY_EMP_FORM: EmployeeFormState = {
-  fullName: '',
-  email: '',
-  phone: '',
-  nif: '',
-  jobTitle: '',
-  department: '',
-  workplaceId: '',
-  scheduleId: '',
-};
+function buildEmptyEmployeeForm(): EmployeeFormState {
+  return {
+    fullName: '',
+    email: '',
+    phone: '',
+    nif: '',
+    jobTitle: '',
+    department: '',
+    employeeGroup: '',
+    workplaceIds: [],
+    scheduleId: '',
+    normalHourlyRateEur: '',
+    overtimeHourlyRateEur: '',
+    rateEffectiveFrom: getCurrentLisbonDateKey(),
+    createAccess: false,
+    username: '',
+    password: '',
+    confirmPassword: '',
+    accessActive: true,
+    forcePasswordChange: true,
+  };
+}
 
 export function EmployeesPage() {
   const { profile, company } = useAuth();
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
   const [schedules, setSchedules] = useState<ScheduleRecord[]>([]);
+  const [compensationRates, setCompensationRates] = useState<CompensationRateRecord[]>([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
+
   const [modalOpen, setModalOpen] = useState(false);
   const [editingEmployee, setEditingEmployee] = useState<EmployeeRecord | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [updatingWorkplaceId, setUpdatingWorkplaceId] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
+
   const [updatingScheduleId, setUpdatingScheduleId] = useState<string | null>(null);
+  const [workplacesPickerEmployee, setWorkplacesPickerEmployee] = useState<EmployeeRecord | null>(
+    null
+  );
+  const [pickerWorkplaceIds, setPickerWorkplaceIds] = useState<string[]>([]);
+  const [savingWorkplacesPicker, setSavingWorkplacesPicker] = useState(false);
+
+  // Modal independente de gestão de acesso ao aplicativo (botão ACESSO)
+  const [accessModalEmployee, setAccessModalEmployee] = useState<EmployeeRecord | null>(null);
+
   const [formError, setFormError] = useState<string | null>(null);
-  const [form, setForm] = useState<EmployeeFormState>(EMPTY_EMP_FORM);
+  const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
+  const [form, setForm] = useState<EmployeeFormState>(buildEmptyEmployeeForm);
 
   const loadEmployees = useCallback(async () => {
     if (!profile?.companyId || !profile.uid) {
@@ -70,10 +135,11 @@ export function EmployeesPage() {
           ? where('companyId', '==', profile.companyId)
           : where('adminUids', 'array-contains', profile.uid);
 
-      const [empSnap, wpSnap, schedSnap] = await Promise.all([
+      const [empSnap, wpSnap, schedSnap, ratesSnap] = await Promise.all([
         getDocs(query(collection(db, 'employees'), scopeConstraint)),
         getDocs(query(collection(db, 'workplaces'), scopeConstraint)),
         getDocs(query(collection(db, 'schedules'), scopeConstraint)),
+        getDocs(query(collection(db, 'compensationRates'), scopeConstraint)),
       ]);
       const empList = empSnap.docs
         .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
@@ -92,6 +158,11 @@ export function EmployeesPage() {
         .filter((item) => item.companyId === profile.companyId);
       schedList.sort((a, b) => a.name.localeCompare(b.name, 'pt-PT'));
       setSchedules(schedList);
+
+      const ratesList = ratesSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as CompensationRateRecord)
+        .filter((item) => item.companyId === profile.companyId);
+      setCompensationRates(ratesList);
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'employees');
     } finally {
@@ -103,33 +174,72 @@ export function EmployeesPage() {
     void loadEmployees();
   }, [loadEmployees]);
 
+  const getAdminUids = useCallback(() => {
+    if (!profile || !company) return [];
+    return profile.role === 'ADMINISTRADOR' && !company.adminUids.includes(profile.uid)
+      ? [...company.adminUids, profile.uid].slice(0, 25)
+      : company.adminUids.slice(0, 25);
+  }, [company, profile]);
+
   const openCreateModal = () => {
     setEditingEmployee(null);
-    setForm(EMPTY_EMP_FORM);
+    setForm(buildEmptyEmployeeForm());
     setFormError(null);
+    setShowPassword(false);
     setModalOpen(true);
   };
 
   const openEditModal = (emp: EmployeeRecord) => {
     setEditingEmployee(emp);
+    const hasPersonalEmail = Boolean(emp.email && !isSyntheticAuthEmail(emp.email));
     setForm({
       fullName: emp.fullName,
-      email: emp.email ?? '',
+      email: hasPersonalEmail ? (emp.email ?? '') : '',
       phone: emp.phone ?? '',
       nif: emp.nif ?? '',
       jobTitle: emp.jobTitle ?? '',
       department: emp.department ?? '',
-      workplaceId: emp.workplaceId ?? '',
+      employeeGroup: emp.employeeGroup ?? '',
+      workplaceIds: getEmployeeAssignedWorkplaceIds(emp),
       scheduleId: emp.scheduleId ?? '',
+      normalHourlyRateEur:
+        typeof emp.normalHourlyRateEur === 'number' ? emp.normalHourlyRateEur.toFixed(2) : '',
+      overtimeHourlyRateEur:
+        typeof emp.overtimeHourlyRateEur === 'number' ? emp.overtimeHourlyRateEur.toFixed(2) : '',
+      rateEffectiveFrom: emp.rateEffectiveFrom ?? getCurrentLisbonDateKey(),
+      createAccess: false,
+      username: emp.username ?? '',
+      password: '',
+      confirmPassword: '',
+      accessActive: emp.accessActive ?? true,
+      forcePasswordChange: emp.forcePasswordChange ?? true,
     });
     setFormError(null);
+    setShowPassword(false);
     setModalOpen(true);
+  };
+
+  const openAccessModal = (emp: EmployeeRecord) => {
+    setAccessModalEmployee(emp);
+  };
+
+  const toggleFormWorkplace = (wpId: string) => {
+    setForm((prev) => {
+      const exists = prev.workplaceIds.includes(wpId);
+      return {
+        ...prev,
+        workplaceIds: exists
+          ? prev.workplaceIds.filter((id) => id !== wpId)
+          : [...prev.workplaceIds, wpId],
+      };
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile?.companyId || !company) return;
     setFormError(null);
+    setFeedbackMessage(null);
 
     const fullName = form.fullName.trim();
     if (fullName.length < 2) {
@@ -152,23 +262,66 @@ export function EmployeesPage() {
       return;
     }
 
+    const shouldProvisionAccessOnCreate = !editingEmployee && form.createAccess;
+
+    if (shouldProvisionAccessOnCreate) {
+      const accessCheck = validateEmployeeAccessInput({
+        createAccess: true,
+        username: form.username,
+        password: form.password,
+        confirmPassword: form.confirmPassword,
+      });
+      if (!accessCheck.ok) {
+        setFormError(accessCheck.error ?? 'Dados de acesso inválidos.');
+        return;
+      }
+    }
+
+    const hasNormalInput = form.normalHourlyRateEur.trim().length > 0;
+    const hasOvertimeInput = form.overtimeHourlyRateEur.trim().length > 0;
+    let parsedNormal: number | null = null;
+    let parsedOvertime: number | null = null;
+
+    if (hasNormalInput || hasOvertimeInput) {
+      const n = hasNormalInput
+        ? Number(form.normalHourlyRateEur.replace(',', '.'))
+        : (company.normalHourlyRateEur ?? 8.5);
+      const o = hasOvertimeInput
+        ? Number(form.overtimeHourlyRateEur.replace(',', '.'))
+        : (company.overtimeHourlyRateEur ?? 12.75);
+      if (!Number.isFinite(n) || n < 0 || n > 5000 || !Number.isFinite(o) || o < 0 || o > 5000) {
+        setFormError('Os valores por hora devem situar-se entre 0,00 € e 5 000,00 €.');
+        return;
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(form.rateEffectiveFrom)) {
+        setFormError('Indique a data de início de validade do valor por hora (AAAA-MM-DD).');
+        return;
+      }
+      parsedNormal = Math.round(n * 100) / 100;
+      parsedOvertime = Math.round(o * 100) / 100;
+    }
+
     setSubmitting(true);
     try {
-      const adminUids =
-        profile.role === 'ADMINISTRADOR' && !company.adminUids.includes(profile.uid)
-          ? [...company.adminUids, profile.uid].slice(0, 10)
-          : company.adminUids;
-
+      const adminUids = getAdminUids();
       const phoneTrim = form.phone.trim();
       const jobTitleTrim = form.jobTitle.trim();
       const departmentTrim = form.department.trim();
+      const groupTrim = form.employeeGroup.trim();
+      const normalizedWpIds = Array.from(new Set(form.workplaceIds)).slice(0, 50);
+      const primaryWorkplaceId = normalizedWpIds[0] ?? null;
 
       if (editingEmployee) {
-        const nextWorkplaceId = form.workplaceId ? form.workplaceId : null;
         const nextScheduleId = form.scheduleId ? form.scheduleId : null;
-        const canEditEmail =
-          !editingEmployee.email || editingEmployee.uid.startsWith('pendente-');
+        const canEditEmail = !editingEmployee.email || editingEmployee.uid.startsWith('pendente-');
         const effectiveEmail = canEditEmail ? emailLower : (editingEmployee.email ?? '');
+
+        const ratesChanged =
+          parsedNormal !== null &&
+          parsedOvertime !== null &&
+          (editingEmployee.normalHourlyRateEur !== parsedNormal ||
+            editingEmployee.overtimeHourlyRateEur !== parsedOvertime ||
+            (editingEmployee.rateEffectiveFrom ?? null) !== form.rateEffectiveFrom);
 
         await updateDoc(doc(db, 'employees', editingEmployee.id), {
           fullName,
@@ -177,14 +330,39 @@ export function EmployeesPage() {
           nif: nifTrim,
           jobTitle: jobTitleTrim,
           department: departmentTrim,
-          workplaceId: nextWorkplaceId,
+          employeeGroup: groupTrim,
+          workplaceId: primaryWorkplaceId,
+          workplaceIds: normalizedWpIds,
           scheduleId: nextScheduleId,
           updatedAt: serverTimestamp(),
         });
 
+        if (ratesChanged && parsedNormal !== null && parsedOvertime !== null) {
+          await applyCompensationRateUpdate({
+            companyId: profile.companyId,
+            companyNormalRateEur: company.normalHourlyRateEur,
+            companyOvertimeRateEur: company.overtimeHourlyRateEur,
+            employees: [editingEmployee],
+            existingRates: compensationRates,
+            normalHourlyRateEur: parsedNormal,
+            overtimeHourlyRateEur: parsedOvertime,
+            effectiveFromDate: form.rateEffectiveFrom,
+            scope: 'INDIVIDUAL',
+            reason: 'Atualização direta na ficha do funcionário',
+            adminUids,
+            actor: {
+              uid: profile.uid,
+              role: profile.role,
+              fullName: profile.fullName,
+              username: profile.username,
+            },
+          });
+        }
+
         if (
           canEditEmail &&
           effectiveEmail.length > 0 &&
+          !isSyntheticAuthEmail(effectiveEmail) &&
           effectiveEmail !== profile.email.trim().toLowerCase()
         ) {
           await setDoc(doc(db, 'invitations', effectiveEmail), {
@@ -199,82 +377,96 @@ export function EmployeesPage() {
             updatedAt: serverTimestamp(),
           });
         }
+        setFeedbackMessage(`Ficha de ${fullName} atualizada com sucesso.`);
 
-        const wpLabel =
-          workplaces.find((w) => w.id === nextWorkplaceId)?.name ?? 'Sem obra fixa';
+        const wpNames = normalizedWpIds
+          .map((id) => workplaces.find((w) => w.id === id)?.name)
+          .filter(Boolean);
+        const wpLabel = wpNames.length > 0 ? wpNames.join(', ') : 'Sem obra fixa';
+
         await recordAuditEntry({
           companyId: profile.companyId,
           actorUid: profile.uid,
           actorRole: profile.role,
+          actorName: profile.fullName,
+          actorUsername: profile.username,
           action: 'FUNCIONARIO_ATUALIZADO',
           targetCollection: 'employees',
           targetId: editingEmployee.id,
-          summary: `Ficha de ${fullName} atualizada (obra: ${wpLabel}).`.slice(0, 290),
+          summary: `Ficha de ${fullName} atualizada (obras: ${wpLabel}).`.slice(0, 290),
           adminUids,
         });
       } else {
-        const empRef = doc(collection(db, 'employees'));
-        const linkedUid =
-          emailLower.length > 0 && emailLower === profile.email.trim().toLowerCase()
-            ? profile.uid
-            : `pendente-${empRef.id}`;
+        const todayKey = getCurrentLisbonDateKey();
+        const isImmediateRate =
+          parsedNormal !== null && parsedOvertime !== null && form.rateEffectiveFrom <= todayKey;
 
-        await setDoc(empRef, {
+        const created = await createEmployeeWithOptionalAccess({
           companyId: profile.companyId,
-          uid: linkedUid,
-          fullName,
-          email: emailLower,
-          phone: phoneTrim,
-          nif: nifTrim,
-          jobTitle: jobTitleTrim,
-          department: departmentTrim,
-          scheduleId: form.scheduleId ? form.scheduleId : null,
-          workplaceId: form.workplaceId ? form.workplaceId : null,
-          status: 'ATIVO',
+          companyName: company.name,
           adminUids,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-
-        // Convite verificado apenas quando existir e-mail associado
-        if (emailLower.length > 0 && linkedUid !== profile.uid) {
-          await setDoc(doc(db, 'invitations', emailLower), {
-            email: emailLower,
+          companyNormalRateEur: company.normalHourlyRateEur,
+          companyOvertimeRateEur: company.overtimeHourlyRateEur,
+          existingRates: compensationRates,
+          employeeData: {
             fullName,
-            role: 'FUNCIONARIO',
-            companyId: profile.companyId,
+            email: emailLower,
+            phone: phoneTrim,
+            nif: nifTrim,
             jobTitle: jobTitleTrim,
-            status: 'PENDENTE',
-            adminUids,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        await recordAuditEntry({
-          companyId: profile.companyId,
-          actorUid: profile.uid,
-          actorRole: profile.role,
-          action: 'FUNCIONARIO_REGISTADO',
-          targetCollection: 'employees',
-          targetId: empRef.id,
-          summary: `Funcionário ${fullName}${emailLower ? ` (${emailLower})` : ''} registado na empresa.`.slice(
-            0,
-            290
-          ),
-          adminUids,
+            department: departmentTrim,
+            employeeGroup: groupTrim,
+            scheduleId: form.scheduleId ? form.scheduleId : null,
+            workplaceId: primaryWorkplaceId,
+            workplaceIds: normalizedWpIds,
+            normalHourlyRateEur: isImmediateRate ? parsedNormal : null,
+            overtimeHourlyRateEur: isImmediateRate ? parsedOvertime : null,
+            rateEffectiveFrom: isImmediateRate ? form.rateEffectiveFrom : null,
+            applyImmediateRate: isImmediateRate,
+            parsedNormalRate: parsedNormal,
+            parsedOvertimeRate: parsedOvertime,
+            rawRateEffectiveFrom: form.rateEffectiveFrom,
+          },
+          accessConfig: form.createAccess
+            ? {
+                enabled: true,
+                username: form.username,
+                password: form.password,
+                confirmPassword: form.confirmPassword,
+                accessActive: form.accessActive,
+                forcePasswordChange: form.forcePasswordChange,
+              }
+            : undefined,
+          actor: {
+            uid: profile.uid,
+            role: profile.role,
+            fullName: profile.fullName,
+            username: profile.username,
+          },
         });
+
+        setFeedbackMessage(
+          created.username
+            ? `Funcionário ${fullName} registado com acesso "@${created.username}" (${form.accessActive ? 'ativo' : 'desativado'}).`
+            : `Funcionário ${fullName} registado com sucesso (sem acesso ao aplicativo).`
+        );
       }
 
       setModalOpen(false);
       setEditingEmployee(null);
-      setForm(EMPTY_EMP_FORM);
+      setForm(buildEmptyEmployeeForm());
       await loadEmployees();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Erro ao guardar funcionário.');
+      setFormError(mapFirebaseAuthError(err, 'PROVISION'));
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleEmployeeAccessUpdated = (updated: EmployeeRecord, feedback: string) => {
+    setEmployees((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    setAccessModalEmployee((prev) => (prev && prev.id === updated.id ? updated : prev));
+    setFeedbackMessage(feedback);
   };
 
   const toggleStatus = async (emp: EmployeeRecord) => {
@@ -291,38 +483,57 @@ export function EmployeesPage() {
     }
   };
 
-  const handleWorkplaceChange = async (emp: EmployeeRecord, nextWorkplaceId: string) => {
-    if (!profile?.companyId || !company) return;
-    const normalized = nextWorkplaceId ? nextWorkplaceId : null;
-    if ((emp.workplaceId ?? null) === normalized) return;
+  const openWorkplacesPicker = (emp: EmployeeRecord) => {
+    setWorkplacesPickerEmployee(emp);
+    setPickerWorkplaceIds(getEmployeeAssignedWorkplaceIds(emp));
+  };
 
-    setUpdatingWorkplaceId(emp.id);
+  const handleSaveWorkplacesPicker = async () => {
+    if (!profile?.companyId || !company || !workplacesPickerEmployee) return;
+    setSavingWorkplacesPicker(true);
     try {
-      await updateDoc(doc(db, 'employees', emp.id), {
-        workplaceId: normalized,
+      const normalizedIds = Array.from(new Set(pickerWorkplaceIds)).slice(0, 50);
+      const primaryId = normalizedIds[0] ?? null;
+
+      await updateDoc(doc(db, 'employees', workplacesPickerEmployee.id), {
+        workplaceId: primaryId,
+        workplaceIds: normalizedIds,
         updatedAt: serverTimestamp(),
       });
 
-      const wpName =
-        workplaces.find((w) => w.id === normalized)?.name ?? 'Sem obra fixa (qualquer obra ativa)';
+      const names = normalizedIds
+        .map((id) => workplaces.find((w) => w.id === id)?.name)
+        .filter(Boolean);
+      const wpLabel = names.length > 0 ? names.join(', ') : 'Sem obra fixa (qualquer obra ativa)';
+
       await recordAuditEntry({
         companyId: profile.companyId,
         actorUid: profile.uid,
         actorRole: profile.role,
+        actorName: profile.fullName,
+        actorUsername: profile.username,
         action: 'FUNCIONARIO_LOCAL_ATUALIZADO',
         targetCollection: 'employees',
-        targetId: emp.id,
-        summary: `Obra de ${emp.fullName} definida para "${wpName}".`.slice(0, 290),
-        adminUids: company.adminUids,
+        targetId: workplacesPickerEmployee.id,
+        summary: `Obras atribuídas a ${workplacesPickerEmployee.fullName}: ${wpLabel}.`.slice(
+          0,
+          290
+        ),
+        adminUids: company.adminUids.slice(0, 25),
       });
 
       setEmployees((prev) =>
-        prev.map((item) => (item.id === emp.id ? { ...item, workplaceId: normalized } : item))
+        prev.map((item) =>
+          item.id === workplacesPickerEmployee.id
+            ? { ...item, workplaceId: primaryId, workplaceIds: normalizedIds }
+            : item
+        )
       );
+      setWorkplacesPickerEmployee(null);
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `employees/${emp.id}`);
+      handleFirestoreError(err, OperationType.UPDATE, `employees/${workplacesPickerEmployee.id}`);
     } finally {
-      setUpdatingWorkplaceId(null);
+      setSavingWorkplacesPicker(false);
     }
   };
 
@@ -343,11 +554,13 @@ export function EmployeesPage() {
         companyId: profile.companyId,
         actorUid: profile.uid,
         actorRole: profile.role,
+        actorName: profile.fullName,
+        actorUsername: profile.username,
         action: 'FUNCIONARIO_HORARIO_ATUALIZADO',
         targetCollection: 'employees',
         targetId: emp.id,
         summary: `Horário de ${emp.fullName} definido para "${schedName}".`.slice(0, 290),
-        adminUids: company.adminUids,
+        adminUids: company.adminUids.slice(0, 25),
       });
 
       setEmployees((prev) =>
@@ -364,8 +577,10 @@ export function EmployeesPage() {
     const term = search.toLowerCase();
     return (
       emp.fullName.toLowerCase().includes(term) ||
-      (emp.email ?? '').toLowerCase().includes(term) ||
+      (emp.username ?? '').toLowerCase().includes(term) ||
+      (!isSyntheticAuthEmail(emp.email) && (emp.email ?? '').toLowerCase().includes(term)) ||
       (emp.department ?? '').toLowerCase().includes(term) ||
+      (emp.employeeGroup ?? '').toLowerCase().includes(term) ||
       (emp.jobTitle ?? '').toLowerCase().includes(term)
     );
   });
@@ -373,12 +588,22 @@ export function EmployeesPage() {
   const emailLocked = Boolean(
     editingEmployee && editingEmployee.email && !editingEmployee.uid.startsWith('pendente-')
   );
+  const editingAccessStatus = editingEmployee ? getEmployeeAccessStatus(editingEmployee) : null;
+  const normalizedUsernamePreview = normalizeEmployeeUsername(form.username);
+  const usernameFormatOk =
+    normalizedUsernamePreview.length === 0 ||
+    isValidEmployeeUsernameFormat(normalizedUsernamePreview);
+
+  const defaultCompanyNormal =
+    typeof company?.normalHourlyRateEur === 'number' ? company.normalHourlyRateEur : 8.5;
+  const defaultCompanyOvertime =
+    typeof company?.overtimeHourlyRateEur === 'number' ? company.overtimeHourlyRateEur : 12.75;
 
   return (
     <div>
       <PageHeader
         title="Funcionários"
-        subtitle="Gestão de colaboradores, atribuição a obras específicas ou regime sem obra fixa e convites à PWA."
+        subtitle="Gestão de colaboradores, acesso ao aplicativo por nome de utilizador, associação a múltiplas obras e remuneração individual."
         actions={
           <button
             type="button"
@@ -391,13 +616,30 @@ export function EmployeesPage() {
         }
       />
 
+      {feedbackMessage && (
+        <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>{feedbackMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedbackMessage(null)}
+            className="rounded p-1 text-emerald-700 hover:bg-emerald-100"
+            aria-label="Fechar aviso"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       <div className="mb-4 flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 sm:max-w-sm">
         <Search className="h-4 w-4 text-slate-400" />
         <input
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Pesquisar por nome, e-mail ou departamento..."
+          placeholder="Pesquisar por nome, @utilizador, grupo..."
           className="w-full text-sm text-slate-900 outline-none placeholder:text-slate-400"
         />
       </div>
@@ -413,7 +655,8 @@ export function EmployeesPage() {
             <Users className="h-8 w-8 text-slate-300" />
             <p className="mt-2 text-sm font-semibold text-slate-700">Sem funcionários registados</p>
             <p className="mt-1 text-xs text-slate-500">
-              Adicione o primeiro colaborador indicando apenas o nome (os restantes dados são opcionais).
+              Adicione o primeiro colaborador indicando apenas o nome (os restantes dados e acesso
+              ao aplicativo são opcionais).
             </p>
           </div>
         ) : (
@@ -421,97 +664,303 @@ export function EmployeesPage() {
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500">
                 <tr>
-                  <th className="px-5 py-3">Nome</th>
-                  <th className="px-5 py-3">Cargo · Departamento</th>
+                  <th className="px-5 py-3">Nome / Grupo</th>
+                  <th className="px-5 py-3">Acesso App</th>
                   <th className="px-5 py-3">Horário / Jornada</th>
-                  <th className="px-5 py-3">Obra / Local atribuído (GPS)</th>
-                  <th className="px-5 py-3">NIF</th>
+                  <th className="px-5 py-3">Obras atribuídas (GPS)</th>
+                  <th className="px-5 py-3">Valor hora</th>
                   <th className="px-5 py-3">Estado</th>
                   <th className="px-5 py-3 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filtered.map((emp) => (
-                  <tr key={emp.id} className="hover:bg-slate-50/60">
-                    <td className="px-5 py-3.5">
-                      <p className="font-semibold text-slate-900">{emp.fullName}</p>
-                      <p className="text-xs text-slate-500">{emp.email || 'Sem e-mail'}</p>
-                    </td>
-                    <td className="px-5 py-3.5 text-slate-700">
-                      {emp.jobTitle || '—'} ·{' '}
-                      <span className="text-slate-500">{emp.department || '—'}</span>
-                    </td>
-                    <td className="px-5 py-3.5">
-                      <select
-                        aria-label={`Horário de ${emp.fullName}`}
-                        disabled={updatingScheduleId === emp.id}
-                        value={emp.scheduleId ?? ''}
-                        onChange={(e) => void handleScheduleChange(emp, e.target.value)}
-                        className="min-h-[38px] max-w-[210px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-500 disabled:opacity-60"
-                      >
-                        <option value="">Sem horário associado</option>
-                        {schedules.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name} ({s.startTime}–{s.endTime}){!s.active ? ' · Inativo' : ''}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="px-5 py-3.5">
-                      <select
-                        aria-label={`Obra ou local atribuído para ${emp.fullName}`}
-                        disabled={updatingWorkplaceId === emp.id}
-                        value={emp.workplaceId ?? ''}
-                        onChange={(e) => void handleWorkplaceChange(emp, e.target.value)}
-                        className="min-h-[38px] max-w-[240px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-500 disabled:opacity-60"
-                      >
-                        <option value="">Sem obra fixa (qualquer obra ativa)</option>
-                        {workplaces.map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.name}
-                            {w.city ? ` (${w.city})` : ''}
-                            {!w.active ? ' · Inativa' : ''}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="px-5 py-3.5 font-mono text-xs text-slate-600 tabular-nums">
-                      {emp.nif || '—'}
-                    </td>
-                    <td className="px-5 py-3.5 text-xs font-semibold">
-                      <span
-                        className={emp.status === 'ATIVO' ? 'text-emerald-700' : 'text-slate-400'}
-                      >
-                        {emp.status}
-                      </span>
-                    </td>
-                    <td className="px-5 py-3.5 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(emp)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                {filtered.map((emp) => {
+                  const assignedIds = getEmployeeAssignedWorkplaceIds(emp);
+                  const assignedNames = assignedIds
+                    .map((id) => workplaces.find((w) => w.id === id)?.name)
+                    .filter((name): name is string => Boolean(name));
+                  const hasIndividualRate =
+                    typeof emp.normalHourlyRateEur === 'number' ||
+                    typeof emp.overtimeHourlyRateEur === 'number';
+                  const normalRate =
+                    typeof emp.normalHourlyRateEur === 'number'
+                      ? emp.normalHourlyRateEur
+                      : defaultCompanyNormal;
+                  const overtimeRate =
+                    typeof emp.overtimeHourlyRateEur === 'number'
+                      ? emp.overtimeHourlyRateEur
+                      : defaultCompanyOvertime;
+
+                  const accessStatus = getEmployeeAccessStatus(emp);
+                  const visiblePersonalEmail =
+                    emp.email && !isSyntheticAuthEmail(emp.email) ? emp.email : null;
+
+                  return (
+                    <tr key={emp.id} className="hover:bg-slate-50/60">
+                      <td className="px-5 py-3.5">
+                        <p className="font-semibold text-slate-900">{emp.fullName}</p>
+                        <p className="text-xs text-slate-500">
+                          {emp.jobTitle || 'Sem cargo'}
+                          {emp.department ? ` · ${emp.department}` : ''}
+                          {emp.employeeGroup ? ` · Grupo: ${emp.employeeGroup}` : ''}
+                        </p>
+                        {visiblePersonalEmail && (
+                          <p className="text-[11px] text-slate-400">{visiblePersonalEmail}</p>
+                        )}
+                      </td>
+
+                      <td className="px-5 py-3.5 text-xs">
+                        {accessStatus !== 'SEM_ACESSO' ? (
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono font-semibold text-slate-900">
+                                {emp.username ? `@${emp.username}` : 'Conta vinculada'}
+                              </span>
+                              <span
+                                className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                                  accessStatus === 'ATIVO'
+                                    ? 'bg-emerald-50 text-emerald-800'
+                                    : 'bg-rose-50 text-rose-700'
+                                }`}
+                              >
+                                {accessStatus === 'ATIVO' ? 'ATIVO' : 'SUSPENSO'}
+                              </span>
+                              {emp.forcePasswordChange && (
+                                <span className="inline-flex items-center rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                  Troca passe
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-500 tabular-nums">
+                              {emp.lastLoginAtIso
+                                ? `Último login: ${formatDateTimePT(emp.lastLoginAtIso)}`
+                                : 'Nunca iniciou sessão'}
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                              SEM ACESSO
+                            </span>
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="px-5 py-3.5">
+                        <select
+                          aria-label={`Horário de ${emp.fullName}`}
+                          disabled={updatingScheduleId === emp.id}
+                          value={emp.scheduleId ?? ''}
+                          onChange={(e) => void handleScheduleChange(emp, e.target.value)}
+                          className="min-h-[38px] max-w-[200px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-500 disabled:opacity-60"
                         >
-                          <Pencil className="h-3.5 w-3.5" />
-                          <span>Editar</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void toggleStatus(emp)}
-                          className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          <option value="">Sem horário associado</option>
+                          {schedules.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name} ({s.startTime}–{s.endTime}){!s.active ? ' · Inativo' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="px-5 py-3.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {assignedNames.length === 0 ? (
+                            <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                              Sem obra fixa
+                            </span>
+                          ) : (
+                            assignedNames.map((wpName, idx) => (
+                              <span
+                                key={`${emp.id}-wp-${idx}`}
+                                className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700"
+                              >
+                                {wpName}
+                              </span>
+                            ))
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openWorkplacesPicker(emp)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            <HardHat className="h-3 w-3 text-indigo-600" />
+                            <span>Gerir</span>
+                          </button>
+                        </div>
+                      </td>
+                      <td className="px-5 py-3.5 text-xs tabular-nums">
+                        <p className="font-semibold text-slate-900">
+                          {formatCurrencyEUR(normalRate)}/h
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Extra: {formatCurrencyEUR(overtimeRate)}/h{' '}
+                          {!hasIndividualRate && '(padrão)'}
+                        </p>
+                      </td>
+                      <td className="px-5 py-3.5 text-xs font-semibold">
+                        <span
+                          className={emp.status === 'ATIVO' ? 'text-emerald-700' : 'text-slate-400'}
                         >
-                          {emp.status === 'ATIVO' ? 'Inativar' : 'Reativar'}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          {emp.status}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3.5 text-right">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(emp)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>Editar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openAccessModal(emp)}
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                              accessStatus === 'SEM_ACESSO'
+                                ? 'border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100'
+                                : accessStatus === 'SUSPENSO'
+                                  ? 'border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100'
+                                  : 'border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100'
+                            }`}
+                          >
+                            <KeyRound className="h-3.5 w-3.5" />
+                            <span>Acesso</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void toggleStatus(emp)}
+                            className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            {emp.status === 'ATIVO' ? 'Inativar' : 'Reativar'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </div>
 
+      {/* Modal rápido de seleção múltipla de obras */}
+      {workplacesPickerEmployee && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Obras de {workplacesPickerEmployee.fullName}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Associe uma ou várias obras em simultâneo. Sem seleção = qualquer obra ativa.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWorkplacesPickerEmployee(null)}
+                aria-label="Fechar"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 max-h-64 space-y-2 overflow-y-auto pr-1">
+              {workplaces.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Ainda não existem obras registadas nesta empresa.
+                </p>
+              ) : (
+                workplaces.map((wp) => {
+                  const checked = pickerWorkplaceIds.includes(wp.id);
+                  return (
+                    <label
+                      key={wp.id}
+                      className={`flex cursor-pointer items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs transition ${
+                        checked
+                          ? 'border-indigo-300 bg-indigo-50/70 text-indigo-950'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 font-medium">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setPickerWorkplaceIds((prev) =>
+                              prev.includes(wp.id)
+                                ? prev.filter((id) => id !== wp.id)
+                                : [...prev, wp.id]
+                            )
+                          }
+                          className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                        />
+                        <span>
+                          {wp.name}
+                          {wp.city ? ` (${wp.city})` : ''}
+                        </span>
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        {wp.active ? `Raio ${wp.radiusMeters} m` : 'Inativa'}
+                      </span>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="mt-5 flex items-center justify-between gap-2 border-t border-slate-100 pt-4">
+              <button
+                type="button"
+                onClick={() => setPickerWorkplaceIds([])}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-800"
+              >
+                Deixar sem obra fixa
+              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setWorkplacesPickerEmployee(null)}
+                  className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-600"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={savingWorkplacesPicker}
+                  onClick={() => void handleSaveWorkplacesPicker()}
+                  className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                >
+                  {savingWorkplacesPicker ? 'A guardar...' : 'Guardar obras'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal independente de Gestão de Acesso ao Aplicativo */}
+      {profile && (
+        <EmployeeAccessModal
+          employee={accessModalEmployee}
+          companyId={profile.companyId ?? ''}
+          adminUids={getAdminUids()}
+          actor={{
+            uid: profile.uid,
+            role: profile.role,
+            fullName: profile.fullName,
+            username: profile.username,
+          }}
+          onClose={() => setAccessModalEmployee(null)}
+          onEmployeeUpdated={handleEmployeeAccessUpdated}
+        />
+      )}
+
+      {/* Modal criar / editar funcionário */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
           <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
@@ -521,7 +970,8 @@ export function EmployeesPage() {
                   {editingEmployee ? 'Editar funcionário' : 'Registar funcionário'}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Apenas o nome é obrigatório; os restantes campos são opcionais.
+                  Apenas o nome é obrigatório; o acesso ao aplicativo e restantes campos são
+                  opcionais.
                 </p>
               </div>
               <button
@@ -556,7 +1006,7 @@ export function EmployeesPage() {
               </div>
               <div className="sm:col-span-2">
                 <label className="text-xs font-semibold text-slate-700">
-                  E-mail de acesso <span className="font-normal text-slate-400">(opcional)</span>
+                  E-mail de contacto <span className="font-normal text-slate-400">(opcional)</span>
                 </label>
                 <input
                   disabled={emailLocked}
@@ -614,27 +1064,272 @@ export function EmployeesPage() {
               </div>
               <div className="sm:col-span-2">
                 <label className="text-xs font-semibold text-slate-700">
-                  Obra / Local de trabalho atribuído (GPS){' '}
-                  <span className="font-normal text-slate-400">(opcional)</span>
+                  Grupo / Equipa <span className="font-normal text-slate-400">(opcional)</span>
                 </label>
-                <select
-                  value={form.workplaceId}
-                  onChange={(e) => setForm({ ...form, workplaceId: e.target.value })}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500"
-                >
-                  <option value="">Sem obra fixa (autorizado em qualquer obra ativa)</option>
-                  {workplaces.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name}
-                      {w.city ? ` (${w.city})` : ''}
-                      {!w.active ? ' · Inativa' : ''}
-                    </option>
-                  ))}
-                </select>
+                <input
+                  value={form.employeeGroup}
+                  onChange={(e) => setForm({ ...form, employeeGroup: e.target.value })}
+                  placeholder="Ex.: Equipa Estruturas, Eletricistas..."
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              {/* Secção ACESSO AO APLICATIVO */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 sm:col-span-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="h-4 w-4 text-indigo-600" />
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                      ACESSO AO APLICATIVO
+                    </p>
+                  </div>
+                  {editingEmployee && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModalOpen(false);
+                        openAccessModal(editingEmployee);
+                      }}
+                      className="text-[11px] font-semibold text-indigo-600 hover:underline"
+                    >
+                      Gerir no botão Acesso
+                    </button>
+                  )}
+                </div>
+
+                {editingEmployee && editingAccessStatus ? (
+                  <div className="mt-2.5 space-y-1 text-xs text-slate-700">
+                    <p>
+                      Estado atual:{' '}
+                      <strong
+                        className={
+                          editingAccessStatus === 'ATIVO'
+                            ? 'text-emerald-700'
+                            : editingAccessStatus === 'SUSPENSO'
+                              ? 'text-rose-700'
+                              : 'text-slate-600'
+                        }
+                      >
+                        {editingAccessStatus === 'SEM_ACESSO' ? 'SEM ACESSO' : editingAccessStatus}
+                      </strong>
+                      {editingEmployee.username ? (
+                        <>
+                          {' '}
+                          · Utilizador:{' '}
+                          <strong className="font-mono text-slate-900">
+                            @{editingEmployee.username}
+                          </strong>
+                        </>
+                      ) : null}
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      {editingAccessStatus === 'SEM_ACESSO'
+                        ? 'Para criar credenciais de acesso para este funcionário, utilize o botão Acesso na listagem.'
+                        : editingEmployee.lastLoginAtIso
+                          ? `Último login: ${formatDateTimePT(editingEmployee.lastLoginAtIso)}`
+                          : 'O funcionário ainda não iniciou sessão no aplicativo.'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="mt-2.5 space-y-3">
+                    <label className="flex cursor-pointer items-center gap-2.5 text-xs font-semibold text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={form.createAccess}
+                        onChange={(e) => setForm({ ...form, createAccess: e.target.checked })}
+                        className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                      />
+                      <span>Criar acesso ao aplicativo agora (opcional)</span>
+                    </label>
+
+                    {!form.createAccess && (
+                      <p className="text-[11px] text-slate-500">
+                        Se não marcar esta opção, o funcionário fica registado na empresa e poderá
+                        receber credenciais posteriormente através do botão <strong>Acesso</strong>{' '}
+                        na listagem.
+                      </p>
+                    )}
+
+                    {form.createAccess && (
+                      <div className="grid gap-3 border-t border-slate-200 pt-3 sm:grid-cols-2">
+                        <div className="sm:col-span-2">
+                          <div className="flex items-center justify-between">
+                            <label className="text-[11px] font-semibold text-slate-700">
+                              Nome de utilizador <span className="text-rose-600">*</span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const generated = generateSecureTemporaryPassword(12);
+                                setForm((prev) => ({
+                                  ...prev,
+                                  password: generated,
+                                  confirmPassword: generated,
+                                }));
+                                setShowPassword(true);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                            >
+                              <Wand2 className="h-3 w-3" />
+                              <span>Gerar palavra-passe segura</span>
+                            </button>
+                          </div>
+                          <input
+                            required
+                            value={form.username}
+                            onChange={(e) =>
+                              setForm({
+                                ...form,
+                                username: e.target.value.toLowerCase(),
+                              })
+                            }
+                            placeholder="ex.: joao.silva"
+                            className={`mt-1 w-full rounded-lg border bg-white px-3 py-1.5 font-mono text-xs outline-none focus:border-indigo-500 ${
+                              usernameFormatOk ? 'border-slate-200' : 'border-rose-300'
+                            }`}
+                          />
+                          <p
+                            className={`mt-1 text-[10px] ${
+                              usernameFormatOk ? 'text-slate-500' : 'text-rose-600'
+                            }`}
+                          >
+                            3 a 40 carateres: letras minúsculas, números, &ldquo;.&rdquo;,
+                            &ldquo;_&rdquo; ou &ldquo;-&rdquo; (único na plataforma).
+                          </p>
+                        </div>
+
+                        <div>
+                          <label className="text-[11px] font-semibold text-slate-700">
+                            Palavra-passe inicial <span className="text-rose-600">*</span>
+                          </label>
+                          <div className="relative mt-1">
+                            <input
+                              required
+                              minLength={6}
+                              type={showPassword ? 'text' : 'password'}
+                              value={form.password}
+                              onChange={(e) => setForm({ ...form, password: e.target.value })}
+                              placeholder="Mínimo 6 carateres"
+                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 pr-8 text-xs outline-none focus:border-indigo-500"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowPassword((prev) => !prev)}
+                              aria-label={
+                                showPassword ? 'Ocultar palavra-passe' : 'Mostrar palavra-passe'
+                              }
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                            >
+                              {showPassword ? (
+                                <EyeOff className="h-3.5 w-3.5" />
+                              ) : (
+                                <Eye className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="text-[11px] font-semibold text-slate-700">
+                            Confirmar palavra-passe <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            required
+                            minLength={6}
+                            type={showPassword ? 'text' : 'password'}
+                            value={form.confirmPassword}
+                            onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })}
+                            placeholder="Repita a palavra-passe"
+                            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-indigo-500"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="text-[11px] font-semibold text-slate-700">
+                            Estado do acesso
+                          </label>
+                          <select
+                            value={form.accessActive ? 'ATIVO' : 'SUSPENSO'}
+                            onChange={(e) =>
+                              setForm({ ...form, accessActive: e.target.value === 'ATIVO' })
+                            }
+                            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-indigo-500"
+                          >
+                            <option value="ATIVO">Ativo</option>
+                            <option value="SUSPENSO">Suspenso</option>
+                          </select>
+                        </div>
+
+                        <div className="flex items-end pb-1">
+                          <label className="flex cursor-pointer items-center gap-2 text-[11px] font-medium text-slate-700">
+                            <input
+                              type="checkbox"
+                              checked={form.forcePasswordChange}
+                              onChange={(e) =>
+                                setForm({ ...form, forcePasswordChange: e.target.checked })
+                              }
+                              className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                            />
+                            <span>Exigir alteração de palavra-passe no primeiro acesso</span>
+                          </label>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="sm:col-span-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-slate-700">
+                    Obras atribuídas (múltipla escolha){' '}
+                    <span className="font-normal text-slate-400">(opcional)</span>
+                  </label>
+                  {form.workplaceIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, workplaceIds: [] })}
+                      className="text-[11px] font-semibold text-indigo-600 hover:underline"
+                    >
+                      Limpar seleção
+                    </button>
+                  )}
+                </div>
+                <div className="mt-1.5 max-h-36 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/50 p-2.5">
+                  {workplaces.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      Sem obras registadas (regime sem obra fixa).
+                    </p>
+                  ) : (
+                    workplaces.map((w) => {
+                      const checked = form.workplaceIds.includes(w.id);
+                      return (
+                        <label
+                          key={w.id}
+                          className="flex cursor-pointer items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-xs text-slate-700 shadow-2xs"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleFormWorkplace(w.id)}
+                            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                          />
+                          <span className="font-medium">
+                            {w.name}
+                            {w.city ? ` (${w.city})` : ''}
+                            {!w.active ? ' · Inativa' : ''}
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Se deixar &ldquo;Sem obra fixa&rdquo;, o funcionário poderá registar o ponto em qualquer obra ativa da empresa.
+                  Sem obras selecionadas = regime &ldquo;Sem obra fixa&rdquo; (autorizado em
+                  qualquer obra ativa).
                 </p>
               </div>
+
               <div className="sm:col-span-2">
                 <label className="text-xs font-semibold text-slate-700">
                   Horário / Jornada de trabalho{' '}
@@ -652,6 +1347,59 @@ export function EmployeesPage() {
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3.5 sm:col-span-2">
+                <p className="text-xs font-bold text-slate-800">
+                  Remuneração horária individual (€ / hora){' '}
+                  <span className="font-normal text-slate-500">(opcional)</span>
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Se vazio, aplica-se o valor padrão da empresa (
+                  {formatCurrencyEUR(defaultCompanyNormal)}/h normal). Alterações preservam sempre
+                  os períodos anteriores.
+                </p>
+                <div className="mt-2.5 grid gap-2.5 sm:grid-cols-3">
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-700">
+                      Hora normal (€/h)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={5000}
+                      value={form.normalHourlyRateEur}
+                      onChange={(e) => setForm({ ...form, normalHourlyRateEur: e.target.value })}
+                      placeholder={defaultCompanyNormal.toFixed(2)}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-700">
+                      Hora extra (€/h)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={5000}
+                      value={form.overtimeHourlyRateEur}
+                      onChange={(e) => setForm({ ...form, overtimeHourlyRateEur: e.target.value })}
+                      placeholder={defaultCompanyOvertime.toFixed(2)}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-700">Válido desde</label>
+                    <input
+                      type="date"
+                      value={form.rateEffectiveFrom}
+                      onChange={(e) => setForm({ ...form, rateEffectiveFrom: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="mt-2 flex justify-end gap-2 sm:col-span-2">

@@ -1,12 +1,15 @@
+import { useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { Loader2 } from 'lucide-react';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { SplashScreen } from './components/common/SplashScreen';
 import { AdminLayout } from './components/layouts/AdminLayout';
 import { EmployeeLayout } from './components/layouts/EmployeeLayout';
 import { ProtectedRoute, getHomePathForRole } from './components/routing/ProtectedRoute';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
+import { AdminsPage } from './pages/admin/AdminsPage';
 import { CompanySettingsPage } from './pages/admin/CompanySettingsPage';
+import { CompensationPage } from './pages/admin/CompensationPage';
 import { EmployeesPage } from './pages/admin/EmployeesPage';
 import { OccurrencesPage } from './pages/admin/OccurrencesPage';
 import { ReportsPage } from './pages/admin/ReportsPage';
@@ -35,12 +38,7 @@ function HomeRedirect() {
   const { firebaseUser, profile, loading } = useAuth();
 
   if (loading) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-slate-50">
-        <Loader2 className="h-7 w-7 animate-spin text-indigo-600" />
-        <p className="text-sm font-medium text-slate-600">A carregar Ponto Digital...</p>
-      </div>
-    );
+    return <SplashScreen message="A carregar..." />;
   }
 
   if (!firebaseUser || !profile) {
@@ -51,10 +49,30 @@ function HomeRedirect() {
 }
 
 export default function App() {
+  const [showSplash, setShowSplash] = useState(true);
+  const [splashFading, setSplashFading] = useState(false);
+
+  useEffect(() => {
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const fadeDelay = prefersReducedMotion ? 120 : 750;
+    const unmountDelay = prefersReducedMotion ? 220 : 1080;
+
+    const fadeTimer = window.setTimeout(() => setSplashFading(true), fadeDelay);
+    const unmountTimer = window.setTimeout(() => setShowSplash(false), unmountDelay);
+
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(unmountTimer);
+    };
+  }, []);
+
   return (
     <ErrorBoundary>
       <AuthProvider>
         <BrowserRouter>
+          {showSplash && <SplashScreen overlay fadingOut={splashFading} message="A carregar..." />}
           <Routes>
             {/* Rotas públicas */}
             <Route path="/login" element={<LoginPage />} />
@@ -76,6 +94,7 @@ export default function App() {
               <Route element={<AdminLayout />}>
                 <Route path="/admin" element={<AdminDashboardPage />} />
                 <Route path="/admin/funcionarios" element={<EmployeesPage />} />
+                <Route path="/admin/remuneracoes" element={<CompensationPage />} />
                 <Route path="/admin/jornadas" element={<SchedulesPage />} />
                 <Route path="/admin/locais" element={<WorkplacesPage />} />
                 <Route path="/admin/registos" element={<TimeEntriesPage />} />
@@ -83,6 +102,7 @@ export default function App() {
                 <Route path="/admin/espelhos" element={<TimesheetsPage />} />
                 <Route path="/admin/assinaturas" element={<SignaturesPage />} />
                 <Route path="/admin/relatorios" element={<ReportsPage />} />
+                <Route path="/admin/administradores" element={<AdminsPage />} />
                 <Route path="/admin/configuracoes" element={<CompanySettingsPage />} />
               </Route>
             </Route>

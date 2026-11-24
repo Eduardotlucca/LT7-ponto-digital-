@@ -84,15 +84,58 @@
         "uid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "fullName": { "type": "string", "minLength": 2, "maxLength": 140 },
         "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "username": { "type": "string", "pattern": "^[a-z0-9._\\-]{3,40}$", "maxLength": 40 },
+        "authEmail": { "type": "string", "format": "email", "maxLength": 180 },
+        "authMode": { "type": "string", "enum": ["GOOGLE_OR_EMAIL", "USERNAME_PASSWORD"], "maxLength": 24 },
         "phone": { "type": "string", "maxLength": 30 },
         "role": { "type": "string", "enum": ["SUPERADMIN", "ADMINISTRADOR", "FUNCIONARIO"], "maxLength": 20 },
         "companyId": { "type": "string", "maxLength": 128 },
         "jobTitle": { "type": "string", "maxLength": 100 },
         "active": { "type": "boolean" },
+        "forcePasswordChange": { "type": "boolean" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "lastLoginAtIso": { "type": "string", "maxLength": 40 },
+        "accessDeleted": { "type": "boolean" },
+        "revokedAtIso": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "fullName", "email", "role", "active", "createdAt", "updatedAt"]
+    },
+    "AdminUsername": {
+      "title": "AdminUsername",
+      "description": "Índice de resolução segura de nome de utilizador de administrador por empresa.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "username": { "type": "string", "pattern": "^[a-z0-9._\\-]{3,40}$", "maxLength": 40 },
+        "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "authEmail": { "type": "string", "format": "email", "maxLength": 180 },
+        "active": { "type": "boolean" },
+        "createdByUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "companyId", "authEmail", "active", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "AppUsername": {
+      "title": "AppUsername",
+      "description": "Índice global único de nomes de utilizador (funcionários e administradores) com isolamento por empresa.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "username": { "type": "string", "pattern": "^[a-z0-9._\\-]{3,40}$", "maxLength": 40 },
+        "role": { "type": "string", "enum": ["ADMINISTRADOR", "FUNCIONARIO"], "maxLength": 20 },
+        "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "authEmail": { "type": "string", "format": "email", "maxLength": 180 },
+        "active": { "type": "boolean" },
+        "createdByUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "adminUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "role", "companyId", "authEmail", "active", "createdByUid", "adminUids", "createdAt", "updatedAt"]
     },
     "Employee": {
       "title": "Employee",
@@ -107,8 +150,21 @@
         "nif": { "type": "string", "pattern": "^[0-9]{9}$", "maxLength": 9 },
         "jobTitle": { "type": "string", "maxLength": 100 },
         "department": { "type": "string", "maxLength": 100 },
+        "employeeGroup": { "type": "string", "maxLength": 100 },
         "scheduleId": { "type": "string", "maxLength": 128 },
         "workplaceId": { "type": "string", "maxLength": 128 },
+        "workplaceIds": { "type": "array" },
+        "normalHourlyRateEur": { "type": "number" },
+        "overtimeHourlyRateEur": { "type": "number" },
+        "rateEffectiveFrom": { "type": "string", "maxLength": 10 },
+        "username": { "type": "string", "maxLength": 40 },
+        "accessActive": { "type": "boolean" },
+        "forcePasswordChange": { "type": "boolean" },
+        "accessCreatedAtIso": { "type": "string", "maxLength": 40 },
+        "accessSuspendedAtIso": { "type": "string", "maxLength": 40 },
+        "accessRevokedAtIso": { "type": "string", "maxLength": 40 },
+        "previousUids": { "type": "array" },
+        "lastLoginAtIso": { "type": "string", "maxLength": 40 },
         "status": { "type": "string", "enum": ["ATIVO", "INATIVO"], "maxLength": 20 },
         "adminUids": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -163,7 +219,7 @@
         "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "employeeUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "employeeName": { "type": "string", "maxLength": 140 },
-        "type": { "type": "string", "enum": ["ENTRADA", "PAUSA_INICIO", "PAUSA_FIM", "SAIDA"], "maxLength": 24 },
+        "type": { "type": "string", "enum": ["ENTRADA", "PAUSA_INICIO", "PAUSA_FIM", "TRANSFERENCIA_OBRA", "SAIDA"], "maxLength": 24 },
         "recordedAtIso": { "type": "string", "maxLength": 40 },
         "timezone": { "type": "string", "maxLength": 40 },
         "source": { "type": "string", "enum": ["PWA", "PAINEL"], "maxLength": 20 },
@@ -174,6 +230,8 @@
         "accuracyMeters": { "type": "number" },
         "workplaceId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "workplaceName": { "type": "string", "maxLength": 120 },
+        "previousWorkplaceId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "previousWorkplaceName": { "type": "string", "maxLength": 120 },
         "distanceMeters": { "type": "number" },
         "geofenceRadiusMeters": { "type": "number" },
         "geofenceStatus": { "type": "string", "enum": ["DENTRO_PERIMETRO", "FORA_PERIMETRO", "SEM_PERIMETRO_ATIVO"], "maxLength": 30 },
@@ -185,6 +243,56 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["companyId", "employeeUid", "employeeName", "type", "recordedAtIso", "timezone", "source", "gpsStatus", "integrityHash", "adminUids", "createdAt"]
+    },
+    "WorkplaceTransfer": {
+      "title": "WorkplaceTransfer",
+      "description": "Registo imutável e auditável de transferência de obra durante a jornada.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 140 },
+        "dateKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "transferredAtIso": { "type": "string", "maxLength": 40 },
+        "fromWorkplaceId": { "type": "string", "maxLength": 128 },
+        "fromWorkplaceName": { "type": "string", "maxLength": 120 },
+        "toWorkplaceId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "toWorkplaceName": { "type": "string", "maxLength": 120 },
+        "timeEntryId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "accuracyMeters": { "type": "number" },
+        "actorUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 140 },
+        "adminUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "employeeUid", "employeeName", "dateKey", "transferredAtIso", "toWorkplaceId", "toWorkplaceName", "timeEntryId", "actorUid", "adminUids", "createdAt"]
+    },
+    "CompensationRate": {
+      "title": "CompensationRate",
+      "description": "Histórico append-only de remuneração horária por funcionário com data de início de validade.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 140 },
+        "normalHourlyRateEur": { "type": "number" },
+        "overtimeHourlyRateEur": { "type": "number" },
+        "effectiveFromDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "previousNormalRateEur": { "type": "number" },
+        "previousOvertimeRateEur": { "type": "number" },
+        "scope": { "type": "string", "enum": ["INDIVIDUAL", "LOTE", "GRUPO", "OBRA"], "maxLength": 20 },
+        "scopeLabel": { "type": "string", "maxLength": 140 },
+        "reason": { "type": "string", "maxLength": 300 },
+        "actorUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 140 },
+        "actorUsername": { "type": "string", "maxLength": 40 },
+        "adminUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "employeeId", "employeeUid", "employeeName", "normalHourlyRateEur", "overtimeHourlyRateEur", "effectiveFromDate", "scope", "actorUid", "adminUids", "createdAt"]
     },
     "Occurrence": {
       "title": "Occurrence",
@@ -206,7 +314,7 @@
     },
     "Timesheet": {
       "title": "Timesheet",
-      "description": "Espelho de ponto mensal por funcionário e empresa.",
+      "description": "Espelho de ponto mensal por funcionário e empresa com apuramento validado no servidor.",
       "type": "object",
       "properties": {
         "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
@@ -214,6 +322,24 @@
         "employeeName": { "type": "string", "maxLength": 140 },
         "periodLabel": { "type": "string", "maxLength": 40 },
         "status": { "type": "string", "enum": ["ABERTO", "FECHADO", "ASSINADO"], "maxLength": 20 },
+        "daysWorked": { "type": "number" },
+        "normalMinutes": { "type": "number" },
+        "overtimeMinutes": { "type": "number" },
+        "pausedMinutes": { "type": "number" },
+        "totalWorkedMinutes": { "type": "number" },
+        "expectedMinutes": { "type": "number" },
+        "normalHourlyRateEur": { "type": "number" },
+        "overtimeHourlyRateEur": { "type": "number" },
+        "normalPayEur": { "type": "number" },
+        "overtimePayEur": { "type": "number" },
+        "totalPayEur": { "type": "number" },
+        "incompleteDaysCount": { "type": "number" },
+        "verifiedEntriesCount": { "type": "number" },
+        "totalEntriesCount": { "type": "number" },
+        "integrityValid": { "type": "boolean" },
+        "calculationHash": { "type": "string", "maxLength": 128 },
+        "calculatedAtIso": { "type": "string", "maxLength": 40 },
+        "calculatedByUid": { "type": "string", "maxLength": 128 },
         "adminUids": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -246,6 +372,7 @@
       "properties": {
         "companyId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "employeeUid": { "type": "string", "maxLength": 128 },
+        "workplaceId": { "type": "string", "maxLength": 128 },
         "title": { "type": "string", "maxLength": 140 },
         "periodLabel": { "type": "string", "maxLength": 40 },
         "format": { "type": "string", "enum": ["PDF"], "maxLength": 10 },
@@ -264,6 +391,8 @@
         "companyId": { "type": "string", "maxLength": 128 },
         "actorUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "actorRole": { "type": "string", "enum": ["SUPERADMIN", "ADMINISTRADOR", "FUNCIONARIO"], "maxLength": 20 },
+        "actorName": { "type": "string", "maxLength": 140 },
+        "actorUsername": { "type": "string", "maxLength": 40 },
         "action": { "type": "string", "maxLength": 80 },
         "targetCollection": { "type": "string", "maxLength": 60 },
         "targetId": { "type": "string", "maxLength": 128 },
@@ -306,6 +435,11 @@
         "enabled": { "type": "boolean" },
         "adminUids": { "type": "array" },
         "lastNotifiedAtIso": { "type": "string", "maxLength": 40 },
+        "dailyReminderEnabled": { "type": "boolean" },
+        "useAssignedSchedule": { "type": "boolean" },
+        "reminderEntradaTime": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "maxLength": 5 },
+        "reminderSaidaTime": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "maxLength": 5 },
+        "reminderDays": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -333,6 +467,14 @@
       "schema": { "$ref": "#/entities/User" },
       "description": "Perfis de utilizadores e papéis de acesso."
     },
+    "/adminUsernames/{usernameId}": {
+      "schema": { "$ref": "#/entities/AdminUsername" },
+      "description": "Resolução de nomes de utilizador de administradores vinculados a empresa."
+    },
+    "/appUsernames/{usernameId}": {
+      "schema": { "$ref": "#/entities/AppUsername" },
+      "description": "Índice global único de nomes de utilizador de colaboradores e administradores."
+    },
     "/employees/{employeeId}": {
       "schema": { "$ref": "#/entities/Employee" },
       "description": "Funcionários associados a cada empresa."
@@ -348,6 +490,14 @@
     "/timeEntries/{entryId}": {
       "schema": { "$ref": "#/entities/TimeEntry" },
       "description": "Registos de ponto imutáveis."
+    },
+    "/workplaceTransfers/{transferId}": {
+      "schema": { "$ref": "#/entities/WorkplaceTransfer" },
+      "description": "Histórico imutável de transferências de obra durante a jornada."
+    },
+    "/compensationRates/{rateId}": {
+      "schema": { "$ref": "#/entities/CompensationRate" },
+      "description": "Histórico append-only de remuneração horária por funcionário."
     },
     "/occurrences/{occurrenceId}": {
       "schema": { "$ref": "#/entities/Occurrence" },

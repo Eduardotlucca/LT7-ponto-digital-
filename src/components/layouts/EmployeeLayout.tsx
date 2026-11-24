@@ -4,7 +4,6 @@ import {
   BarChart3,
   Building2,
   CalendarClock,
-  Clock,
   FileText,
   Fingerprint,
   History,
@@ -18,7 +17,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { LisbonClock } from '../common/LisbonClock';
-import { Logo } from '../common/Logo';
+import { BrandSymbolSvg, Logo } from '../common/Logo';
 import { OfflineIndicator } from '../pwa/OfflineIndicator';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { syncActivePushIfGranted } from '../../utils/pushNotifications';
@@ -56,7 +55,11 @@ export function EmployeeLayout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   useEffect(() => {
-    if ((profile?.role === 'FUNCIONARIO' || profile?.role === 'SUPERADMIN') && profile.companyId && company) {
+    if (
+      (profile?.role === 'FUNCIONARIO' || profile?.role === 'SUPERADMIN') &&
+      profile.companyId &&
+      company
+    ) {
       void syncActivePushIfGranted({
         uid: profile.uid,
         companyId: profile.companyId,
@@ -179,7 +182,9 @@ export function EmployeeLayout() {
               <div className="mb-4 flex items-center justify-between border-b border-slate-100 pb-4">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-bold text-slate-900">{profile?.fullName}</p>
-                  <p className="truncate text-xs text-slate-500">{company?.name ?? 'Colaborador'}</p>
+                  <p className="truncate text-xs text-slate-500">
+                    {company?.name ?? 'Colaborador'}
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -276,10 +281,11 @@ export function EmployeeLayout() {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-slate-200/80 bg-white/95 px-4 backdrop-blur-md sm:h-16 sm:px-8">
           <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white lg:hidden">
-              <Clock className="h-4 w-4 text-indigo-400" />
-            </div>
+            <BrandSymbolSvg className="h-8 w-8 shrink-0 rounded-lg shadow-xs lg:hidden" />
             <span className="truncate text-sm font-bold text-slate-900 lg:hidden">
+              <span className="font-extrabold italic text-[#041845]">
+                LT<span className="text-sky-600">7</span>
+              </span>{' '}
               Ponto Digital
             </span>
             <span className="hidden text-sm font-medium text-slate-600 lg:inline">
@@ -310,8 +316,7 @@ export function EmployeeLayout() {
                 <span className="font-bold">Modo de Teste Superadmin</span>
                 <span className="text-indigo-400">·</span>
                 <span>
-                  Empresa:{' '}
-                  <strong>{company?.name ?? 'Nenhuma selecionada'}</strong>
+                  Empresa: <strong>{company?.name ?? 'Nenhuma selecionada'}</strong>
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -354,7 +359,8 @@ export function EmployeeLayout() {
                 Crie ou selecione uma empresa para testar o ponto
               </h2>
               <p className="mt-1 max-w-md text-xs text-slate-500">
-                Ainda não existe nenhuma empresa selecionada. Registe uma empresa e respetivas obras para testar as marcações GPS.
+                Ainda não existe nenhuma empresa selecionada. Registe uma empresa e respetivas obras
+                para testar as marcações GPS.
               </p>
               <Link
                 to="/superadmin/empresas"
@@ -389,7 +395,9 @@ export function EmployeeLayout() {
               }
             >
               <Icon className="h-5 w-5" />
-              <span className="max-w-full truncate px-1">{item.label.replace('Meu ', '').replace('Bater ', '')}</span>
+              <span className="max-w-full truncate px-1">
+                {item.label.replace('Meu ', '').replace('Bater ', '')}
+              </span>
             </NavLink>
           );
         })}

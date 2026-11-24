@@ -29,7 +29,9 @@ export function LisbonClock({ large = false }: { large?: boolean }) {
       <span className="font-mono font-semibold text-slate-800 tabular-nums">
         {formatTime24PT(now, false)}
       </span>
-      <span className="hidden text-slate-400 sm:inline" aria-hidden="true">·</span>
+      <span className="hidden text-slate-400 sm:inline" aria-hidden="true">
+        ·
+      </span>
       <span className="hidden text-slate-500 sm:inline">{formatDatePT(now)}</span>
     </div>
   );

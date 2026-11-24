@@ -39,9 +39,7 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
             <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <h3 className="text-base font-bold text-slate-900">
-                  Instalar no iPhone / iPad
-                </h3>
+                <h3 className="text-base font-bold text-slate-900">Instalar no iPhone / iPad</h3>
                 <button
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
@@ -55,18 +53,27 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-xs font-bold text-indigo-600">01.</span>
                   <span>
-                    Toque no botão <strong className="inline-flex items-center gap-1 text-slate-900"><Share className="h-3.5 w-3.5" /> Partilhar</strong> na barra do Safari.
+                    Toque no botão{' '}
+                    <strong className="inline-flex items-center gap-1 text-slate-900">
+                      <Share className="h-3.5 w-3.5" /> Partilhar
+                    </strong>{' '}
+                    na barra do Safari.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-xs font-bold text-indigo-600">02.</span>
                   <span>
-                    Deslize para baixo e selecione <strong className="text-slate-900">Ecrã principal</strong> (Adicionar ao ecrã inicial).
+                    Deslize para baixo e selecione{' '}
+                    <strong className="text-slate-900">Ecrã principal</strong> (Adicionar ao ecrã
+                    inicial).
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-xs font-bold text-indigo-600">03.</span>
-                  <span>Confirme em <strong className="text-slate-900">Adicionar</strong> para aceder em modo aplicação.</span>
+                  <span>
+                    Confirme em <strong className="text-slate-900">Adicionar</strong> para aceder em
+                    modo aplicação.
+                  </span>
                 </li>
               </ol>
               <button

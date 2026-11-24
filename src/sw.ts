@@ -24,7 +24,13 @@ interface SwPushEvent extends Event {
   waitUntil: (promise: Promise<unknown>) => void;
 }
 
+interface SwNotificationAction {
+  action: string;
+  title: string;
+}
+
 interface SwNotificationEvent extends Event {
+  action?: string;
   notification: {
     data?: { url?: string } | null;
     close: () => void;
@@ -46,6 +52,7 @@ interface SwGlobalScope {
         tag?: string;
         renotify?: boolean;
         vibrate?: number[];
+        actions?: SwNotificationAction[];
         data?: { url: string };
       }
     ) => Promise<void>;
@@ -107,9 +114,9 @@ registerRoute(
 
 swSelf.addEventListener('push', (rawEvent: Event) => {
   const event = rawEvent as SwPushEvent;
-  let title = 'Ponto Digital — Lembrete de ponto';
+  let title = 'LT7 Ponto Digital — Lembrete de ponto';
   let body = 'Ainda não registou a sua marcação de ponto hoje. Toque para registar agora.';
-  let tag = 'ponto-digital-lembrete';
+  let tag = 'lt7-ponto-digital-lembrete';
   let url = '/app/bater-ponto';
 
   if (event.data) {
@@ -148,6 +155,7 @@ swSelf.addEventListener('push', (rawEvent: Event) => {
       tag,
       renotify: true,
       vibrate: [180, 90, 180],
+      actions: [{ action: 'open-clock', title: 'Bater ponto agora' }],
       data: { url },
     })
   );
@@ -158,7 +166,8 @@ swSelf.addEventListener('notificationclick', (rawEvent: Event) => {
   event.notification.close();
 
   const rawPath = event.notification.data?.url;
-  const targetPath = typeof rawPath === 'string' && rawPath.startsWith('/') ? rawPath : '/app/bater-ponto';
+  const targetPath =
+    typeof rawPath === 'string' && rawPath.startsWith('/') ? rawPath : '/app/bater-ponto';
   const targetUrl = new URL(targetPath, swSelf.location.origin).href;
 
   event.waitUntil(
@@ -172,7 +181,7 @@ swSelf.addEventListener('notificationclick', (rawEvent: Event) => {
         if (client.url.startsWith(swSelf.location.origin)) {
           await client.focus();
           if (client.navigate) {
-            await client.navigate(targetUrl);
+            await client.navigate(targetUrl).catch(() => undefined);
           }
           return;
         }

@@ -18,7 +18,11 @@ export class ErrorBoundary extends React.Component<
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     let readable = error.message;
     try {
-      const parsed = JSON.parse(error.message) as { error?: string; operationType?: string; path?: string };
+      const parsed = JSON.parse(error.message) as {
+        error?: string;
+        operationType?: string;
+        path?: string;
+      };
       if (parsed.error) {
         readable = `${parsed.error} (${parsed.operationType ?? 'operação'} em ${parsed.path ?? 'base de dados'})`;
       }
@@ -36,9 +40,7 @@ export class ErrorBoundary extends React.Component<
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
               <AlertTriangle className="h-6 w-6" />
             </div>
-            <h1 className="mt-4 text-lg font-bold text-slate-900">
-              Ocorreu um erro inesperado
-            </h1>
+            <h1 className="mt-4 text-lg font-bold text-slate-900">Ocorreu um erro inesperado</h1>
             <p className="mt-2 text-sm text-slate-600">{this.state.message}</p>
             <button
               type="button"

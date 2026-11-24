@@ -1,20 +1,31 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Loader2, LogOut, Save } from 'lucide-react';
+import { CheckCircle2, KeyRound, Loader2, LogOut, Save } from 'lucide-react';
+import { EmailAuthProvider, reauthenticateWithCredential, updatePassword } from 'firebase/auth';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { PageHeader } from '../../components/common/PageHeader';
 import { PWAInstallButton } from '../../components/pwa/PWAInstallButton';
 import { PushNotificationsPanel } from '../../components/pwa/PushNotificationsPanel';
-import { db, handleFirestoreError } from '../../config/firebase';
+import { auth, db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { recordAuditEntry } from '../../services/audit';
+import { isSyntheticAuthEmail } from '../../services/employeeAccess';
 import { OperationType } from '../../types/domain';
+import { mapFirebaseAuthError } from '../../utils/firebaseAuthErrors';
 import { formatRoleLabel } from '../../utils/formatters';
 
 export function MyProfilePage() {
-  const { profile, company, logout, refreshSession } = useAuth();
+  const { profile, company, employeeRecord, logout, refreshSession } = useAuth();
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [updatingPassword, setUpdatingPassword] = useState(false);
+  const [passwordSaved, setPasswordSaved] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
 
   useEffect(() => {
     if (profile) {
@@ -42,6 +53,66 @@ export function MyProfilePage() {
       setSaving(false);
     }
   };
+
+  const canChangePassword = Boolean(
+    auth.currentUser?.providerData.some((p) => p.providerId === 'password')
+  );
+
+  const handlePasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordError(null);
+    setPasswordSaved(false);
+
+    if (newPassword.length < 6) {
+      setPasswordError('A nova palavra-passe deve ter pelo menos 6 carateres.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError('A confirmação da palavra-passe não coincide.');
+      return;
+    }
+
+    const user = auth.currentUser;
+    if (!user || !profile) return;
+
+    setUpdatingPassword(true);
+    try {
+      if (currentPassword && user.email) {
+        const cred = EmailAuthProvider.credential(user.email, currentPassword);
+        await reauthenticateWithCredential(user, cred);
+      }
+      await updatePassword(user, newPassword);
+      if (company) {
+        await recordAuditEntry({
+          companyId: company.id,
+          actorUid: profile.uid,
+          actorRole: profile.role,
+          actorName: profile.fullName,
+          actorUsername: profile.username,
+          action: 'FUNCIONARIO_PASSWORD_ALTERADA',
+          targetCollection: 'users',
+          targetId: profile.uid,
+          summary: `Palavra-passe atualizada pelo próprio colaborador (${profile.fullName}).`,
+          adminUids: (company.adminUids ?? []).slice(0, 25),
+        }).catch(() => undefined);
+      }
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setPasswordSaved(true);
+    } catch (err) {
+      setPasswordError(mapFirebaseAuthError(err, 'PASSWORD_UPDATE'));
+    } finally {
+      setUpdatingPassword(false);
+    }
+  };
+
+  const visibleEmail =
+    employeeRecord?.email && !isSyntheticAuthEmail(employeeRecord.email)
+      ? employeeRecord.email
+      : profile?.email && !isSyntheticAuthEmail(profile.email)
+        ? profile.email
+        : null;
 
   return (
     <div className="space-y-6">
@@ -76,9 +147,15 @@ export function MyProfilePage() {
         </div>
 
         <div className="grid gap-4 border-t border-slate-100 pt-4 text-sm sm:grid-cols-2">
+          {profile?.username && (
+            <div>
+              <p className="text-xs text-slate-500">Nome de utilizador</p>
+              <p className="font-mono font-semibold text-slate-900">@{profile.username}</p>
+            </div>
+          )}
           <div>
             <p className="text-xs text-slate-500">E-mail</p>
-            <p className="font-medium text-slate-900">{profile?.email}</p>
+            <p className="font-medium text-slate-900">{visibleEmail ?? 'Não associado'}</p>
           </div>
           <div>
             <p className="text-xs text-slate-500">Perfil</p>
@@ -123,6 +200,86 @@ export function MyProfilePage() {
           </button>
         </div>
       </form>
+
+      {canChangePassword && (
+        <form
+          onSubmit={handlePasswordChange}
+          className="max-w-xl space-y-4 rounded-2xl border border-slate-200 bg-white p-6"
+        >
+          <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+            <KeyRound className="h-4 w-4 text-indigo-600" />
+            <h2 className="text-sm font-bold text-slate-900">Alterar palavra-passe</h2>
+          </div>
+
+          {passwordError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700">
+              {passwordError}
+            </div>
+          )}
+          {passwordSaved && (
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+              <span>Palavra-passe atualizada com sucesso.</span>
+            </div>
+          )}
+
+          <div>
+            <label className="text-xs font-semibold text-slate-700">
+              Palavra-passe atual <span className="font-normal text-slate-400">(recomendado)</span>
+            </label>
+            <input
+              type="password"
+              autoComplete="current-password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              placeholder="••••••••"
+              className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+            />
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="text-xs font-semibold text-slate-700">Nova palavra-passe</label>
+              <input
+                required
+                minLength={6}
+                type="password"
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Mín. 6 carateres"
+                className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-slate-700">Confirmar nova passe</label>
+              <input
+                required
+                minLength={6}
+                type="password"
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Repetir palavra-passe"
+                className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={updatingPassword}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+          >
+            {updatingPassword ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <KeyRound className="h-4 w-4" />
+            )}
+            <span>{updatingPassword ? 'A atualizar...' : 'Atualizar palavra-passe'}</span>
+          </button>
+        </form>
+      )}
 
       <div className="max-w-xl">
         <PushNotificationsPanel />

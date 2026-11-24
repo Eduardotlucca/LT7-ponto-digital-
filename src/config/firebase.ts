@@ -1,5 +1,11 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
+import {
+  Auth,
+  getAuth,
+  GoogleAuthProvider,
+  inMemoryPersistence,
+  setPersistence,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { OperationType } from '../types/domain';
@@ -9,6 +15,18 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 auth.languageCode = 'pt-PT';
+
+const PROVISIONING_APP_NAME = 'lt7-admin-provisioner';
+
+export async function getProvisioningAuth(): Promise<Auth> {
+  const existingApp: FirebaseApp =
+    getApps().find((item) => item.name === PROVISIONING_APP_NAME) ??
+    initializeApp(firebaseConfig, PROVISIONING_APP_NAME);
+  const provisioningAuth = getAuth(existingApp);
+  provisioningAuth.languageCode = 'pt-PT';
+  await setPersistence(provisioningAuth, inMemoryPersistence);
+  return provisioningAuth;
+}
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });

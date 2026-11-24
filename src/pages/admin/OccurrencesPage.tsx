@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Check, Loader2, X } from 'lucide-react';
-import { collection, doc, getDocs, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDocs,
+  query,
+  serverTimestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
@@ -13,19 +21,28 @@ export function OccurrencesPage() {
   const [loading, setLoading] = useState(true);
 
   const loadOccurrences = useCallback(async () => {
-    if (!profile?.companyId) return;
+    if (!profile?.companyId || !profile.uid) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
-      const snap = await getDocs(
-        query(collection(db, 'occurrences'), where('companyId', '==', profile.companyId))
+      const scopeConstraint =
+        profile.role === 'SUPERADMIN'
+          ? where('companyId', '==', profile.companyId)
+          : where('adminUids', 'array-contains', profile.uid);
+      const snap = await getDocs(query(collection(db, 'occurrences'), scopeConstraint));
+      setOccurrences(
+        snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as OccurrenceRecord)
+          .filter((item) => item.companyId === profile.companyId)
       );
-      setOccurrences(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as OccurrenceRecord));
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'occurrences');
     } finally {
       setLoading(false);
     }
-  }, [profile?.companyId]);
+  }, [profile?.companyId, profile?.role, profile?.uid]);
 
   useEffect(() => {
     void loadOccurrences();
@@ -90,9 +107,7 @@ export function OccurrencesPage() {
               <tbody className="divide-y divide-slate-100">
                 {occurrences.map((occ) => (
                   <tr key={occ.id}>
-                    <td className="px-5 py-3.5 font-semibold text-slate-900">
-                      {occ.employeeName}
-                    </td>
+                    <td className="px-5 py-3.5 font-semibold text-slate-900">{occ.employeeName}</td>
                     <td className="px-5 py-3.5 text-slate-700">{occ.type}</td>
                     <td className="px-5 py-3.5 font-mono text-xs text-slate-600 tabular-nums">
                       {occ.dateLabel}

@@ -21,6 +21,7 @@ const PIN_COLOR_BY_TYPE: Record<TimeEntryType, string> = {
   ENTRADA: '#059669',
   PAUSA_INICIO: '#ea580c',
   PAUSA_FIM: '#2563eb',
+  TRANSFERENCIA_OBRA: '#0284c7',
   SAIDA: '#e11d48',
 };
 
@@ -36,7 +37,9 @@ function escapeHtml(text: string): string {
 function createPinIcon(type: TimeEntryType, isSelected: boolean): L.DivIcon {
   const color = PIN_COLOR_BY_TYPE[type];
   const size = isSelected ? 34 : 26;
-  const ring = isSelected ? '<circle cx="17" cy="17" r="15" fill="none" stroke="#0f172a" stroke-width="2.5" />' : '';
+  const ring = isSelected
+    ? '<circle cx="17" cy="17" r="15" fill="none" stroke="#0f172a" stroke-width="2.5" />'
+    : '';
   const cx = isSelected ? 17 : 13;
   const r = isSelected ? 10 : 8;
 
@@ -61,10 +64,7 @@ export function TimeEntryMap({
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
 
   const mappableEntries = useMemo(
-    () =>
-      entries.filter(
-        (e) => typeof e.latitude === 'number' && typeof e.longitude === 'number'
-      ),
+    () => entries.filter((e) => typeof e.latitude === 'number' && typeof e.longitude === 'number'),
     [entries]
   );
 
@@ -138,11 +138,7 @@ export function TimeEntryMap({
       circle.addTo(group);
     }
 
-    const entriesToPlot = showAllFiltered
-      ? mappableEntries
-      : selectedEntry
-        ? [selectedEntry]
-        : [];
+    const entriesToPlot = showAllFiltered ? mappableEntries : selectedEntry ? [selectedEntry] : [];
 
     let selectedMarker: L.Marker | null = null;
 
@@ -212,7 +208,11 @@ export function TimeEntryMap({
       const firstWp = workplaces.find(
         (w) => w.active && typeof w.latitude === 'number' && typeof w.longitude === 'number'
       );
-      if (firstWp && typeof firstWp.latitude === 'number' && typeof firstWp.longitude === 'number') {
+      if (
+        firstWp &&
+        typeof firstWp.latitude === 'number' &&
+        typeof firstWp.longitude === 'number'
+      ) {
         map.setView([firstWp.latitude, firstWp.longitude], 15);
       }
     }

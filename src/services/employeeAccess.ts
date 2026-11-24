@@ -1,0 +1,892 @@
+import {
+  User,
+  createUserWithEmailAndPassword,
+  deleteUser,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signOut,
+  updatePassword,
+} from 'firebase/auth';
+import { collection, doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { auth, db, getProvisioningAuth } from '../config/firebase';
+import { EmployeeRecord, UserRole } from '../types/domain';
+import { recordAuditEntry } from './audit';
+import { applyCompensationRateUpdate } from './compensation';
+import type { CompensationRateRecord } from '../types/domain';
+import { mapFirebaseAuthError } from '../utils/firebaseAuthErrors';
+
+export function normalizeEmployeeUsername(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export function isValidEmployeeUsernameFormat(username: string): boolean {
+  return /^[a-z0-9._-]{3,40}$/.test(username);
+}
+
+export function buildSyntheticEmployeeAuthEmail(username: string, companyId: string): string {
+  const safeUsername = normalizeEmployeeUsername(username).replace(/[^a-z0-9._-]/g, '');
+  const safeCompany = companyId.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  return `${safeUsername}.${safeCompany}@usr.lt7ponto.pt`;
+}
+
+export type EmployeeAccessStatus = 'SEM_ACESSO' | 'ATIVO' | 'SUSPENSO';
+
+export function getEmployeeAccessStatus(
+  employee: Pick<EmployeeRecord, 'uid' | 'accessActive'>
+): EmployeeAccessStatus {
+  if (!employee.uid || employee.uid.startsWith('pendente-')) {
+    return 'SEM_ACESSO';
+  }
+  return (employee.accessActive ?? true) ? 'ATIVO' : 'SUSPENSO';
+}
+
+export function generateSecureTemporaryPassword(length = 12): string {
+  const safeLen = Math.max(10, Math.min(24, length));
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%*?';
+  const all = upper + lower + digits + symbols;
+
+  const bytes = new Uint32Array(safeLen);
+  if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    throw new Error('Gerador criptográfico indisponível neste navegador.');
+  }
+
+  const chars: string[] = [
+    upper[bytes[0] % upper.length],
+    lower[bytes[1] % lower.length],
+    digits[bytes[2] % digits.length],
+    symbols[bytes[3] % symbols.length],
+  ];
+
+  for (let i = 4; i < safeLen; i++) {
+    chars.push(all[bytes[i] % all.length]);
+  }
+
+  // Embaralhar deterministicamente com os bytes criptográficos
+  const shuffleBytes = new Uint32Array(chars.length);
+  globalThis.crypto.getRandomValues(shuffleBytes);
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = shuffleBytes[i] % (i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+
+  return chars.join('');
+}
+
+export function isSyntheticAuthEmail(email?: string | null): boolean {
+  if (!email) return false;
+  const lower = email.trim().toLowerCase();
+  return lower.endsWith('@usr.lt7ponto.pt') || lower.endsWith('@adm.lt7ponto.pt');
+}
+
+export interface ValidateEmployeeAccessInputParams {
+  createAccess: boolean;
+  username: string;
+  password: string;
+  confirmPassword: string;
+}
+
+export function validateEmployeeAccessInput(params: ValidateEmployeeAccessInputParams): {
+  ok: boolean;
+  normalizedUsername: string;
+  error?: string;
+} {
+  if (!params.createAccess) {
+    return { ok: true, normalizedUsername: '' };
+  }
+
+  const normalizedUsername = normalizeEmployeeUsername(params.username);
+  if (!isValidEmployeeUsernameFormat(normalizedUsername)) {
+    return {
+      ok: false,
+      normalizedUsername,
+      error:
+        'O nome de utilizador deve ter entre 3 e 40 carateres (letras minúsculas, números, ".", "_" ou "-").',
+    };
+  }
+
+  if (params.password.length < 6) {
+    return {
+      ok: false,
+      normalizedUsername,
+      error: 'A palavra-passe inicial deve ter pelo menos 6 carateres.',
+    };
+  }
+
+  if (params.password !== params.confirmPassword) {
+    return {
+      ok: false,
+      normalizedUsername,
+      error: 'A confirmação da palavra-passe não coincide com a palavra-passe inicial.',
+    };
+  }
+
+  return { ok: true, normalizedUsername };
+}
+
+export async function isUsernameGloballyAvailable(rawUsername: string): Promise<boolean> {
+  const username = normalizeEmployeeUsername(rawUsername);
+  if (!isValidEmployeeUsernameFormat(username)) {
+    return false;
+  }
+
+  const [appSnap, adminSnap] = await Promise.all([
+    getDoc(doc(db, 'appUsernames', username)),
+    getDoc(doc(db, 'adminUsernames', username)),
+  ]);
+
+  return !appSnap.exists() && !adminSnap.exists();
+}
+
+export interface EmployeeActorContext {
+  uid: string;
+  role: UserRole;
+  fullName: string;
+  username?: string;
+}
+
+export interface CreateEmployeeWithOptionalAccessParams {
+  companyId: string;
+  companyName: string;
+  adminUids: string[];
+  companyNormalRateEur?: number;
+  companyOvertimeRateEur?: number;
+  existingRates: CompensationRateRecord[];
+  employeeData: {
+    fullName: string;
+    email: string;
+    phone: string;
+    nif: string;
+    jobTitle: string;
+    department: string;
+    employeeGroup: string;
+    scheduleId: string | null;
+    workplaceId: string | null;
+    workplaceIds: string[];
+    normalHourlyRateEur: number | null;
+    overtimeHourlyRateEur: number | null;
+    rateEffectiveFrom: string | null;
+    applyImmediateRate: boolean;
+    parsedNormalRate: number | null;
+    parsedOvertimeRate: number | null;
+    rawRateEffectiveFrom: string;
+  };
+  accessConfig?: {
+    enabled: true;
+    username: string;
+    password: string;
+    confirmPassword: string;
+    accessActive: boolean;
+    forcePasswordChange: boolean;
+  };
+  actor: EmployeeActorContext;
+}
+
+export async function createEmployeeWithOptionalAccess(
+  params: CreateEmployeeWithOptionalAccessParams
+): Promise<{
+  employeeId: string;
+  uid: string;
+  username: string | null;
+}> {
+  const { companyId, companyName, adminUids, employeeData, accessConfig, actor } = params;
+
+  const empRef = doc(collection(db, 'employees'));
+  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+
+  let provisionedAuthUser: User | null = null;
+  const provisioningAuth = accessConfig ? await getProvisioningAuth() : null;
+
+  try {
+    let linkedUid = `pendente-${empRef.id}`;
+    let normalizedUsername: string | null = null;
+    let authEmail = '';
+    let accessActive = false;
+    let forcePasswordChange = false;
+
+    if (accessConfig && provisioningAuth) {
+      const validation = validateEmployeeAccessInput({
+        createAccess: true,
+        username: accessConfig.username,
+        password: accessConfig.password,
+        confirmPassword: accessConfig.confirmPassword,
+      });
+      if (!validation.ok) {
+        throw new Error(validation.error);
+      }
+
+      normalizedUsername = validation.normalizedUsername;
+      const available = await isUsernameGloballyAvailable(normalizedUsername);
+      if (!available) {
+        throw new Error(
+          `O nome de utilizador "@${normalizedUsername}" já está em utilização na plataforma. Escolha outro identificador.`
+        );
+      }
+
+      authEmail = buildSyntheticEmployeeAuthEmail(normalizedUsername, companyId);
+      const credential = await createUserWithEmailAndPassword(
+        provisioningAuth,
+        authEmail,
+        accessConfig.password
+      );
+      provisionedAuthUser = credential.user;
+      linkedUid = credential.user.uid;
+      accessActive = accessConfig.accessActive;
+      forcePasswordChange = accessConfig.forcePasswordChange;
+    }
+
+    const batch = writeBatch(db);
+
+    const nowIso = new Date().toISOString();
+    const newEmpPayload = {
+      companyId,
+      uid: linkedUid,
+      fullName: employeeData.fullName,
+      email: employeeData.email,
+      phone: employeeData.phone,
+      nif: employeeData.nif,
+      jobTitle: employeeData.jobTitle,
+      department: employeeData.department,
+      employeeGroup: employeeData.employeeGroup,
+      scheduleId: employeeData.scheduleId,
+      workplaceId: employeeData.workplaceId,
+      workplaceIds: employeeData.workplaceIds,
+      normalHourlyRateEur: employeeData.applyImmediateRate ? employeeData.parsedNormalRate : null,
+      overtimeHourlyRateEur: employeeData.applyImmediateRate
+        ? employeeData.parsedOvertimeRate
+        : null,
+      rateEffectiveFrom: employeeData.applyImmediateRate ? employeeData.rawRateEffectiveFrom : null,
+      ...(normalizedUsername
+        ? {
+            username: normalizedUsername,
+            accessActive,
+            forcePasswordChange,
+            accessCreatedAtIso: nowIso,
+            accessSuspendedAtIso: accessActive ? null : nowIso,
+            accessRevokedAtIso: null,
+          }
+        : {
+            accessActive: false,
+            forcePasswordChange: false,
+            accessCreatedAtIso: null,
+            accessSuspendedAtIso: null,
+          }),
+      status: 'ATIVO' as const,
+      adminUids: normalizedAdmins,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    batch.set(empRef, newEmpPayload);
+
+    if (normalizedUsername && provisionedAuthUser) {
+      batch.set(doc(db, 'users', linkedUid), {
+        uid: linkedUid,
+        fullName: employeeData.fullName.slice(0, 140),
+        email: employeeData.email || authEmail,
+        username: normalizedUsername,
+        authEmail,
+        authMode: 'USERNAME_PASSWORD',
+        ...(employeeData.phone ? { phone: employeeData.phone.slice(0, 30) } : {}),
+        role: 'FUNCIONARIO',
+        companyId,
+        ...(employeeData.jobTitle ? { jobTitle: employeeData.jobTitle.slice(0, 100) } : {}),
+        active: accessActive,
+        forcePasswordChange,
+        createdByUid: actor.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'appUsernames', normalizedUsername), {
+        uid: linkedUid,
+        username: normalizedUsername,
+        role: 'FUNCIONARIO',
+        companyId,
+        employeeId: empRef.id,
+        authEmail,
+        active: accessActive,
+        createdByUid: actor.uid,
+        adminUids: normalizedAdmins,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (employeeData.email.length > 0 && employeeData.email !== '') {
+      // Convite verificado apenas quando existir e-mail associado sem acesso por username
+      batch.set(doc(db, 'invitations', employeeData.email), {
+        email: employeeData.email,
+        fullName: employeeData.fullName,
+        role: 'FUNCIONARIO',
+        companyId,
+        jobTitle: employeeData.jobTitle,
+        status: 'PENDENTE',
+        adminUids: normalizedAdmins,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+
+    // Remuneração inicial (se indicada) + Auditoria após confirmação atómica do lote
+    if (employeeData.parsedNormalRate !== null && employeeData.parsedOvertimeRate !== null) {
+      const empRecord: EmployeeRecord = {
+        id: empRef.id,
+        companyId,
+        uid: linkedUid,
+        fullName: employeeData.fullName,
+        email: employeeData.email,
+        phone: employeeData.phone,
+        nif: employeeData.nif,
+        jobTitle: employeeData.jobTitle,
+        department: employeeData.department,
+        employeeGroup: employeeData.employeeGroup,
+        scheduleId: employeeData.scheduleId,
+        workplaceId: employeeData.workplaceId,
+        workplaceIds: employeeData.workplaceIds,
+        normalHourlyRateEur: employeeData.applyImmediateRate ? employeeData.parsedNormalRate : null,
+        overtimeHourlyRateEur: employeeData.applyImmediateRate
+          ? employeeData.parsedOvertimeRate
+          : null,
+        rateEffectiveFrom: employeeData.applyImmediateRate
+          ? employeeData.rawRateEffectiveFrom
+          : null,
+        username: normalizedUsername,
+        accessActive,
+        forcePasswordChange,
+        status: 'ATIVO',
+        adminUids: normalizedAdmins,
+      };
+      await applyCompensationRateUpdate({
+        companyId,
+        companyNormalRateEur: params.companyNormalRateEur,
+        companyOvertimeRateEur: params.companyOvertimeRateEur,
+        employees: [empRecord],
+        existingRates: params.existingRates,
+        normalHourlyRateEur: employeeData.parsedNormalRate,
+        overtimeHourlyRateEur: employeeData.parsedOvertimeRate,
+        effectiveFromDate: employeeData.rawRateEffectiveFrom,
+        scope: 'INDIVIDUAL',
+        reason: 'Remuneração inicial definida no registo do funcionário',
+        adminUids: normalizedAdmins,
+        actor,
+      });
+    }
+
+    await recordAuditEntry({
+      companyId,
+      actorUid: actor.uid,
+      actorRole: actor.role,
+      actorName: actor.fullName,
+      actorUsername: actor.username,
+      action: 'FUNCIONARIO_REGISTADO',
+      targetCollection: 'employees',
+      targetId: empRef.id,
+      summary:
+        `Funcionário ${employeeData.fullName}${normalizedUsername ? ` (@${normalizedUsername})` : ''} registado na empresa ${companyName}.`.slice(
+          0,
+          290
+        ),
+      adminUids: normalizedAdmins,
+    });
+
+    if (normalizedUsername) {
+      await recordAuditEntry({
+        companyId,
+        actorUid: actor.uid,
+        actorRole: actor.role,
+        actorName: actor.fullName,
+        actorUsername: actor.username,
+        action: 'FUNCIONARIO_ACESSO_CRIADO',
+        targetCollection: 'users',
+        targetId: linkedUid,
+        summary:
+          `Acesso ao aplicativo criado para ${employeeData.fullName} (@${normalizedUsername}, estado: ${accessActive ? 'ativo' : 'desativado'}).`.slice(
+            0,
+            290
+          ),
+        adminUids: normalizedAdmins,
+      });
+    }
+
+    return {
+      employeeId: empRef.id,
+      uid: linkedUid,
+      username: normalizedUsername,
+    };
+  } catch (err) {
+    // Reverter conta Firebase Auth criada se o lote Firestore falhar (zero contas órfãs)
+    if (provisionedAuthUser) {
+      await deleteUser(provisionedAuthUser).catch(() => undefined);
+    }
+    throw new Error(mapFirebaseAuthError(err, 'PROVISION'));
+  } finally {
+    if (provisioningAuth) {
+      await signOut(provisioningAuth).catch(() => undefined);
+    }
+  }
+}
+
+export async function provisionAccessForExistingEmployee(params: {
+  companyId: string;
+  adminUids: string[];
+  employee: EmployeeRecord;
+  username: string;
+  password: string;
+  confirmPassword: string;
+  accessActive: boolean;
+  forcePasswordChange: boolean;
+  actor: EmployeeActorContext;
+}): Promise<{ uid: string; username: string; accessCreatedAtIso: string }> {
+  const {
+    companyId,
+    adminUids,
+    employee,
+    username,
+    password,
+    confirmPassword,
+    accessActive,
+    forcePasswordChange,
+    actor,
+  } = params;
+
+  if (employee.companyId !== companyId) {
+    throw new Error('Funcionário não pertence à empresa selecionada.');
+  }
+
+  if (!employee.uid.startsWith('pendente-')) {
+    throw new Error('Este funcionário já possui uma conta de acesso associada.');
+  }
+
+  const validation = validateEmployeeAccessInput({
+    createAccess: true,
+    username,
+    password,
+    confirmPassword,
+  });
+  if (!validation.ok) {
+    throw new Error(validation.error);
+  }
+
+  const normalizedUsername = validation.normalizedUsername;
+  const available = await isUsernameGloballyAvailable(normalizedUsername);
+  if (!available) {
+    throw new Error(
+      `O nome de utilizador "@${normalizedUsername}" já está em utilização na plataforma.`
+    );
+  }
+
+  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+  const authEmail = buildSyntheticEmployeeAuthEmail(normalizedUsername, companyId);
+  const provisioningAuth = await getProvisioningAuth();
+  let provisionedAuthUser: User | null = null;
+  const accessCreatedAtIso = new Date().toISOString();
+
+  try {
+    const credential = await createUserWithEmailAndPassword(provisioningAuth, authEmail, password);
+    provisionedAuthUser = credential.user;
+    const newUid = credential.user.uid;
+
+    const batch = writeBatch(db);
+
+    batch.set(doc(db, 'users', newUid), {
+      uid: newUid,
+      fullName: employee.fullName.slice(0, 140),
+      email: employee.email || authEmail,
+      username: normalizedUsername,
+      authEmail,
+      authMode: 'USERNAME_PASSWORD',
+      ...(employee.phone ? { phone: employee.phone.slice(0, 30) } : {}),
+      role: 'FUNCIONARIO',
+      companyId,
+      ...(employee.jobTitle ? { jobTitle: employee.jobTitle.slice(0, 100) } : {}),
+      active: accessActive,
+      forcePasswordChange,
+      accessDeleted: false,
+      revokedAtIso: null,
+      createdByUid: actor.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'appUsernames', normalizedUsername), {
+      uid: newUid,
+      username: normalizedUsername,
+      role: 'FUNCIONARIO',
+      companyId,
+      employeeId: employee.id,
+      authEmail,
+      active: accessActive,
+      createdByUid: actor.uid,
+      adminUids: normalizedAdmins,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.update(doc(db, 'employees', employee.id), {
+      uid: newUid,
+      username: normalizedUsername,
+      accessActive,
+      forcePasswordChange,
+      accessCreatedAtIso,
+      accessSuspendedAtIso: accessActive ? null : accessCreatedAtIso,
+      accessRevokedAtIso: null,
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+
+    await recordAuditEntry({
+      companyId,
+      actorUid: actor.uid,
+      actorRole: actor.role,
+      actorName: actor.fullName,
+      actorUsername: actor.username,
+      action: 'FUNCIONARIO_ACESSO_CRIADO',
+      targetCollection: 'users',
+      targetId: newUid,
+      summary:
+        `Acesso ao aplicativo criado para ${employee.fullName} (@${normalizedUsername}, papel FUNCIONARIO).`.slice(
+          0,
+          290
+        ),
+      adminUids: normalizedAdmins,
+    });
+
+    return { uid: newUid, username: normalizedUsername, accessCreatedAtIso };
+  } catch (err) {
+    if (provisionedAuthUser) {
+      await deleteUser(provisionedAuthUser).catch(() => undefined);
+    }
+    throw new Error(mapFirebaseAuthError(err, 'PROVISION'));
+  } finally {
+    await signOut(provisioningAuth).catch(() => undefined);
+  }
+}
+
+export async function toggleEmployeeAppAccess(params: {
+  companyId: string;
+  adminUids: string[];
+  employee: EmployeeRecord;
+  nextAccessActive: boolean;
+  actor: EmployeeActorContext;
+}): Promise<{ accessSuspendedAtIso: string | null }> {
+  const { companyId, adminUids, employee, nextAccessActive, actor } = params;
+  if (employee.companyId !== companyId) {
+    throw new Error('Funcionário não pertence a esta empresa.');
+  }
+  if (employee.uid.startsWith('pendente-')) {
+    throw new Error('Este funcionário ainda não possui acesso ao aplicativo criado.');
+  }
+
+  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+  const accessSuspendedAtIso = nextAccessActive ? null : new Date().toISOString();
+  const batch = writeBatch(db);
+
+  batch.update(doc(db, 'users', employee.uid), {
+    active: nextAccessActive,
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.update(doc(db, 'employees', employee.id), {
+    accessActive: nextAccessActive,
+    accessSuspendedAtIso,
+    updatedAt: serverTimestamp(),
+  });
+
+  if (employee.username) {
+    const normalizedUsername = normalizeEmployeeUsername(employee.username);
+    const appUsernameRef = doc(db, 'appUsernames', normalizedUsername);
+    const snap = await getDoc(appUsernameRef);
+    if (snap.exists()) {
+      batch.update(appUsernameRef, {
+        active: nextAccessActive,
+        adminUids: normalizedAdmins,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  await batch.commit();
+
+  await recordAuditEntry({
+    companyId,
+    actorUid: actor.uid,
+    actorRole: actor.role,
+    actorName: actor.fullName,
+    actorUsername: actor.username,
+    action: nextAccessActive ? 'FUNCIONARIO_ACESSO_REATIVADO' : 'FUNCIONARIO_ACESSO_SUSPENSO',
+    targetCollection: 'users',
+    targetId: employee.uid,
+    summary:
+      `Acesso ao aplicativo de ${employee.fullName}${employee.username ? ` (@${employee.username})` : ''} ${nextAccessActive ? 'reativado' : 'suspenso'} (histórico preservado).`.slice(
+        0,
+        290
+      ),
+    adminUids: normalizedAdmins,
+  });
+
+  return { accessSuspendedAtIso };
+}
+
+export async function deleteEmployeeAppAccess(params: {
+  companyId: string;
+  adminUids: string[];
+  employee: EmployeeRecord;
+  actor: EmployeeActorContext;
+}): Promise<{
+  revokedUid: string;
+  revokedAtIso: string;
+  previousUids: string[];
+}> {
+  const { companyId, adminUids, employee, actor } = params;
+  if (employee.companyId !== companyId) {
+    throw new Error('Funcionário não pertence à empresa selecionada.');
+  }
+  if (!employee.uid || employee.uid.startsWith('pendente-')) {
+    throw new Error('Este funcionário não possui acesso ao aplicativo para excluir.');
+  }
+
+  const revokedUid = employee.uid;
+  const revokedAtIso = new Date().toISOString();
+  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+  const previousUids = Array.from(
+    new Set([...(Array.isArray(employee.previousUids) ? employee.previousUids : []), revokedUid])
+  ).slice(-20);
+
+  const batch = writeBatch(db);
+
+  const userRef = doc(db, 'users', revokedUid);
+  const userSnap = await getDoc(userRef);
+  if (userSnap.exists()) {
+    batch.update(userRef, {
+      active: false,
+      accessDeleted: true,
+      revokedAtIso,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  if (employee.username) {
+    const normalizedUsername = normalizeEmployeeUsername(employee.username);
+    const appUsernameRef = doc(db, 'appUsernames', normalizedUsername);
+    const usernameSnap = await getDoc(appUsernameRef);
+    if (usernameSnap.exists()) {
+      batch.delete(appUsernameRef);
+    }
+  }
+
+  batch.update(doc(db, 'employees', employee.id), {
+    uid: `pendente-${employee.id}`,
+    username: null,
+    accessActive: false,
+    forcePasswordChange: false,
+    accessCreatedAtIso: null,
+    accessSuspendedAtIso: null,
+    accessRevokedAtIso: revokedAtIso,
+    previousUids,
+    updatedAt: serverTimestamp(),
+  });
+
+  await batch.commit();
+
+  await recordAuditEntry({
+    companyId,
+    actorUid: actor.uid,
+    actorRole: actor.role,
+    actorName: actor.fullName,
+    actorUsername: actor.username,
+    action: 'FUNCIONARIO_ACESSO_EXCLUIDO',
+    targetCollection: 'employees',
+    targetId: employee.id,
+    summary:
+      `Acesso ao aplicativo de ${employee.fullName}${employee.username ? ` (@${employee.username})` : ''} excluído (registo e histórico de ponto preservados).`.slice(
+        0,
+        290
+      ),
+    adminUids: normalizedAdmins,
+  });
+
+  return {
+    revokedUid,
+    revokedAtIso,
+    previousUids,
+  };
+}
+
+export async function forceEmployeePasswordChangeOnNextLogin(params: {
+  companyId: string;
+  adminUids: string[];
+  employee: EmployeeRecord;
+  force: boolean;
+  actor: EmployeeActorContext;
+}): Promise<void> {
+  const { companyId, adminUids, employee, force, actor } = params;
+  if (employee.companyId !== companyId || employee.uid.startsWith('pendente-')) {
+    throw new Error('Funcionário sem conta de acesso ativa para configurar.');
+  }
+
+  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+  const batch = writeBatch(db);
+
+  batch.update(doc(db, 'users', employee.uid), {
+    forcePasswordChange: force,
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'employees', employee.id), {
+    forcePasswordChange: force,
+    updatedAt: serverTimestamp(),
+  });
+
+  await batch.commit();
+
+  await recordAuditEntry({
+    companyId,
+    actorUid: actor.uid,
+    actorRole: actor.role,
+    actorName: actor.fullName,
+    actorUsername: actor.username,
+    action: 'FUNCIONARIO_ALTERACAO_PASSWORD_FORCADA',
+    targetCollection: 'users',
+    targetId: employee.uid,
+    summary: force
+      ? `Alteração obrigatória de palavra-passe ativada no próximo login para ${employee.fullName}.`
+      : `Obrigatoriedade de alteração de palavra-passe removida para ${employee.fullName}.`,
+    adminUids: normalizedAdmins,
+  });
+}
+
+export async function resetEmployeePassword(params: {
+  companyId: string;
+  adminUids: string[];
+  employee: EmployeeRecord;
+  mode: 'SEND_RESET_EMAIL' | 'WITH_CURRENT_PASSWORD' | 'FORCE_ON_NEXT_LOGIN';
+  currentPassword?: string;
+  newPassword?: string;
+  confirmNewPassword?: string;
+  forcePasswordChange?: boolean;
+  actor: EmployeeActorContext;
+}): Promise<string> {
+  const {
+    companyId,
+    adminUids,
+    employee,
+    mode,
+    currentPassword,
+    newPassword,
+    confirmNewPassword,
+    forcePasswordChange = true,
+    actor,
+  } = params;
+
+  if (employee.companyId !== companyId || employee.uid.startsWith('pendente-')) {
+    throw new Error('Este funcionário não tem conta de acesso criada.');
+  }
+
+  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+
+  if (mode === 'FORCE_ON_NEXT_LOGIN') {
+    await forceEmployeePasswordChangeOnNextLogin({
+      companyId,
+      adminUids: normalizedAdmins,
+      employee,
+      force: true,
+      actor,
+    });
+    return `O colaborador "${employee.fullName}" será obrigado a definir uma nova palavra-passe no próximo início de sessão.`;
+  }
+
+  if (mode === 'SEND_RESET_EMAIL') {
+    const email = employee.email?.trim().toLowerCase() ?? '';
+    if (!email || isSyntheticAuthEmail(email)) {
+      throw new Error(
+        'Este colaborador não tem um e-mail pessoal associado à autenticação. Utilize "Forçar troca no próximo login" ou redefina com a palavra-passe atual.'
+      );
+    }
+    try {
+      await sendPasswordResetEmail(auth, email);
+    } catch (err) {
+      throw new Error(mapFirebaseAuthError(err, 'PASSWORD_RESET'));
+    }
+    await recordAuditEntry({
+      companyId,
+      actorUid: actor.uid,
+      actorRole: actor.role,
+      actorName: actor.fullName,
+      actorUsername: actor.username,
+      action: 'FUNCIONARIO_PASSWORD_REDEFINIDA',
+      targetCollection: 'users',
+      targetId: employee.uid,
+      summary: `E-mail de reposição de palavra-passe enviado para ${employee.fullName}.`,
+      adminUids: normalizedAdmins,
+    });
+    return `E-mail de reposição de palavra-passe enviado para ${email}.`;
+  }
+
+  // mode === 'WITH_CURRENT_PASSWORD'
+  if (!currentPassword || !newPassword || !confirmNewPassword) {
+    throw new Error('Preencha a palavra-passe atual, a nova palavra-passe e a confirmação.');
+  }
+  if (newPassword.length < 6) {
+    throw new Error('A nova palavra-passe deve ter pelo menos 6 carateres.');
+  }
+  if (newPassword !== confirmNewPassword) {
+    throw new Error('A confirmação da nova palavra-passe não coincide.');
+  }
+
+  const userSnap = await getDoc(doc(db, 'users', employee.uid));
+  const userData = userSnap.exists()
+    ? (userSnap.data() as { authEmail?: string; email?: string })
+    : null;
+  const authEmail =
+    userData?.authEmail ||
+    (employee.username ? buildSyntheticEmployeeAuthEmail(employee.username, companyId) : '') ||
+    employee.email ||
+    '';
+
+  if (!authEmail) {
+    throw new Error('Não foi possível identificar a credencial de autenticação do colaborador.');
+  }
+
+  const provisioningAuth = await getProvisioningAuth();
+  try {
+    const cred = await signInWithEmailAndPassword(provisioningAuth, authEmail, currentPassword);
+    await updatePassword(cred.user, newPassword);
+  } catch (err) {
+    throw new Error(mapFirebaseAuthError(err, 'PASSWORD_UPDATE'));
+  } finally {
+    await signOut(provisioningAuth).catch(() => undefined);
+  }
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'users', employee.uid), {
+    forcePasswordChange,
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'employees', employee.id), {
+    forcePasswordChange,
+    updatedAt: serverTimestamp(),
+  });
+  await batch.commit();
+
+  await recordAuditEntry({
+    companyId,
+    actorUid: actor.uid,
+    actorRole: actor.role,
+    actorName: actor.fullName,
+    actorUsername: actor.username,
+    action: 'FUNCIONARIO_PASSWORD_REDEFINIDA',
+    targetCollection: 'users',
+    targetId: employee.uid,
+    summary: `Palavra-passe redefinida para ${employee.fullName}${forcePasswordChange ? ' (troca exigida no próximo login)' : ''}.`,
+    adminUids: normalizedAdmins,
+  });
+
+  return `Palavra-passe de "${employee.fullName}" atualizada com sucesso.`;
+}

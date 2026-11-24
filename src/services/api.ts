@@ -12,6 +12,24 @@ export class ApiError extends Error {
   }
 }
 
+export function resolveApiUrl(
+  path: string,
+  apiBaseUrl: string | undefined = import.meta.env.VITE_API_BASE_URL
+): string {
+  if (/^https?:\/\//i.test(path)) {
+    return path;
+  }
+
+  const trimmedBase = (apiBaseUrl ?? '').trim().replace(/\/+$/, '');
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+
+  if (!trimmedBase) {
+    return normalizedPath;
+  }
+
+  return `${trimmedBase}${normalizedPath}`;
+}
+
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const currentUser = auth.currentUser;
   const token = currentUser ? await currentUser.getIdToken() : null;
@@ -22,7 +40,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const response = await fetch(path, {
+  const response = await fetch(resolveApiUrl(path), {
     ...options,
     headers,
   });

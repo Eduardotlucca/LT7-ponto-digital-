@@ -33,7 +33,10 @@ export function CompanySettingsPage() {
       setCity(company.city);
       setToleranceMinutes(String(company.toleranceMinutes));
       setNormalHourlyRateEur(
-        (typeof company.normalHourlyRateEur === 'number' ? company.normalHourlyRateEur : 8.5).toFixed(2)
+        (typeof company.normalHourlyRateEur === 'number'
+          ? company.normalHourlyRateEur
+          : 8.5
+        ).toFixed(2)
       );
       setOvertimeHourlyRateEur(
         (typeof company.overtimeHourlyRateEur === 'number'
@@ -60,7 +63,11 @@ export function CompanySettingsPage() {
       setError('O valor da hora normal deve situar-se entre 0,00 € e 5 000,00 €.');
       return;
     }
-    if (!Number.isFinite(parsedOvertimeRate) || parsedOvertimeRate < 0 || parsedOvertimeRate > 5000) {
+    if (
+      !Number.isFinite(parsedOvertimeRate) ||
+      parsedOvertimeRate < 0 ||
+      parsedOvertimeRate > 5000
+    ) {
       setError('O valor da hora extra deve situar-se entre 0,00 € e 5 000,00 €.');
       return;
     }
@@ -70,7 +77,10 @@ export function CompanySettingsPage() {
 
     setSaving(true);
     try {
-      const clampedAccuracy = Math.min(2000, Math.max(5, Math.round(Number(maxGpsAccuracyMeters) || 30)));
+      const clampedAccuracy = Math.min(
+        2000,
+        Math.max(5, Math.round(Number(maxGpsAccuracyMeters) || 30))
+      );
       const clampedReminderGrace = Math.min(
         120,
         Math.max(5, Math.round(Number(reminderGraceMinutes) || 15))
@@ -97,10 +107,11 @@ export function CompanySettingsPage() {
         action: 'EMPRESA_CONFIGURACAO_ATUALIZADA',
         targetCollection: 'companies',
         targetId: profile.companyId,
-        summary: `Definições de ${company.name} atualizadas: hora normal ${formatCurrencyEUR(roundedNormalRate)}/h, hora extra ${formatCurrencyEUR(roundedOvertimeRate)}/h, GPS máx. ±${clampedAccuracy} m.`.slice(
-          0,
-          290
-        ),
+        summary:
+          `Definições de ${company.name} atualizadas: hora normal ${formatCurrencyEUR(roundedNormalRate)}/h, hora extra ${formatCurrencyEUR(roundedOvertimeRate)}/h, GPS máx. ±${clampedAccuracy} m.`.slice(
+            0,
+            290
+          ),
         adminUids: company.adminUids,
       });
 
@@ -160,7 +171,9 @@ export function CompanySettingsPage() {
             />
           </div>
           <div>
-            <label className="text-xs font-semibold text-slate-700">Tolerância de atraso (min)</label>
+            <label className="text-xs font-semibold text-slate-700">
+              Tolerância de atraso (min)
+            </label>
             <input
               required
               type="number"
@@ -212,7 +225,8 @@ export function CompanySettingsPage() {
             </h2>
           </div>
           <p className="text-xs text-slate-600">
-            Estes valores por hora definidos pela empresa são utilizados no apuramento mensal e nos relatórios em PDF.
+            Estes valores por hora definidos pela empresa são utilizados no apuramento mensal e nos
+            relatórios em PDF.
           </p>
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
@@ -261,7 +275,8 @@ export function CompanySettingsPage() {
                 Exigir validação GPS e perímetro (geofencing) ao bater ponto
               </p>
               <p className="text-xs text-slate-500">
-                Bloqueia marcações fora dos locais de trabalho autorizados ou quando o sinal GPS estiver indisponível.
+                Bloqueia marcações fora dos locais de trabalho autorizados ou quando o sinal GPS
+                estiver indisponível.
               </p>
             </div>
           </label>
@@ -280,7 +295,8 @@ export function CompanySettingsPage() {
               className="mt-1 w-full max-w-[200px] rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums outline-none focus:border-indigo-500"
             />
             <p className="mt-1 text-[11px] text-slate-500">
-              Valor inicial recomendado: 30 m. Leituras com margem de erro superior ao limite definido (5 m a 2000 m) são recusadas para garantir localização validada.
+              Valor inicial recomendado: 30 m. Leituras com margem de erro superior ao limite
+              definido (5 m a 2000 m) são recusadas para garantir localização validada.
             </p>
           </div>
         </div>
@@ -298,7 +314,8 @@ export function CompanySettingsPage() {
                 Enviar lembretes Push PWA por esquecimento de marcação
               </p>
               <p className="text-xs text-slate-500">
-                Notifica automaticamente os colaboradores no telemóvel ou computador se ultrapassarem a hora de entrada ou saída sem registo.
+                Notifica automaticamente os colaboradores no telemóvel ou computador se
+                ultrapassarem a hora de entrada ou saída sem registo.
               </p>
             </div>
           </label>
@@ -317,7 +334,9 @@ export function CompanySettingsPage() {
               className="mt-1 w-full max-w-[200px] rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums outline-none focus:border-indigo-500"
             />
             <p className="mt-1 text-[11px] text-slate-500">
-              Intervalo de carência (5 a 120 minutos) em Europe/Lisbon antes de disparar o aviso de ponto em falta.
+              Intervalo de carência (5 a 120 minutos) em Europe/Lisbon antes de disparar o aviso de
+              ponto em falta. Colaboradores sem turno atribuído podem também definir lembretes
+              diários personalizados na PWA.
             </p>
           </div>
         </div>

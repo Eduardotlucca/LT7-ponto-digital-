@@ -1,0 +1,78 @@
+name: LT7 Ponto Digital — CI & Cloudflare Pages
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+
+jobs:
+  verify:
+    name: Testes, TypeScript, Lint e Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Executar testes automatizados
+        run: npm test
+
+      - name: Verificar tipos TypeScript
+        run: npm run typecheck
+
+      - name: Executar lint de código e regras Firestore
+        run: npm run lint:code && npx eslint --max-warnings=0 firestore.rules
+
+      - name: Verificar formatação Prettier
+        run: npm run format:check
+
+      - name: Build de produção Vite/PWA
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+        run: npm run build
+
+      - name: Publicar artifact dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ github.ref_name }}
+          path: dist
+          retention-days: 7
+
+  deploy-cloudflare-pages:
+    name: Deploy Automático Cloudflare Pages
+    needs: verify
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') &&
+      vars.CLOUDFLARE_PROJECT_NAME != '' &&
+      secrets.CLOUDFLARE_API_TOKEN != '' &&
+      secrets.CLOUDFLARE_ACCOUNT_ID != ''
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descarregar build verificado
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-${{ github.ref_name }}
+          path: dist
+
+      - name: Publicar no Cloudflare Pages (main = Produção, develop = Testes)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=${{ vars.CLOUDFLARE_PROJECT_NAME }} --branch=${{ github.ref_name }}

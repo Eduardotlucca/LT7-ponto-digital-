@@ -1,6 +1,8 @@
 import { Navigate, Outlet } from 'react-router-dom';
-import { Loader2 } from 'lucide-react';
+import { ForcePasswordChangeScreen } from '../auth/ForcePasswordChangeScreen';
+import { SplashScreen } from '../common/SplashScreen';
 import { useAuth } from '../../contexts/AuthContext';
+import { isSyntheticAuthEmail } from '../../services/employeeAccess';
 import { UserRole } from '../../types/domain';
 
 export function getHomePathForRole(role: UserRole): string {
@@ -18,12 +20,7 @@ export function ProtectedRoute({ allowedRoles }: { allowedRoles: UserRole[] }) {
   const { firebaseUser, profile, loading, authError, logout } = useAuth();
 
   if (loading) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-slate-50">
-        <Loader2 className="h-7 w-7 animate-spin text-indigo-600" />
-        <p className="text-sm font-medium text-slate-600">A validar sessão e permissões...</p>
-      </div>
-    );
+    return <SplashScreen message="A validar sessão..." />;
   }
 
   if (!firebaseUser) {
@@ -31,6 +28,12 @@ export function ProtectedRoute({ allowedRoles }: { allowedRoles: UserRole[] }) {
   }
 
   if (authError || !profile) {
+    const visibleIdentity = profile?.username
+      ? `@${profile.username}`
+      : isSyntheticAuthEmail(firebaseUser.email)
+        ? 'Conta de utilizador'
+        : firebaseUser.email;
+
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
         <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 text-center shadow-xs">
@@ -38,9 +41,7 @@ export function ProtectedRoute({ allowedRoles }: { allowedRoles: UserRole[] }) {
           <p className="mt-2 text-sm text-slate-600">
             {authError || 'Não foi possível validar o perfil associado a esta conta.'}
           </p>
-          <p className="mt-3 text-xs text-slate-500">
-            Sessão atual: {firebaseUser.email}
-          </p>
+          <p className="mt-3 text-xs text-slate-500">Sessão atual: {visibleIdentity}</p>
           <button
             type="button"
             onClick={() => void logout()}
@@ -55,6 +56,10 @@ export function ProtectedRoute({ allowedRoles }: { allowedRoles: UserRole[] }) {
 
   if (!allowedRoles.includes(profile.role)) {
     return <Navigate to={getHomePathForRole(profile.role)} replace />;
+  }
+
+  if (profile.forcePasswordChange) {
+    return <ForcePasswordChangeScreen />;
   }
 
   return <Outlet />;

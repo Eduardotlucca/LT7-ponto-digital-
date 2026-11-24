@@ -1,0 +1,3 @@
+name = "lt7-ponto-digital"
+compatibility_date = "2026-11-24"
+pages_build_output_dir = "dist"

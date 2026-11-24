@@ -10,6 +10,20 @@ import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import helmet from 'helmet';
 import * as webpush from 'web-push';
 import { z } from 'zod';
+import {
+  computeMonthlyWorkdayReport,
+  normalizePeriodToMMYYYY,
+  type EntryIntegrityResult,
+  type MonthlyReportData,
+  type WorkdayCompanyInput,
+  type WorkdayCompensationRateInput,
+  type WorkdayEmployeeInput,
+  type WorkdayEntryType,
+  type WorkdayScheduleInput,
+  type WorkdayTimeEntryInput,
+  type WorkdayWorkplaceInput,
+} from './shared/workdayEngine.ts';
+import { evaluateTenantEndpointAccess } from './shared/tenantAuthz.ts';
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -42,11 +56,26 @@ app.use(
   })
 );
 
-const allowedOrigins = [
-  process.env.APP_URL,
-  'http://localhost:3000',
-  'http://127.0.0.1:3000',
-].filter((origin): origin is string => Boolean(origin));
+const extraCorsOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? '')
+  .split(',')
+  .map((item) => item.trim())
+  .filter((item) => {
+    if (!item || item === '*') return false;
+    try {
+      const parsed = new URL(item);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch {
+      return false;
+    }
+  });
+
+const allowedOrigins = Array.from(
+  new Set(
+    [process.env.APP_URL, ...extraCorsOrigins, 'http://localhost:3000', 'http://127.0.0.1:3000']
+      .filter((origin): origin is string => Boolean(origin))
+      .map((origin) => origin.replace(/\/+$/, ''))
+  )
+);
 
 app.use(
   cors((req, callback) => {
@@ -160,7 +189,9 @@ function consumeAndVerifyChallengeToken(
     throw new Error('Assinatura do desafio biométrico inválida.');
   }
 
-  const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as ChallengeTokenPayload;
+  const payload = JSON.parse(
+    Buffer.from(body, 'base64url').toString('utf8')
+  ) as ChallengeTokenPayload;
   const now = Date.now();
   if (
     !payload ||
@@ -286,8 +317,36 @@ async function requireFirebaseAuth(
   try {
     const decoded = await adminAuth.verifyIdToken(token);
     if (!decoded.email_verified) {
-      res.status(403).json({ error: 'O endereço de e-mail da conta precisa de estar verificado.' });
-      return;
+      const signInProvider = decoded.firebase?.sign_in_provider;
+      const profile =
+        signInProvider === 'password' ? await fetchUserProfileRest(decoded.uid, token) : null;
+      const isAuthorizedUsernameAccount = Boolean(
+        profile &&
+        profile.active &&
+        !profile.accessDeleted &&
+        (profile.role === 'ADMINISTRADOR' || profile.role === 'FUNCIONARIO') &&
+        profile.authMode === 'USERNAME_PASSWORD'
+      );
+      if (!isAuthorizedUsernameAccount) {
+        res.status(403).json({
+          error: profile?.accessDeleted
+            ? 'O seu acesso ao aplicativo foi excluído pelo administrador.'
+            : profile && !profile.active
+              ? 'O seu acesso ao aplicativo encontra-se suspenso.'
+              : 'O endereço de e-mail da conta precisa de estar verificado.',
+        });
+        return;
+      }
+    } else {
+      const existingProfile = await fetchUserProfileRest(decoded.uid, token);
+      if (existingProfile && (!existingProfile.active || existingProfile.accessDeleted)) {
+        res.status(403).json({
+          error: existingProfile.accessDeleted
+            ? 'O seu acesso foi excluído pelo administrador.'
+            : 'A sua conta encontra-se suspensa ou desativada.',
+        });
+        return;
+      }
     }
     req.decodedToken = decoded;
     req.rawToken = token;
@@ -307,114 +366,139 @@ app.get('/api/health', (_req: Request, res: Response) => {
   });
 });
 
-app.post('/api/auth/verify-session', requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
-  const decoded = req.decodedToken!;
-  res.json({
-    uid: decoded.uid,
-    email: decoded.email ?? '',
-    emailVerified: Boolean(decoded.email_verified),
-    timezone: 'Europe/Lisbon',
-  });
-});
+app.post(
+  '/api/auth/verify-session',
+  requireFirebaseAuth,
+  (req: AuthenticatedRequest, res: Response) => {
+    const decoded = req.decodedToken!;
+    res.json({
+      uid: decoded.uid,
+      email: decoded.email ?? '',
+      emailVerified: Boolean(decoded.email_verified),
+      timezone: 'Europe/Lisbon',
+    });
+  }
+);
 
 const biometricChallengeSchema = z.object({
   purpose: z.enum(['register', 'clock_in']),
 });
 
-app.post('/api/biometrics/challenge', requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
-  const parsed = biometricChallengeSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Finalidade de desafio biométrico inválida.' });
-    return;
+app.post(
+  '/api/biometrics/challenge',
+  requireFirebaseAuth,
+  (req: AuthenticatedRequest, res: Response) => {
+    const parsed = biometricChallengeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Finalidade de desafio biométrico inválida.' });
+      return;
+    }
+
+    const decoded = req.decodedToken!;
+    const now = Date.now();
+    pruneExpiredChallenges(now);
+
+    const nonce = crypto.randomBytes(16).toString('hex');
+    const challenge = crypto.randomBytes(32).toString('base64url');
+    const rpId = resolveExpectedRpId(req);
+    const exp = now + CHALLENGE_TTL_MS;
+
+    activeChallenges.set(nonce, exp);
+    const challengeToken = signChallengeToken({
+      nonce,
+      challenge,
+      uid: decoded.uid,
+      purpose: parsed.data.purpose,
+      rpId,
+      exp,
+    });
+
+    res.json({
+      challenge,
+      challengeToken,
+      rpId,
+      rpName: 'Ponto Digital',
+      userIdB64: Buffer.from(decoded.uid, 'utf8').toString('base64url'),
+      userEmail: decoded.email ?? '',
+      userName: (decoded.name as string | undefined) || decoded.email || 'Colaborador',
+    });
   }
-
-  const decoded = req.decodedToken!;
-  const now = Date.now();
-  pruneExpiredChallenges(now);
-
-  const nonce = crypto.randomBytes(16).toString('hex');
-  const challenge = crypto.randomBytes(32).toString('base64url');
-  const rpId = resolveExpectedRpId(req);
-  const exp = now + CHALLENGE_TTL_MS;
-
-  activeChallenges.set(nonce, exp);
-  const challengeToken = signChallengeToken({
-    nonce,
-    challenge,
-    uid: decoded.uid,
-    purpose: parsed.data.purpose,
-    rpId,
-    exp,
-  });
-
-  res.json({
-    challenge,
-    challengeToken,
-    rpId,
-    rpName: 'Ponto Digital',
-    userIdB64: Buffer.from(decoded.uid, 'utf8').toString('base64url'),
-    userEmail: decoded.email ?? '',
-    userName: (decoded.name as string | undefined) || decoded.email || 'Colaborador',
-  });
-});
+);
 
 const verifyRegistrationSchema = z.object({
   challengeToken: z.string().min(10).max(2048),
-  credentialId: z.string().min(8).max(512).regex(/^[a-zA-Z0-9_\-]+$/),
+  credentialId: z
+    .string()
+    .min(8)
+    .max(512)
+    .regex(/^[a-zA-Z0-9_\-]+$/),
   clientDataJSON: z.string().min(10).max(4096),
   publicKeySpki: z.string().min(32).max(1024),
   algorithm: z.union([z.literal(-7), z.literal(-257)]),
   authenticatorData: z.string().min(32).max(2048).optional(),
 });
 
-app.post('/api/biometrics/verify-registration', requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
-  const parsed = verifyRegistrationSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Dados de registo biométrico inválidos.' });
-    return;
-  }
-
-  const decoded = req.decodedToken!;
-  try {
-    const payload = consumeAndVerifyChallengeToken(parsed.data.challengeToken, decoded.uid, 'register');
-    validateClientDataJson(parsed.data.clientDataJSON, 'webauthn.create', payload.challenge, payload.rpId);
-
-    // Garante que a chave pública SPKI DER enviada é válida e suportada pelo Node crypto
-    crypto.createPublicKey({
-      key: Buffer.from(parsed.data.publicKeySpki, 'base64url'),
-      format: 'der',
-      type: 'spki',
-    });
-
-    if (parsed.data.authenticatorData) {
-      const authData = Buffer.from(parsed.data.authenticatorData, 'base64url');
-      if (authData.length < 37) {
-        throw new Error('Dados do autenticador biométrico incompletos.');
-      }
-      const expectedRpHash = crypto.createHash('sha256').update(payload.rpId).digest();
-      if (!crypto.timingSafeEqual(authData.subarray(0, 32), expectedRpHash)) {
-        throw new Error('Identificador de domínio do autenticador inválido.');
-      }
-      if ((authData[32] & 0x01) !== 0x01) {
-        throw new Error('Presença do utilizador não confirmada pelo dispositivo.');
-      }
+app.post(
+  '/api/biometrics/verify-registration',
+  requireFirebaseAuth,
+  (req: AuthenticatedRequest, res: Response) => {
+    const parsed = verifyRegistrationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Dados de registo biométrico inválidos.' });
+      return;
     }
 
-    const credDocId = crypto.createHash('sha256').update(parsed.data.credentialId).digest('hex');
+    const decoded = req.decodedToken!;
+    try {
+      const payload = consumeAndVerifyChallengeToken(
+        parsed.data.challengeToken,
+        decoded.uid,
+        'register'
+      );
+      validateClientDataJson(
+        parsed.data.clientDataJSON,
+        'webauthn.create',
+        payload.challenge,
+        payload.rpId
+      );
 
-    res.json({
-      verified: true,
-      credDocId,
-      credentialId: parsed.data.credentialId,
-      publicKeySpki: parsed.data.publicKeySpki,
-      algorithm: parsed.data.algorithm,
-    });
-  } catch (err) {
-    res.status(400).json({
-      error: err instanceof Error ? err.message : 'Falha na validação da credencial biométrica.',
-    });
+      // Garante que a chave pública SPKI DER enviada é válida e suportada pelo Node crypto
+      crypto.createPublicKey({
+        key: Buffer.from(parsed.data.publicKeySpki, 'base64url'),
+        format: 'der',
+        type: 'spki',
+      });
+
+      if (parsed.data.authenticatorData) {
+        const authData = Buffer.from(parsed.data.authenticatorData, 'base64url');
+        if (authData.length < 37) {
+          throw new Error('Dados do autenticador biométrico incompletos.');
+        }
+        const expectedRpHash = crypto.createHash('sha256').update(payload.rpId).digest();
+        if (!crypto.timingSafeEqual(authData.subarray(0, 32), expectedRpHash)) {
+          throw new Error('Identificador de domínio do autenticador inválido.');
+        }
+        if ((authData[32] & 0x01) !== 0x01) {
+          throw new Error('Presença do utilizador não confirmada pelo dispositivo.');
+        }
+      }
+
+      const credDocId = crypto.createHash('sha256').update(parsed.data.credentialId).digest('hex');
+
+      res.json({
+        verified: true,
+        credDocId,
+        credentialId: parsed.data.credentialId,
+        publicKeySpki: parsed.data.publicKeySpki,
+        algorithm: parsed.data.algorithm,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Falha na validação da credencial biométrica.',
+      });
+    }
   }
-});
+);
 
 interface StoredCompanyDoc {
   status: string;
@@ -426,6 +510,7 @@ interface StoredCompanyDoc {
 interface StoredEmployeeContext {
   status: string;
   workplaceId: string | null;
+  workplaceIds: string[];
 }
 
 interface StoredWorkplaceDoc {
@@ -455,12 +540,7 @@ class GeofenceBlockedError extends Error {
   }
 }
 
-function calculateHaversineMeters(
-  lat1: number,
-  lon1: number,
-  lat2: number,
-  lon2: number
-): number {
+function calculateHaversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const earthRadiusMeters = 6371000;
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);
@@ -472,7 +552,10 @@ function calculateHaversineMeters(
   return earthRadiusMeters * c;
 }
 
-function parseFirestoreNumber(field?: { integerValue?: string; doubleValue?: number }): number | null {
+function parseFirestoreNumber(field?: {
+  integerValue?: string;
+  doubleValue?: number;
+}): number | null {
   if (!field) return null;
   if (typeof field.doubleValue === 'number') return field.doubleValue;
   if (typeof field.integerValue === 'string') {
@@ -565,6 +648,7 @@ async function fetchEmployeeForGeofence(
         companyId?: { stringValue?: string };
         status?: { stringValue?: string };
         workplaceId?: { stringValue?: string; nullValue?: unknown };
+        workplaceIds?: { arrayValue?: { values?: { stringValue?: string }[] } };
       };
     };
   }[];
@@ -573,9 +657,15 @@ async function fetchEmployeeForGeofence(
     const fields = row.document?.fields;
     if (fields && fields.companyId?.stringValue === companyId) {
       const wpId = fields.workplaceId?.stringValue;
+      const validPrimary = wpId && /^[a-zA-Z0-9_\-]+$/.test(wpId) ? wpId : null;
+      const rawIds = (fields.workplaceIds?.arrayValue?.values ?? [])
+        .map((v) => v.stringValue)
+        .filter((v): v is string => typeof v === 'string' && /^[a-zA-Z0-9_\-]+$/.test(v));
+      const merged = Array.from(new Set([...rawIds, ...(validPrimary ? [validPrimary] : [])]));
       return {
         status: fields.status?.stringValue ?? 'ATIVO',
-        workplaceId: wpId && /^[a-zA-Z0-9_\-]+$/.test(wpId) ? wpId : null,
+        workplaceId: validPrimary ?? merged[0] ?? null,
+        workplaceIds: merged,
       };
     }
   }
@@ -627,7 +717,8 @@ async function fetchWorkplaceForGeofence(
   };
 }
 
-type ServerTimeEntryType = 'ENTRADA' | 'PAUSA_INICIO' | 'PAUSA_FIM' | 'SAIDA';
+type ServerTimeEntryType =
+  'ENTRADA' | 'PAUSA_INICIO' | 'PAUSA_FIM' | 'TRANSFERENCIA_OBRA' | 'SAIDA';
 
 interface RecentPreparedPunch {
   type: ServerTimeEntryType;
@@ -635,6 +726,8 @@ interface RecentPreparedPunch {
   recordedAtMs: number;
   lisbonDateKey: string;
   clientRequestId?: string;
+  workplaceId?: string | null;
+  workplaceName?: string | null;
 }
 
 const recentPreparedPunches = new Map<string, RecentPreparedPunch>();
@@ -648,17 +741,21 @@ function pruneRecentPreparedPunches(nowMs = Date.now()): void {
   }
 }
 
-function getAllowedNextServerEntryTypes(lastType: ServerTimeEntryType | null): ServerTimeEntryType[] {
+function getAllowedNextServerEntryTypes(
+  lastType: ServerTimeEntryType | null
+): ServerTimeEntryType[] {
   switch (lastType) {
     case null:
     case 'SAIDA':
       return ['ENTRADA'];
     case 'ENTRADA':
-      return ['PAUSA_INICIO', 'SAIDA'];
+      return ['PAUSA_INICIO', 'TRANSFERENCIA_OBRA', 'SAIDA'];
     case 'PAUSA_INICIO':
       return ['PAUSA_FIM'];
     case 'PAUSA_FIM':
-      return ['SAIDA'];
+      return ['PAUSA_INICIO', 'TRANSFERENCIA_OBRA', 'SAIDA'];
+    case 'TRANSFERENCIA_OBRA':
+      return ['PAUSA_INICIO', 'TRANSFERENCIA_OBRA', 'SAIDA'];
   }
 }
 
@@ -670,6 +767,8 @@ function formatServerEntryTypeLabel(type: ServerTimeEntryType): string {
       return 'Início do intervalo';
     case 'PAUSA_FIM':
       return 'Fim do intervalo';
+    case 'TRANSFERENCIA_OBRA':
+      return 'Transferência de obra';
     case 'SAIDA':
       return 'Saída';
   }
@@ -680,7 +779,12 @@ async function fetchLatestTodayEntryRest(
   employeeUid: string,
   lisbonDateKey: string,
   userIdToken: string
-): Promise<{ type: ServerTimeEntryType; recordedAtIso: string } | null> {
+): Promise<{
+  type: ServerTimeEntryType;
+  recordedAtIso: string;
+  workplaceId: string | null;
+  workplaceName: string | null;
+} | null> {
   const docs = await runFirestoreQueryRest(
     {
       from: [{ collectionId: 'timeEntries' }],
@@ -696,7 +800,12 @@ async function fetchLatestTodayEntryRest(
     userIdToken
   );
 
-  let latest: { type: ServerTimeEntryType; recordedAtIso: string } | null = null;
+  let latest: {
+    type: ServerTimeEntryType;
+    recordedAtIso: string;
+    workplaceId: string | null;
+    workplaceName: string | null;
+  } | null = null;
   for (const d of docs) {
     if (d.fields.companyId?.stringValue !== companyId) continue;
     const iso = d.fields.recordedAtIso?.stringValue ?? '';
@@ -706,22 +815,39 @@ async function fetchLatestTodayEntryRest(
       entryType !== 'ENTRADA' &&
       entryType !== 'PAUSA_INICIO' &&
       entryType !== 'PAUSA_FIM' &&
+      entryType !== 'TRANSFERENCIA_OBRA' &&
       entryType !== 'SAIDA'
     ) {
       continue;
     }
     if (getLisbonDateKeyFromIso(iso) !== lisbonDateKey) continue;
     if (!latest || iso.localeCompare(latest.recordedAtIso) > 0) {
-      latest = { type: entryType, recordedAtIso: iso };
+      latest = {
+        type: entryType,
+        recordedAtIso: iso,
+        workplaceId: d.fields.workplaceId?.stringValue ?? null,
+        workplaceName: d.fields.workplaceName?.stringValue ?? null,
+      };
     }
   }
   return latest;
 }
 
 const prepareTimeEntrySchema = z.object({
-  companyId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_\-]+$/),
-  type: z.enum(['ENTRADA', 'PAUSA_INICIO', 'PAUSA_FIM', 'SAIDA']),
+  companyId: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/),
+  type: z.enum(['ENTRADA', 'PAUSA_INICIO', 'PAUSA_FIM', 'TRANSFERENCIA_OBRA', 'SAIDA']),
   source: z.enum(['PWA', 'PAINEL']).default('PWA'),
+  targetWorkplaceId: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/)
+    .nullable()
+    .optional(),
   clientRequestId: z
     .string()
     .min(8)
@@ -748,232 +874,273 @@ const prepareTimeEntrySchema = z.object({
 });
 
 // Prepara carimbo temporal autoritativo do servidor + validação de sequência + GPS de alta precisão + hash SHA-256
-app.post('/api/time-entries/prepare', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
-  const parsed = prepareTimeEntrySchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Dados de marcação inválidos.' });
-    return;
-  }
-
-  const decoded = req.decodedToken!;
-  const nowDate = new Date();
-  const nowMs = nowDate.getTime();
-  const recordedAtIso = nowDate.toISOString();
-  const lisbonToday = getLisbonDateContext(nowDate);
-  pruneRecentPreparedPunches(nowMs);
-
-  let verificationMethod: 'BIOMETRIA_WEBAUTHN' | 'SESSAO_PADRAO' = 'SESSAO_PADRAO';
-  let biometricCredentialId: string | null = null;
-  let biometricVerifiedAtIso: string | null = null;
-
-  if (parsed.data.biometricProof) {
-    const proof = parsed.data.biometricProof;
-    try {
-      const payload = consumeAndVerifyChallengeToken(proof.challengeToken, decoded.uid, 'clock_in');
-      const storedCredential = await fetchVerifiedBiometricCredential(
-        proof.credDocId,
-        decoded.uid,
-        parsed.data.companyId,
-        req.rawToken!
-      );
-
-      const clientDataBytes = validateClientDataJson(
-        proof.clientDataJSON,
-        'webauthn.get',
-        payload.challenge,
-        payload.rpId
-      );
-
-      const authData = Buffer.from(proof.authenticatorData, 'base64url');
-      if (authData.length < 37) {
-        throw new Error('Dados do autenticador biométrico inválidos.');
-      }
-
-      const expectedRpHash = crypto.createHash('sha256').update(payload.rpId).digest();
-      if (!crypto.timingSafeEqual(authData.subarray(0, 32), expectedRpHash)) {
-        throw new Error('Domínio da assinatura biométrica não corresponde ao servidor.');
-      }
-
-      // Exige User Present (0x01) e User Verified (0x04 -> Face ID / Touch ID / PIN biométrico)
-      if ((authData[32] & 0x05) !== 0x05) {
-        throw new Error('A verificação biométrica do utilizador (Face ID / Touch ID) não foi confirmada.');
-      }
-
-      const clientDataHash = crypto.createHash('sha256').update(clientDataBytes).digest();
-      const signedBytes = Buffer.concat([authData, clientDataHash]);
-      const publicKey = crypto.createPublicKey({
-        key: Buffer.from(storedCredential.publicKeySpki, 'base64url'),
-        format: 'der',
-        type: 'spki',
-      });
-      const signatureBuf = Buffer.from(proof.signature, 'base64url');
-
-      const signatureValid = crypto.verify('sha256', signedBytes, publicKey, signatureBuf);
-      if (!signatureValid) {
-        throw new Error('Assinatura biométrica inválida. Tente novamente.');
-      }
-
-      verificationMethod = 'BIOMETRIA_WEBAUTHN';
-      biometricCredentialId = proof.credDocId;
-      biometricVerifiedAtIso = recordedAtIso;
-    } catch (err) {
-      res.status(401).json({
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Falha na autenticação biométrica. A marcação não foi registada.',
-      });
+app.post(
+  '/api/time-entries/prepare',
+  requireFirebaseAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = prepareTimeEntrySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Dados de marcação inválidos.' });
       return;
     }
-  }
 
-  // Validação autoritativa de sequência diária, anti-duplicação, GPS (<= 30 m) e geofencing
-  let gpsStatus: 'VALIDADO_PERIMETRO' | 'CAPTURADO' | 'DISPENSA_GPS' = 'DISPENSA_GPS';
-  let geofenceStatus: 'DENTRO_PERIMETRO' | 'FORA_PERIMETRO' | 'SEM_PERIMETRO_ATIVO' =
-    'SEM_PERIMETRO_ATIVO';
-  const latitude: number | null = parsed.data.gps ? Number(parsed.data.gps.latitude.toFixed(6)) : null;
-  const longitude: number | null = parsed.data.gps ? Number(parsed.data.gps.longitude.toFixed(6)) : null;
-  const accuracyMeters: number | null = parsed.data.gps
-    ? Math.round(parsed.data.gps.accuracyMeters)
-    : null;
-  let gpsCapturedAtIso: string | null = null;
-  if (parsed.data.gps) {
-    const rawCap = parsed.data.gps.capturedAtIso;
-    if (rawCap && !Number.isNaN(Date.parse(rawCap))) {
-      gpsCapturedAtIso = new Date(rawCap).toISOString();
-    } else {
-      gpsCapturedAtIso = recordedAtIso;
-    }
-  }
+    const decoded = req.decodedToken!;
+    const nowDate = new Date();
+    const nowMs = nowDate.getTime();
+    const recordedAtIso = nowDate.toISOString();
+    const lisbonToday = getLisbonDateContext(nowDate);
+    pruneRecentPreparedPunches(nowMs);
 
-  let workplaceId: string | null = null;
-  let workplaceName: string | null = null;
-  let distanceMeters: number | null = null;
-  let geofenceRadiusMeters: number | null = null;
+    let verificationMethod: 'BIOMETRIA_WEBAUTHN' | 'SESSAO_PADRAO' = 'SESSAO_PADRAO';
+    let biometricCredentialId: string | null = null;
+    let biometricVerifiedAtIso: string | null = null;
 
-  const punchDedupeKey = `${parsed.data.companyId}:${decoded.uid}`;
-
-  try {
-    const [companyDoc, employeeCtx, latestTodayEntry] = await Promise.all([
-      fetchCompanyForGeofence(parsed.data.companyId, req.rawToken!),
-      fetchEmployeeForGeofence(parsed.data.companyId, decoded.uid, req.rawToken!),
-      fetchLatestTodayEntryRest(parsed.data.companyId, decoded.uid, lisbonToday.dateKey, req.rawToken!),
-    ]);
-
-    if (companyDoc.status === 'SUSPENSA') {
-      throw new GeofenceBlockedError(
-        403,
-        'COMPANY_SUSPENDED',
-        'A conta desta empresa encontra-se temporariamente suspensa.'
-      );
-    }
-
-    if (employeeCtx && employeeCtx.status !== 'ATIVO') {
-      throw new GeofenceBlockedError(
-        403,
-        'EMPLOYEE_INACTIVE',
-        'A sua ficha de colaborador encontra-se inativa. Contacte o administrador.'
-      );
-    }
-
-    // Impedir duplicação imediata (duplo clique ou reenvio idempotente)
-    const recentPrepared = recentPreparedPunches.get(punchDedupeKey);
-    if (recentPrepared && recentPrepared.lisbonDateKey === lisbonToday.dateKey) {
-      if (
-        parsed.data.clientRequestId &&
-        recentPrepared.clientRequestId === parsed.data.clientRequestId
-      ) {
-        throw new GeofenceBlockedError(
-          409,
-          'DUPLICATE_TIME_ENTRY',
-          'Esta marcação já foi processada anteriormente. Atualize o ecrã antes de tentar novamente.'
+    if (parsed.data.biometricProof) {
+      const proof = parsed.data.biometricProof;
+      try {
+        const payload = consumeAndVerifyChallengeToken(
+          proof.challengeToken,
+          decoded.uid,
+          'clock_in'
         );
-      }
-      if (recentPrepared.type === parsed.data.type && nowMs - recentPrepared.recordedAtMs < 60_000) {
-        throw new GeofenceBlockedError(
-          409,
-          'DUPLICATE_TIME_ENTRY',
-          `Já foi registada uma marcação de "${formatServerEntryTypeLabel(parsed.data.type)}" há menos de 1 minuto.`
+        const storedCredential = await fetchVerifiedBiometricCredential(
+          proof.credDocId,
+          decoded.uid,
+          parsed.data.companyId,
+          req.rawToken!
         );
-      }
-    }
 
-    if (latestTodayEntry) {
-      const latestMs = Date.parse(latestTodayEntry.recordedAtIso);
-      if (
-        latestTodayEntry.type === parsed.data.type &&
-        Number.isFinite(latestMs) &&
-        nowMs - latestMs < 60_000
-      ) {
-        throw new GeofenceBlockedError(
-          409,
-          'DUPLICATE_TIME_ENTRY',
-          `Já existe uma marcação de "${formatServerEntryTypeLabel(parsed.data.type)}" registada há menos de 1 minuto.`
+        const clientDataBytes = validateClientDataJson(
+          proof.clientDataJSON,
+          'webauthn.get',
+          payload.challenge,
+          payload.rpId
         );
-      }
-    }
 
-    // Validar sequência lógica das marcações do dia
-    let effectiveLastType: ServerTimeEntryType | null = latestTodayEntry?.type ?? null;
-    if (
-      recentPrepared &&
-      recentPrepared.lisbonDateKey === lisbonToday.dateKey &&
-      nowMs - recentPrepared.recordedAtMs < 15_000 &&
-      (!latestTodayEntry || recentPrepared.recordedAtIso.localeCompare(latestTodayEntry.recordedAtIso) > 0)
-    ) {
-      effectiveLastType = recentPrepared.type;
-    }
-
-    const allowedNext = getAllowedNextServerEntryTypes(effectiveLastType);
-    if (!allowedNext.includes(parsed.data.type)) {
-      const allowedLabels = allowedNext.map(formatServerEntryTypeLabel).join(' ou ');
-      throw new GeofenceBlockedError(
-        409,
-        'INVALID_PUNCH_SEQUENCE',
-        `Sequência de ponto inválida para "${formatServerEntryTypeLabel(parsed.data.type)}". Próxima ação válida: ${allowedLabels}.`,
-        {
-          lastEntryType: effectiveLastType,
-          allowedNextTypes: allowedNext,
+        const authData = Buffer.from(proof.authenticatorData, 'base64url');
+        if (authData.length < 37) {
+          throw new Error('Dados do autenticador biométrico inválidos.');
         }
-      );
+
+        const expectedRpHash = crypto.createHash('sha256').update(payload.rpId).digest();
+        if (!crypto.timingSafeEqual(authData.subarray(0, 32), expectedRpHash)) {
+          throw new Error('Domínio da assinatura biométrica não corresponde ao servidor.');
+        }
+
+        // Exige User Present (0x01) e User Verified (0x04 -> Face ID / Touch ID / PIN biométrico)
+        if ((authData[32] & 0x05) !== 0x05) {
+          throw new Error(
+            'A verificação biométrica do utilizador (Face ID / Touch ID) não foi confirmada.'
+          );
+        }
+
+        const clientDataHash = crypto.createHash('sha256').update(clientDataBytes).digest();
+        const signedBytes = Buffer.concat([authData, clientDataHash]);
+        const publicKey = crypto.createPublicKey({
+          key: Buffer.from(storedCredential.publicKeySpki, 'base64url'),
+          format: 'der',
+          type: 'spki',
+        });
+        const signatureBuf = Buffer.from(proof.signature, 'base64url');
+
+        const signatureValid = crypto.verify('sha256', signedBytes, publicKey, signatureBuf);
+        if (!signatureValid) {
+          throw new Error('Assinatura biométrica inválida. Tente novamente.');
+        }
+
+        verificationMethod = 'BIOMETRIA_WEBAUTHN';
+        biometricCredentialId = proof.credDocId;
+        biometricVerifiedAtIso = recordedAtIso;
+      } catch (err) {
+        res.status(401).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Falha na autenticação biométrica. A marcação não foi registada.',
+        });
+        return;
+      }
     }
 
-    const assignedWorkplaceId = employeeCtx?.workplaceId ?? null;
-    const enforceGeofence = companyDoc.requireGpsOnClock || Boolean(assignedWorkplaceId);
-
-    // Exigir captura GPS real em todas as marcações da PWA (nunca substituir por IP)
-    if (parsed.data.source === 'PWA' && (!parsed.data.gps || latitude === null || longitude === null || accuracyMeters === null)) {
-      throw new GeofenceBlockedError(
-        403,
-        'GPS_REQUIRED',
-        'A localização GPS é obrigatória para registar o ponto. Ative a localização do dispositivo e tente novamente.'
-      );
+    // Validação autoritativa de sequência diária, anti-duplicação, GPS (<= 30 m), múltiplas obras e geofencing
+    let gpsStatus: 'VALIDADO_PERIMETRO' | 'CAPTURADO' | 'DISPENSA_GPS' = 'DISPENSA_GPS';
+    let geofenceStatus: 'DENTRO_PERIMETRO' | 'FORA_PERIMETRO' | 'SEM_PERIMETRO_ATIVO' =
+      'SEM_PERIMETRO_ATIVO';
+    const latitude: number | null = parsed.data.gps
+      ? Number(parsed.data.gps.latitude.toFixed(6))
+      : null;
+    const longitude: number | null = parsed.data.gps
+      ? Number(parsed.data.gps.longitude.toFixed(6))
+      : null;
+    const accuracyMeters: number | null = parsed.data.gps
+      ? Math.round(parsed.data.gps.accuracyMeters)
+      : null;
+    let gpsCapturedAtIso: string | null = null;
+    if (parsed.data.gps) {
+      const rawCap = parsed.data.gps.capturedAtIso;
+      if (rawCap && !Number.isNaN(Date.parse(rawCap))) {
+        gpsCapturedAtIso = new Date(rawCap).toISOString();
+      } else {
+        gpsCapturedAtIso = recordedAtIso;
+      }
     }
 
-    // Rejeitar qualquer leitura GPS com precisão superior ao limite configurado (inicialmente 30 m)
-    if (accuracyMeters !== null && accuracyMeters > companyDoc.maxGpsAccuracyMeters) {
-      throw new GeofenceBlockedError(
-        403,
-        'GPS_LOW_ACCURACY',
-        `Precisão GPS insuficiente (±${accuracyMeters} m; limite máximo permitido: ±${companyDoc.maxGpsAccuracyMeters} m). Solicite uma nova captura em zona aberta.`
-      );
-    }
+    let workplaceId: string | null = null;
+    let workplaceName: string | null = null;
+    let previousWorkplaceId: string | null = null;
+    let previousWorkplaceName: string | null = null;
+    let distanceMeters: number | null = null;
+    let geofenceRadiusMeters: number | null = null;
 
-    const candidateIds = assignedWorkplaceId
-      ? [assignedWorkplaceId]
-      : Array.from(new Set(companyDoc.workplaceIds));
+    const punchDedupeKey = `${parsed.data.companyId}:${decoded.uid}`;
 
-    const fetchedWorkplaces = await Promise.all(
-      candidateIds.map((id) => fetchWorkplaceForGeofence(id, parsed.data.companyId, req.rawToken!))
-    );
+    try {
+      const [callerProfile, companyDoc, employeeCtx, latestTodayEntry] = await Promise.all([
+        fetchUserProfileRest(decoded.uid, req.rawToken!),
+        fetchCompanyForGeofence(parsed.data.companyId, req.rawToken!),
+        fetchEmployeeForGeofence(parsed.data.companyId, decoded.uid, req.rawToken!),
+        fetchLatestTodayEntryRest(
+          parsed.data.companyId,
+          decoded.uid,
+          lisbonToday.dateKey,
+          req.rawToken!
+        ),
+      ]);
 
-    const activeGeofencedWorkplaces = fetchedWorkplaces.filter(
-      (wp): wp is StoredWorkplaceDoc & { latitude: number; longitude: number } =>
-        Boolean(wp && wp.active && wp.latitude !== null && wp.longitude !== null)
-    );
+      const tenantDecision = evaluateTenantEndpointAccess({
+        callerProfile: callerProfile ? { uid: decoded.uid, ...callerProfile } : null,
+        targetCompanyId: parsed.data.companyId,
+        company: { id: parsed.data.companyId, status: companyDoc.status },
+        requirement: 'ANY_ACTIVE_MEMBER',
+      });
+      if (!tenantDecision.allowed) {
+        throw new GeofenceBlockedError(
+          tenantDecision.statusCode,
+          tenantDecision.code,
+          tenantDecision.error ?? 'Acesso não autorizado para esta empresa.'
+        );
+      }
 
-    if (enforceGeofence) {
-      if (!parsed.data.gps || latitude === null || longitude === null || accuracyMeters === null) {
+      if (employeeCtx && employeeCtx.status !== 'ATIVO') {
+        throw new GeofenceBlockedError(
+          403,
+          'EMPLOYEE_INACTIVE',
+          'A sua ficha de colaborador encontra-se inativa. Contacte o administrador.'
+        );
+      }
+
+      // Impedir duplicação imediata (duplo clique ou reenvio idempotente)
+      const recentPrepared = recentPreparedPunches.get(punchDedupeKey);
+      if (recentPrepared && recentPrepared.lisbonDateKey === lisbonToday.dateKey) {
+        if (
+          parsed.data.clientRequestId &&
+          recentPrepared.clientRequestId === parsed.data.clientRequestId
+        ) {
+          throw new GeofenceBlockedError(
+            409,
+            'DUPLICATE_TIME_ENTRY',
+            'Esta marcação já foi processada anteriormente. Atualize o ecrã antes de tentar novamente.'
+          );
+        }
+        if (
+          recentPrepared.type === parsed.data.type &&
+          nowMs - recentPrepared.recordedAtMs < 60_000
+        ) {
+          throw new GeofenceBlockedError(
+            409,
+            'DUPLICATE_TIME_ENTRY',
+            `Já foi registada uma marcação de "${formatServerEntryTypeLabel(parsed.data.type)}" há menos de 1 minuto.`
+          );
+        }
+      }
+
+      if (latestTodayEntry) {
+        const latestMs = Date.parse(latestTodayEntry.recordedAtIso);
+        if (
+          latestTodayEntry.type === parsed.data.type &&
+          Number.isFinite(latestMs) &&
+          nowMs - latestMs < 60_000
+        ) {
+          throw new GeofenceBlockedError(
+            409,
+            'DUPLICATE_TIME_ENTRY',
+            `Já existe uma marcação de "${formatServerEntryTypeLabel(parsed.data.type)}" registada há menos de 1 minuto.`
+          );
+        }
+      }
+
+      // Validar sequência lógica das marcações do dia
+      let effectiveLastType: ServerTimeEntryType | null = latestTodayEntry?.type ?? null;
+      let currentSessionWorkplaceId: string | null = latestTodayEntry?.workplaceId ?? null;
+      let currentSessionWorkplaceName: string | null = latestTodayEntry?.workplaceName ?? null;
+
+      if (
+        recentPrepared &&
+        recentPrepared.lisbonDateKey === lisbonToday.dateKey &&
+        nowMs - recentPrepared.recordedAtMs < 15_000 &&
+        (!latestTodayEntry ||
+          recentPrepared.recordedAtIso.localeCompare(latestTodayEntry.recordedAtIso) > 0)
+      ) {
+        effectiveLastType = recentPrepared.type;
+        currentSessionWorkplaceId = recentPrepared.workplaceId ?? currentSessionWorkplaceId;
+        currentSessionWorkplaceName = recentPrepared.workplaceName ?? currentSessionWorkplaceName;
+      }
+
+      const allowedNext = getAllowedNextServerEntryTypes(effectiveLastType);
+      if (!allowedNext.includes(parsed.data.type)) {
+        const allowedLabels = allowedNext.map(formatServerEntryTypeLabel).join(' ou ');
+        throw new GeofenceBlockedError(
+          409,
+          'INVALID_PUNCH_SEQUENCE',
+          `Sequência de ponto inválida para "${formatServerEntryTypeLabel(parsed.data.type)}". Próxima ação válida: ${allowedLabels}.`,
+          {
+            lastEntryType: effectiveLastType,
+            allowedNextTypes: allowedNext,
+          }
+        );
+      }
+
+      const assignedWorkplaceIds = employeeCtx?.workplaceIds ?? [];
+      const requestedTargetId = parsed.data.targetWorkplaceId ?? null;
+
+      if (parsed.data.type === 'TRANSFERENCIA_OBRA') {
+        if (!requestedTargetId) {
+          throw new GeofenceBlockedError(
+            400,
+            'TARGET_WORKPLACE_REQUIRED',
+            'Selecione a obra de destino para registar a transferência.'
+          );
+        }
+        if (currentSessionWorkplaceId && currentSessionWorkplaceId === requestedTargetId) {
+          throw new GeofenceBlockedError(
+            409,
+            'SAME_WORKPLACE_TRANSFER',
+            `Já se encontra registado na obra "${currentSessionWorkplaceName ?? requestedTargetId}". Selecione uma obra diferente.`
+          );
+        }
+        previousWorkplaceId = currentSessionWorkplaceId;
+        previousWorkplaceName = currentSessionWorkplaceName;
+      }
+
+      if (
+        requestedTargetId &&
+        assignedWorkplaceIds.length > 0 &&
+        !assignedWorkplaceIds.includes(requestedTargetId)
+      ) {
+        throw new GeofenceBlockedError(
+          403,
+          'WORKPLACE_NOT_ASSIGNED',
+          'A obra selecionada não está atribuída à sua ficha de colaborador.'
+        );
+      }
+
+      const enforceGeofence = companyDoc.requireGpsOnClock || assignedWorkplaceIds.length > 0;
+
+      // Exigir captura GPS real em todas as marcações da PWA (nunca substituir por IP)
+      if (
+        parsed.data.source === 'PWA' &&
+        (!parsed.data.gps || latitude === null || longitude === null || accuracyMeters === null)
+      ) {
         throw new GeofenceBlockedError(
           403,
           'GPS_REQUIRED',
@@ -981,153 +1148,355 @@ app.post('/api/time-entries/prepare', requireFirebaseAuth, async (req: Authentic
         );
       }
 
-      if (activeGeofencedWorkplaces.length === 0) {
+      // Rejeitar qualquer leitura GPS com precisão superior ao limite configurado (inicialmente 30 m)
+      if (accuracyMeters !== null && accuracyMeters > companyDoc.maxGpsAccuracyMeters) {
         throw new GeofenceBlockedError(
           403,
-          'NO_GEOFENCED_WORKPLACE',
-          assignedWorkplaceId
-            ? 'O seu local de trabalho autorizado está inativo ou sem coordenadas GPS configuradas. Contacte o administrador.'
-            : 'Nenhum local de trabalho ativo possui coordenadas GPS configuradas para validação de perímetro. Contacte o administrador.'
+          'GPS_LOW_ACCURACY',
+          `Precisão GPS insuficiente (±${accuracyMeters} m; limite máximo permitido: ±${companyDoc.maxGpsAccuracyMeters} m). Solicite uma nova captura em zona aberta.`
         );
       }
 
-      let bestInside: { wp: StoredWorkplaceDoc; distance: number } | null = null;
-      let nearest: { wp: StoredWorkplaceDoc; distance: number } | null = null;
+      const candidateIds = requestedTargetId
+        ? [requestedTargetId]
+        : assignedWorkplaceIds.length > 0
+          ? assignedWorkplaceIds
+          : Array.from(new Set(companyDoc.workplaceIds));
 
-      for (const wp of activeGeofencedWorkplaces) {
-        const dist = calculateHaversineMeters(latitude, longitude, wp.latitude, wp.longitude);
-        if (!nearest || dist < nearest.distance) {
-          nearest = { wp, distance: dist };
-        }
-        if (dist <= wp.radiusMeters && (!bestInside || dist < bestInside.distance)) {
-          bestInside = { wp, distance: dist };
-        }
-      }
+      const fetchedWorkplaces = await Promise.all(
+        candidateIds.map((id) =>
+          fetchWorkplaceForGeofence(id, parsed.data.companyId, req.rawToken!)
+        )
+      );
 
-      if (!bestInside) {
-        const nearestDistRounded = nearest ? Math.round(nearest.distance) : null;
+      const activeWorkplaces = fetchedWorkplaces.filter((wp): wp is StoredWorkplaceDoc =>
+        Boolean(wp && wp.active)
+      );
+
+      if (requestedTargetId && activeWorkplaces.length === 0) {
         throw new GeofenceBlockedError(
           403,
-          'OUT_OF_GEOFENCE',
-          nearest
-            ? `Marcação bloqueada: encontra-se a ${nearestDistRounded} m de "${nearest.wp.name}", fora do raio autorizado de ${nearest.wp.radiusMeters} m.`
-            : 'Marcação bloqueada: localização fora dos locais de trabalho autorizados.',
-          nearest
-            ? {
-                nearestWorkplaceName: nearest.wp.name,
-                distanceMeters: nearestDistRounded,
-                allowedRadiusMeters: nearest.wp.radiusMeters,
-              }
-            : undefined
+          'WORKPLACE_UNAVAILABLE',
+          'A obra de destino selecionada encontra-se inativa ou indisponível nesta empresa.'
         );
       }
 
-      gpsStatus = 'VALIDADO_PERIMETRO';
-      geofenceStatus = 'DENTRO_PERIMETRO';
-      workplaceId = bestInside.wp.id;
-      workplaceName = bestInside.wp.name;
-      distanceMeters = Math.round(bestInside.distance);
-      geofenceRadiusMeters = bestInside.wp.radiusMeters;
-    } else if (parsed.data.gps && latitude !== null && longitude !== null) {
-      let bestInside: { wp: StoredWorkplaceDoc; distance: number } | null = null;
-      for (const wp of activeGeofencedWorkplaces) {
-        const dist = calculateHaversineMeters(latitude, longitude, wp.latitude, wp.longitude);
-        if (dist <= wp.radiusMeters && (!bestInside || dist < bestInside.distance)) {
-          bestInside = { wp, distance: dist };
-        }
-      }
+      const activeGeofencedWorkplaces = activeWorkplaces.filter(
+        (wp): wp is StoredWorkplaceDoc & { latitude: number; longitude: number } =>
+          wp.latitude !== null && wp.longitude !== null
+      );
 
-      if (bestInside) {
+      if (enforceGeofence) {
+        if (
+          !parsed.data.gps ||
+          latitude === null ||
+          longitude === null ||
+          accuracyMeters === null
+        ) {
+          throw new GeofenceBlockedError(
+            403,
+            'GPS_REQUIRED',
+            'A localização GPS é obrigatória para registar o ponto. Ative a localização do dispositivo e tente novamente.'
+          );
+        }
+
+        if (activeGeofencedWorkplaces.length === 0) {
+          throw new GeofenceBlockedError(
+            403,
+            'NO_GEOFENCED_WORKPLACE',
+            assignedWorkplaceIds.length > 0 || requestedTargetId
+              ? 'A obra selecionada ou atribuída está inativa ou sem coordenadas GPS configuradas. Contacte o administrador.'
+              : 'Nenhum local de trabalho ativo possui coordenadas GPS configuradas para validação de perímetro. Contacte o administrador.'
+          );
+        }
+
+        let bestInside: { wp: StoredWorkplaceDoc; distance: number } | null = null;
+        let nearest: { wp: StoredWorkplaceDoc; distance: number } | null = null;
+
+        for (const wp of activeGeofencedWorkplaces) {
+          const dist = calculateHaversineMeters(latitude, longitude, wp.latitude, wp.longitude);
+          if (!nearest || dist < nearest.distance) {
+            nearest = { wp, distance: dist };
+          }
+          if (dist <= wp.radiusMeters && (!bestInside || dist < bestInside.distance)) {
+            bestInside = { wp, distance: dist };
+          }
+        }
+
+        if (!bestInside) {
+          const nearestDistRounded = nearest ? Math.round(nearest.distance) : null;
+          throw new GeofenceBlockedError(
+            403,
+            'OUT_OF_GEOFENCE',
+            nearest
+              ? `Marcação bloqueada: encontra-se a ${nearestDistRounded} m de "${nearest.wp.name}", fora do raio autorizado de ${nearest.wp.radiusMeters} m.`
+              : 'Marcação bloqueada: localização fora das obras autorizadas.',
+            nearest
+              ? {
+                  nearestWorkplaceName: nearest.wp.name,
+                  distanceMeters: nearestDistRounded,
+                  allowedRadiusMeters: nearest.wp.radiusMeters,
+                }
+              : undefined
+          );
+        }
+
         gpsStatus = 'VALIDADO_PERIMETRO';
         geofenceStatus = 'DENTRO_PERIMETRO';
         workplaceId = bestInside.wp.id;
         workplaceName = bestInside.wp.name;
         distanceMeters = Math.round(bestInside.distance);
         geofenceRadiusMeters = bestInside.wp.radiusMeters;
-      } else {
-        gpsStatus = 'CAPTURADO';
-        geofenceStatus = activeGeofencedWorkplaces.length > 0 ? 'FORA_PERIMETRO' : 'SEM_PERIMETRO_ATIVO';
+      } else if (parsed.data.gps && latitude !== null && longitude !== null) {
+        let bestInside: { wp: StoredWorkplaceDoc; distance: number } | null = null;
+        for (const wp of activeGeofencedWorkplaces) {
+          const dist = calculateHaversineMeters(latitude, longitude, wp.latitude, wp.longitude);
+          if (dist <= wp.radiusMeters && (!bestInside || dist < bestInside.distance)) {
+            bestInside = { wp, distance: dist };
+          }
+        }
+
+        if (bestInside) {
+          gpsStatus = 'VALIDADO_PERIMETRO';
+          geofenceStatus = 'DENTRO_PERIMETRO';
+          workplaceId = bestInside.wp.id;
+          workplaceName = bestInside.wp.name;
+          distanceMeters = Math.round(bestInside.distance);
+          geofenceRadiusMeters = bestInside.wp.radiusMeters;
+        } else {
+          gpsStatus = 'CAPTURADO';
+          geofenceStatus =
+            activeGeofencedWorkplaces.length > 0 ? 'FORA_PERIMETRO' : 'SEM_PERIMETRO_ATIVO';
+          if (requestedTargetId && activeWorkplaces[0]) {
+            workplaceId = activeWorkplaces[0].id;
+            workplaceName = activeWorkplaces[0].name;
+          }
+        }
+      } else if (requestedTargetId && activeWorkplaces[0]) {
+        workplaceId = activeWorkplaces[0].id;
+        workplaceName = activeWorkplaces[0].name;
       }
-    }
-  } catch (err) {
-    if (err instanceof GeofenceBlockedError) {
-      res.status(err.statusCode).json({
-        error: err.message,
-        code: err.code,
-        ...(err.details ?? {}),
-      });
+    } catch (err) {
+      if (err instanceof GeofenceBlockedError) {
+        res.status(err.statusCode).json({
+          error: err.message,
+          code: err.code,
+          ...(err.details ?? {}),
+        });
+        return;
+      }
+      res.status(500).json({ error: 'Erro interno ao validar o registo de ponto.' });
       return;
     }
-    res.status(500).json({ error: 'Erro interno ao validar o registo de ponto.' });
-    return;
+
+    const payloadToSign = [
+      parsed.data.companyId,
+      decoded.uid,
+      parsed.data.type,
+      parsed.data.source,
+      recordedAtIso,
+      gpsStatus,
+      gpsCapturedAtIso ?? '',
+      geofenceStatus,
+      latitude ?? '',
+      longitude ?? '',
+      accuracyMeters ?? '',
+      workplaceId ?? '',
+      distanceMeters ?? '',
+      verificationMethod,
+      biometricCredentialId ?? '',
+    ].join('|');
+
+    const integrityHash = crypto.createHash('sha256').update(payloadToSign).digest('hex');
+
+    recentPreparedPunches.set(punchDedupeKey, {
+      type: parsed.data.type,
+      recordedAtIso,
+      recordedAtMs: nowMs,
+      lisbonDateKey: lisbonToday.dateKey,
+      clientRequestId: parsed.data.clientRequestId,
+      workplaceId,
+      workplaceName,
+    });
+
+    markTrackedPunchCompleted(parsed.data.companyId, decoded.uid, parsed.data.type, recordedAtIso);
+
+    res.json({
+      companyId: parsed.data.companyId,
+      employeeUid: decoded.uid,
+      type: parsed.data.type,
+      source: parsed.data.source,
+      recordedAtIso,
+      gpsCapturedAtIso,
+      dateKey: lisbonToday.dateKey,
+      timezone: 'Europe/Lisbon',
+      gpsStatus,
+      geofenceStatus,
+      latitude,
+      longitude,
+      accuracyMeters,
+      workplaceId,
+      workplaceName,
+      previousWorkplaceId,
+      previousWorkplaceName,
+      distanceMeters,
+      geofenceRadiusMeters,
+      verificationMethod,
+      biometricCredentialId,
+      biometricVerifiedAtIso,
+      integrityHash,
+      allowedNextTypes: getAllowedNextServerEntryTypes(parsed.data.type),
+    });
+  }
+);
+
+// --- Módulo de Notificações Push PWA (Web Push + Chaves VAPID + Lembretes Diários) ---
+
+const VAPID_KEYS_FILE_PATH = path.resolve(process.cwd(), '.vapid-keys.json');
+const REMINDERS_STATE_FILE_PATH = path.resolve(process.cwd(), '.push-reminders-state.json');
+
+interface VapidRuntimeConfig {
+  publicKey: string;
+  privateKey: string;
+  subject: string;
+  keySource: 'env' | 'local';
+  configured: boolean;
+  errorMessage: string | null;
+}
+
+function normalizeVapidSubject(rawSubject?: string): string {
+  const candidate = rawSubject?.trim() || 'mailto:suporte@pontodigital.pt';
+  if (/^(mailto:|https:\/\/)/i.test(candidate)) {
+    return candidate;
+  }
+  return 'mailto:suporte@pontodigital.pt';
+}
+
+function isLikelyBase64UrlKey(value: string, minLen: number): boolean {
+  return value.length >= minLen && /^[A-Za-z0-9\-_]+$/.test(value);
+}
+
+function loadOrInitializeVapidConfig(): VapidRuntimeConfig {
+  const subject = normalizeVapidSubject(process.env.VAPID_SUBJECT);
+  const envPublic = process.env.VAPID_PUBLIC_KEY?.trim() || '';
+  const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim() || '';
+
+  if (envPublic || envPrivate) {
+    if (!envPublic || !envPrivate) {
+      return {
+        publicKey: '',
+        privateKey: '',
+        subject,
+        keySource: 'env',
+        configured: false,
+        errorMessage:
+          'Configuração VAPID incompleta: defina simultaneamente VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY no ambiente.',
+      };
+    }
+
+    if (!isLikelyBase64UrlKey(envPublic, 40) || !isLikelyBase64UrlKey(envPrivate, 30)) {
+      return {
+        publicKey: '',
+        privateKey: '',
+        subject,
+        keySource: 'env',
+        configured: false,
+        errorMessage: 'As chaves VAPID configuradas não estão num formato Base64URL válido.',
+      };
+    }
+
+    try {
+      webpush.setVapidDetails(subject, envPublic, envPrivate);
+      return {
+        publicKey: envPublic,
+        privateKey: envPrivate,
+        subject,
+        keySource: 'env',
+        configured: true,
+        errorMessage: null,
+      };
+    } catch (err) {
+      return {
+        publicKey: '',
+        privateKey: '',
+        subject,
+        keySource: 'env',
+        configured: false,
+        errorMessage:
+          err instanceof Error
+            ? `Chaves VAPID inválidas: ${err.message}`
+            : 'Falha ao inicializar as chaves VAPID configuradas.',
+      };
+    }
   }
 
-  const payloadToSign = [
-    parsed.data.companyId,
-    decoded.uid,
-    parsed.data.type,
-    parsed.data.source,
-    recordedAtIso,
-    gpsStatus,
-    gpsCapturedAtIso ?? '',
-    geofenceStatus,
-    latitude ?? '',
-    longitude ?? '',
-    accuracyMeters ?? '',
-    workplaceId ?? '',
-    distanceMeters ?? '',
-    verificationMethod,
-    biometricCredentialId ?? '',
-  ].join('|');
+  // Sem variáveis VAPID no ambiente: carrega ou cria par persistido localmente (fora do controlo de versões)
+  try {
+    if (fs.existsSync(VAPID_KEYS_FILE_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(VAPID_KEYS_FILE_PATH, 'utf8')) as {
+        publicKey?: string;
+        privateKey?: string;
+      };
+      if (
+        parsed.publicKey &&
+        parsed.privateKey &&
+        isLikelyBase64UrlKey(parsed.publicKey, 40) &&
+        isLikelyBase64UrlKey(parsed.privateKey, 30)
+      ) {
+        webpush.setVapidDetails(subject, parsed.publicKey, parsed.privateKey);
+        return {
+          publicKey: parsed.publicKey,
+          privateKey: parsed.privateKey,
+          subject,
+          keySource: 'local',
+          configured: true,
+          errorMessage: null,
+        };
+      }
+    }
+  } catch {
+    // Regenera abaixo caso o ficheiro local esteja corrompido
+  }
 
-  const integrityHash = crypto.createHash('sha256').update(payloadToSign).digest('hex');
+  const generated = webpush.generateVAPIDKeys();
+  webpush.setVapidDetails(subject, generated.publicKey, generated.privateKey);
+  try {
+    fs.writeFileSync(
+      VAPID_KEYS_FILE_PATH,
+      JSON.stringify(
+        {
+          publicKey: generated.publicKey,
+          privateKey: generated.privateKey,
+          createdAtIso: new Date().toISOString(),
+        },
+        null,
+        2
+      ),
+      { mode: 0o600 }
+    );
+  } catch {
+    // Em sistema de ficheiros só de leitura continua funcional em memória
+  }
 
-  recentPreparedPunches.set(punchDedupeKey, {
-    type: parsed.data.type,
-    recordedAtIso,
-    recordedAtMs: nowMs,
-    lisbonDateKey: lisbonToday.dateKey,
-    clientRequestId: parsed.data.clientRequestId,
-  });
+  return {
+    publicKey: generated.publicKey,
+    privateKey: generated.privateKey,
+    subject,
+    keySource: 'local',
+    configured: true,
+    errorMessage: null,
+  };
+}
 
-  markTrackedPunchCompleted(parsed.data.companyId, decoded.uid, parsed.data.type, recordedAtIso);
+const vapidConfig = loadOrInitializeVapidConfig();
+const VAPID_PUBLIC_KEY = vapidConfig.publicKey;
+const DEFAULT_REMINDER_DAYS = ['SEG', 'TER', 'QUA', 'QUI', 'SEX'];
 
-  res.json({
-    companyId: parsed.data.companyId,
-    employeeUid: decoded.uid,
-    type: parsed.data.type,
-    source: parsed.data.source,
-    recordedAtIso,
-    gpsCapturedAtIso,
-    timezone: 'Europe/Lisbon',
-    gpsStatus,
-    geofenceStatus,
-    latitude,
-    longitude,
-    accuracyMeters,
-    workplaceId,
-    workplaceName,
-    distanceMeters,
-    geofenceRadiusMeters,
-    verificationMethod,
-    biometricCredentialId,
-    biometricVerifiedAtIso,
-    integrityHash,
-    allowedNextTypes: getAllowedNextServerEntryTypes(parsed.data.type),
-  });
-});
-
-// --- Módulo de Notificações Push PWA (Web Push + Lembretes de Esquecimento de Ponto) ---
-
-const envVapidPublic = process.env.VAPID_PUBLIC_KEY?.trim();
-const envVapidPrivate = process.env.VAPID_PRIVATE_KEY?.trim();
-const ephemeralVapidKeys =
-  !envVapidPublic || !envVapidPrivate ? webpush.generateVAPIDKeys() : null;
-const VAPID_PUBLIC_KEY = envVapidPublic || ephemeralVapidKeys!.publicKey;
-const VAPID_PRIVATE_KEY = envVapidPrivate || ephemeralVapidKeys!.privateKey;
-const VAPID_SUBJECT = process.env.VAPID_SUBJECT?.trim() || 'mailto:suporte@pontodigital.pt';
-
-webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+console.log(
+  vapidConfig.configured
+    ? `[Ponto Digital] Web Push VAPID ativo (origem: ${vapidConfig.keySource === 'env' ? 'variáveis de ambiente' : 'chave persistida local'})`
+    : `[Ponto Digital] Web Push VAPID inativo: ${vapidConfig.errorMessage}`
+);
 
 interface StoredPushSubscriptionDoc {
   id: string;
@@ -1140,6 +1509,11 @@ interface StoredPushSubscriptionDoc {
   vapidPublicKey: string;
   deviceLabel: string;
   enabled: boolean;
+  dailyReminderEnabled: boolean;
+  useAssignedSchedule: boolean;
+  reminderEntradaTime: string | null;
+  reminderSaidaTime: string | null;
+  reminderDays: string[];
 }
 
 interface StoredScheduleDoc {
@@ -1160,12 +1534,24 @@ interface StoredEmployeeFull {
   status: string;
 }
 
+interface EffectiveReminderPlan {
+  dailyReminderEnabled: boolean;
+  mode: 'SHIFT_SCHEDULE' | 'CUSTOM_DAILY';
+  scheduleName: string | null;
+  entradaTime: string | null;
+  saidaTime: string | null;
+  workDays: string[];
+  graceMinutes: number;
+}
+
 interface TrackedEmployeeReminder {
   companyId: string;
   companyName: string;
   employeeUid: string;
   employeeName: string;
   pushRemindersEnabled: boolean;
+  dailyReminderEnabled: boolean;
+  reminderMode: 'SHIFT_SCHEDULE' | 'CUSTOM_DAILY';
   graceMinutes: number;
   scheduleName: string | null;
   startTime: string | null;
@@ -1180,6 +1566,53 @@ interface TrackedEmployeeReminder {
 
 const trackedEmployeeReminders = new Map<string, TrackedEmployeeReminder>();
 const sentReminderDedupe = new Map<string, number>();
+
+function loadPersistedRemindersState(): void {
+  try {
+    if (!fs.existsSync(REMINDERS_STATE_FILE_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(REMINDERS_STATE_FILE_PATH, 'utf8')) as {
+      tracked?: Array<[string, TrackedEmployeeReminder]>;
+      sentDedupe?: Array<[string, number]>;
+    };
+    const nowMs = Date.now();
+    if (Array.isArray(raw.tracked)) {
+      for (const [k, v] of raw.tracked) {
+        if (k && v && typeof v.companyId === 'string' && Array.isArray(v.subscriptions)) {
+          trackedEmployeeReminders.set(k, v);
+        }
+      }
+    }
+    if (Array.isArray(raw.sentDedupe)) {
+      for (const [k, ts] of raw.sentDedupe) {
+        if (typeof k === 'string' && typeof ts === 'number' && nowMs - ts <= 48 * 60 * 60 * 1000) {
+          sentReminderDedupe.set(k, ts);
+        }
+      }
+    }
+  } catch {
+    // Ignora estado persistido inválido e reconstrói com novas sincronizações
+  }
+}
+
+function persistRemindersState(): void {
+  try {
+    const tmpPath = `${REMINDERS_STATE_FILE_PATH}.tmp`;
+    fs.writeFileSync(
+      tmpPath,
+      JSON.stringify({
+        tracked: Array.from(trackedEmployeeReminders.entries()),
+        sentDedupe: Array.from(sentReminderDedupe.entries()),
+        savedAtIso: new Date().toISOString(),
+      }),
+      { mode: 0o600 }
+    );
+    fs.renameSync(tmpPath, REMINDERS_STATE_FILE_PATH);
+  } catch {
+    // Não interrompe pedidos em caso de falha de escrita em disco
+  }
+}
+
+loadPersistedRemindersState();
 
 const WEEKDAY_MAP: Record<string, string> = {
   Sun: 'DOM',
@@ -1325,7 +1758,13 @@ function extractDocIdFromName(docName: string): string {
 async function fetchUserProfileRest(
   uid: string,
   userIdToken: string
-): Promise<{ role: string; companyId: string | null; active: boolean } | null> {
+): Promise<{
+  role: string;
+  companyId: string | null;
+  active: boolean;
+  accessDeleted: boolean;
+  authMode: string | null;
+} | null> {
   const res = await fetch(`${getFirestoreBaseUrl()}/users/${encodeURIComponent(uid)}`, {
     method: 'GET',
     headers: { Authorization: `Bearer ${userIdToken}` },
@@ -1339,6 +1778,8 @@ async function fetchUserProfileRest(
     role: fields.role?.stringValue ?? '',
     companyId: fields.companyId?.stringValue ?? null,
     active: Boolean(fields.active?.booleanValue),
+    accessDeleted: Boolean(fields.accessDeleted?.booleanValue),
+    authMode: fields.authMode?.stringValue ?? null,
   };
 }
 
@@ -1399,7 +1840,18 @@ async function fetchScheduleRest(
   };
 }
 
-function parsePushSubscriptionDoc(name: string, fields: FirestoreFieldMap): StoredPushSubscriptionDoc | null {
+function parseHHMMOrFallback(
+  val: string | undefined | null,
+  fallback: string | null
+): string | null {
+  if (val && /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(val)) return val;
+  return fallback;
+}
+
+function parsePushSubscriptionDoc(
+  name: string,
+  fields: FirestoreFieldMap
+): StoredPushSubscriptionDoc | null {
   const id = extractDocIdFromName(name);
   const companyId = fields.companyId?.stringValue;
   const ownerUid = fields.ownerUid?.stringValue;
@@ -1410,6 +1862,10 @@ function parsePushSubscriptionDoc(name: string, fields: FirestoreFieldMap): Stor
   if (!id || !companyId || !ownerUid || !endpoint || !p256dh || !auth || !vapidPublicKey) {
     return null;
   }
+
+  const rawDays = (fields.reminderDays?.arrayValue?.values ?? [])
+    .map((v) => v.stringValue)
+    .filter((v): v is string => Boolean(v && WEEKDAY_MAP_CODES.has(v)));
 
   return {
     id,
@@ -1422,6 +1878,57 @@ function parsePushSubscriptionDoc(name: string, fields: FirestoreFieldMap): Stor
     vapidPublicKey,
     deviceLabel: fields.deviceLabel?.stringValue ?? 'Dispositivo PWA',
     enabled: Boolean(fields.enabled?.booleanValue ?? true),
+    dailyReminderEnabled:
+      fields.dailyReminderEnabled?.booleanValue === undefined
+        ? true
+        : Boolean(fields.dailyReminderEnabled.booleanValue),
+    useAssignedSchedule:
+      fields.useAssignedSchedule?.booleanValue === undefined
+        ? true
+        : Boolean(fields.useAssignedSchedule.booleanValue),
+    reminderEntradaTime: parseHHMMOrFallback(fields.reminderEntradaTime?.stringValue, '09:00'),
+    reminderSaidaTime: parseHHMMOrFallback(fields.reminderSaidaTime?.stringValue, '18:00'),
+    reminderDays: rawDays.length > 0 ? rawDays : DEFAULT_REMINDER_DAYS,
+  };
+}
+
+const WEEKDAY_MAP_CODES = new Set(['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB']);
+
+function resolveEffectiveReminderPlan(
+  schedule: StoredScheduleDoc | null,
+  subs: StoredPushSubscriptionDoc[],
+  companyGraceMinutes: number
+): EffectiveReminderPlan {
+  const primarySub = subs.find((s) => s.enabled) ?? subs[0] ?? null;
+  const dailyReminderEnabled = primarySub ? primarySub.dailyReminderEnabled : true;
+  const wantsAssigned = primarySub ? primarySub.useAssignedSchedule : true;
+
+  if (wantsAssigned && schedule && schedule.active) {
+    return {
+      dailyReminderEnabled,
+      mode: 'SHIFT_SCHEDULE',
+      scheduleName: schedule.name,
+      entradaTime: schedule.startTime,
+      saidaTime: schedule.endTime,
+      workDays: schedule.workDays.length > 0 ? schedule.workDays : DEFAULT_REMINDER_DAYS,
+      graceMinutes: companyGraceMinutes,
+    };
+  }
+
+  return {
+    dailyReminderEnabled,
+    mode: 'CUSTOM_DAILY',
+    scheduleName: schedule?.active ? schedule.name : null,
+    entradaTime: primarySub?.reminderEntradaTime ?? schedule?.startTime ?? '09:00',
+    saidaTime: primarySub?.reminderSaidaTime ?? schedule?.endTime ?? '18:00',
+    workDays:
+      primarySub && primarySub.reminderDays.length > 0
+        ? primarySub.reminderDays
+        : schedule?.workDays.length
+          ? schedule.workDays
+          : DEFAULT_REMINDER_DAYS,
+    // Em lembretes diários personalizados dispara na hora exata configurada pelo colaborador
+    graceMinutes: primarySub ? 0 : companyGraceMinutes,
   };
 }
 
@@ -1429,6 +1936,10 @@ async function sendWebPushToSubscription(
   sub: StoredPushSubscriptionDoc,
   payload: { title: string; body: string; url: string; tag: string }
 ): Promise<{ ok: boolean; expired: boolean }> {
+  if (!vapidConfig.configured) {
+    return { ok: false, expired: false };
+  }
+
   try {
     const safeEndpoint = assertSafePushEndpoint(sub.endpoint);
     await webpush.sendNotification(
@@ -1456,7 +1967,7 @@ async function sendWebPushToSubscription(
 function markTrackedPunchCompleted(
   companyId: string,
   employeeUid: string,
-  entryType: 'ENTRADA' | 'PAUSA_INICIO' | 'PAUSA_FIM' | 'SAIDA',
+  entryType: 'ENTRADA' | 'PAUSA_INICIO' | 'PAUSA_FIM' | 'TRANSFERENCIA_OBRA' | 'SAIDA',
   recordedAtIso: string
 ): void {
   const key = `${companyId}:${employeeUid}`;
@@ -1476,6 +1987,7 @@ function markTrackedPunchCompleted(
     tracked.hasSaidaToday = true;
   }
   tracked.updatedAtMs = Date.now();
+  persistRemindersState();
 }
 
 function evaluateReminderDueType(params: {
@@ -1493,7 +2005,11 @@ function evaluateReminderDueType(params: {
   const startMin = parseHHMMToMinutes(params.startTime);
   const endMin = parseHHMMToMinutes(params.endTime);
 
-  if (startMin !== null && !params.hasEntradaToday && params.minutesOfDay >= startMin + params.graceMinutes) {
+  if (
+    startMin !== null &&
+    !params.hasEntradaToday &&
+    params.minutesOfDay >= startMin + params.graceMinutes
+  ) {
     return 'ENTRADA';
   }
 
@@ -1513,16 +2029,15 @@ async function dispatchTrackedReminderForEmployee(
   tracked: TrackedEmployeeReminder,
   dueType: 'ENTRADA' | 'SAIDA',
   lisbonCtx: ReturnType<typeof getLisbonDateContext>
-): Promise<void> {
+): Promise<boolean> {
+  if (!vapidConfig.configured) return false;
   const dedupeKey = `${tracked.companyId}:${tracked.employeeUid}:${lisbonCtx.dateKey}:${dueType}`;
-  if (sentReminderDedupe.has(dedupeKey)) return;
+  if (sentReminderDedupe.has(dedupeKey)) return false;
 
   const activeSubs = tracked.subscriptions.filter(
-    (s) => s.enabled && s.vapidPublicKey === VAPID_PUBLIC_KEY
+    (s) => s.enabled && s.dailyReminderEnabled && s.vapidPublicKey === VAPID_PUBLIC_KEY
   );
-  if (activeSubs.length === 0) return;
-
-  sentReminderDedupe.set(dedupeKey, Date.now());
+  if (activeSubs.length === 0) return false;
 
   const title =
     dueType === 'ENTRADA'
@@ -1530,9 +2045,10 @@ async function dispatchTrackedReminderForEmployee(
       : `Lembrete de Saída · ${tracked.companyName}`;
   const body =
     dueType === 'ENTRADA'
-      ? `Olá ${tracked.employeeName}, o seu turno começou às ${tracked.startTime ?? 'hora prevista'} e ainda não registou a entrada hoje.`
-      : `Olá ${tracked.employeeName}, o seu turno terminou às ${tracked.endTime ?? 'hora prevista'} e falta registar a sua saída de hoje.`;
+      ? `Olá ${tracked.employeeName}, ainda não registou a sua entrada de hoje (${tracked.startTime ?? lisbonCtx.timeHHMM}). Toque para bater o ponto.`
+      : `Olá ${tracked.employeeName}, falta registar a sua saída de hoje (${tracked.endTime ?? lisbonCtx.timeHHMM}). Toque para bater o ponto.`;
 
+  let deliveredAny = false;
   const expiredIds = new Set<string>();
   for (const sub of activeSubs) {
     const result = await sendWebPushToSubscription(sub, {
@@ -1541,32 +2057,49 @@ async function dispatchTrackedReminderForEmployee(
       url: '/app/bater-ponto',
       tag: `ponto-${dueType.toLowerCase()}-${lisbonCtx.dateKey}`,
     });
-    if (result.expired) {
+    if (result.ok) {
+      deliveredAny = true;
+    } else if (result.expired) {
       expiredIds.add(sub.id);
     }
+  }
+
+  if (deliveredAny) {
+    sentReminderDedupe.set(dedupeKey, Date.now());
   }
 
   if (expiredIds.size > 0) {
     tracked.subscriptions = tracked.subscriptions.filter((s) => !expiredIds.has(s.id));
   }
+
+  if (deliveredAny || expiredIds.size > 0) {
+    persistRemindersState();
+  }
+
+  return deliveredAny;
 }
 
 async function runTrackedReminderSweep(): Promise<void> {
+  if (!vapidConfig.configured) return;
+
   const lisbonCtx = getLisbonDateContext();
   const nowMs = Date.now();
+  let stateChanged = false;
 
   for (const [key, sentAt] of sentReminderDedupe.entries()) {
     if (nowMs - sentAt > 48 * 60 * 60 * 1000) {
       sentReminderDedupe.delete(key);
+      stateChanged = true;
     }
   }
 
   for (const tracked of trackedEmployeeReminders.values()) {
-    if (!tracked.pushRemindersEnabled) continue;
+    if (!tracked.pushRemindersEnabled || !tracked.dailyReminderEnabled) continue;
     if (tracked.lisbonDateKey !== lisbonCtx.dateKey) {
       tracked.lisbonDateKey = lisbonCtx.dateKey;
       tracked.hasEntradaToday = false;
       tracked.hasSaidaToday = false;
+      stateChanged = true;
     }
 
     const dueType = evaluateReminderDueType({
@@ -1584,134 +2117,84 @@ async function runTrackedReminderSweep(): Promise<void> {
       await dispatchTrackedReminderForEmployee(tracked, dueType, lisbonCtx);
     }
   }
+
+  if (stateChanged) {
+    persistRemindersState();
+  }
 }
 
 setInterval(() => {
   void runTrackedReminderSweep();
 }, 60_000);
 
-app.get('/api/push/vapid-public-key', requireFirebaseAuth, (_req: AuthenticatedRequest, res: Response) => {
-  res.json({ publicKey: VAPID_PUBLIC_KEY });
-});
+app.get(
+  '/api/push/vapid-public-key',
+  requireFirebaseAuth,
+  (_req: AuthenticatedRequest, res: Response) => {
+    if (!vapidConfig.configured || !VAPID_PUBLIC_KEY) {
+      res.status(503).json({
+        error:
+          vapidConfig.errorMessage ??
+          'Serviço Web Push indisponível: chaves VAPID não configuradas no servidor.',
+        configured: false,
+      });
+      return;
+    }
+
+    res.json({
+      publicKey: VAPID_PUBLIC_KEY,
+      configured: true,
+      keySource: vapidConfig.keySource,
+      subject: vapidConfig.subject,
+    });
+  }
+);
 
 const pushCompanySchema = z.object({
-  companyId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_\-]+$/),
+  companyId: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/),
 });
 
-app.post('/api/push/test', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
-  const parsed = pushCompanySchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Identificador de empresa inválido.' });
-    return;
-  }
-
-  const decoded = req.decodedToken!;
-  const subDocs = await runFirestoreQueryRest(
-    {
-      from: [{ collectionId: 'pushSubscriptions' }],
-      where: {
-        fieldFilter: {
-          field: { fieldPath: 'ownerUid' },
-          op: 'EQUAL',
-          value: { stringValue: decoded.uid },
-        },
-      },
-      limit: 20,
-    },
-    req.rawToken!
-  );
-
-  const subscriptions = subDocs
-    .map((d) => parsePushSubscriptionDoc(d.name, d.fields))
-    .filter(
-      (s): s is StoredPushSubscriptionDoc =>
-        Boolean(s && s.enabled && s.companyId === parsed.data.companyId)
-    );
-
-  if (subscriptions.length === 0) {
-    res.status(404).json({
-      error: 'Nenhum dispositivo com notificações Push ativas encontrado para esta conta.',
-    });
-    return;
-  }
-
-  let sentCount = 0;
-  let failedCount = 0;
-  const expiredSubDocIds: string[] = [];
-
-  for (const sub of subscriptions) {
-    if (sub.vapidPublicKey !== VAPID_PUBLIC_KEY) {
-      expiredSubDocIds.push(sub.id);
-      failedCount += 1;
-      continue;
+app.post(
+  '/api/push/test',
+  requireFirebaseAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    if (!vapidConfig.configured || !VAPID_PUBLIC_KEY) {
+      res.status(503).json({
+        error:
+          vapidConfig.errorMessage ??
+          'Serviço Web Push indisponível: chaves VAPID não configuradas no servidor.',
+      });
+      return;
     }
 
-    const result = await sendWebPushToSubscription(sub, {
-      title: 'Ponto Digital · Notificações ativas',
-      body: 'Receberá lembretes automáticos neste dispositivo caso se esqueça de marcar o ponto.',
-      url: '/app/bater-ponto',
-      tag: 'ponto-digital-teste',
-    });
-
-    if (result.ok) {
-      sentCount += 1;
-    } else {
-      failedCount += 1;
-      if (result.expired) {
-        expiredSubDocIds.push(sub.id);
-      }
+    const parsed = pushCompanySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Identificador de empresa inválido.' });
+      return;
     }
-  }
 
-  res.json({
-    sentCount,
-    failedCount,
-    expiredSubDocIds,
-  });
-});
+    const decoded = req.decodedToken!;
+    const [callerProfile, companyInfo] = await Promise.all([
+      fetchUserProfileRest(decoded.uid, req.rawToken!),
+      fetchCompanyPushConfigRest(parsed.data.companyId, req.rawToken!),
+    ]);
 
-app.post('/api/push/sync-reminder-state', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
-  const parsed = pushCompanySchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Identificador de empresa inválido.' });
-    return;
-  }
+    const tenantDecision = evaluateTenantEndpointAccess({
+      callerProfile: callerProfile ? { uid: decoded.uid, ...callerProfile } : null,
+      targetCompanyId: parsed.data.companyId,
+      company: companyInfo ? { id: parsed.data.companyId, status: companyInfo.status } : null,
+      requirement: 'ANY_ACTIVE_MEMBER',
+    });
+    if (!tenantDecision.allowed) {
+      res.status(tenantDecision.statusCode).json({ error: tenantDecision.error });
+      return;
+    }
 
-  const decoded = req.decodedToken!;
-  const companyId = parsed.data.companyId;
-  const lisbonCtx = getLisbonDateContext();
-
-  const [companyInfo, empDocs, entryDocs, subDocs] = await Promise.all([
-    fetchCompanyPushConfigRest(companyId, req.rawToken!),
-    runFirestoreQueryRest(
-      {
-        from: [{ collectionId: 'employees' }],
-        where: {
-          fieldFilter: {
-            field: { fieldPath: 'uid' },
-            op: 'EQUAL',
-            value: { stringValue: decoded.uid },
-          },
-        },
-        limit: 5,
-      },
-      req.rawToken!
-    ),
-    runFirestoreQueryRest(
-      {
-        from: [{ collectionId: 'timeEntries' }],
-        where: {
-          fieldFilter: {
-            field: { fieldPath: 'employeeUid' },
-            op: 'EQUAL',
-            value: { stringValue: decoded.uid },
-          },
-        },
-        limit: 100,
-      },
-      req.rawToken!
-    ),
-    runFirestoreQueryRest(
+    const subDocs = await runFirestoreQueryRest(
       {
         from: [{ collectionId: 'pushSubscriptions' }],
         where: {
@@ -1724,319 +2207,43 @@ app.post('/api/push/sync-reminder-state', requireFirebaseAuth, async (req: Authe
         limit: 20,
       },
       req.rawToken!
-    ),
-  ]);
-
-  if (!companyInfo || companyInfo.status === 'SUSPENSA') {
-    res.status(403).json({ error: 'Empresa indisponível ou suspensa.' });
-    return;
-  }
-
-  const matchingEmployee = empDocs.find((d) => d.fields.companyId?.stringValue === companyId);
-  const employeeStatus = matchingEmployee?.fields.status?.stringValue ?? 'ATIVO';
-  const employeeName = matchingEmployee?.fields.fullName?.stringValue ?? (decoded.name as string) ?? 'Colaborador';
-  const scheduleId = matchingEmployee?.fields.scheduleId?.stringValue ?? null;
-
-  const schedule =
-    scheduleId && employeeStatus === 'ATIVO'
-      ? await fetchScheduleRest(scheduleId, companyId, req.rawToken!)
-      : null;
-
-  let hasEntradaToday = false;
-  let hasSaidaToday = false;
-
-  for (const entryDoc of entryDocs) {
-    if (entryDoc.fields.companyId?.stringValue !== companyId) continue;
-    const iso = entryDoc.fields.recordedAtIso?.stringValue ?? '';
-    if (getLisbonDateKeyFromIso(iso) !== lisbonCtx.dateKey) continue;
-    const type = entryDoc.fields.type?.stringValue;
-    if (type === 'ENTRADA') hasEntradaToday = true;
-    if (type === 'SAIDA') hasSaidaToday = true;
-  }
-
-  const subscriptions = subDocs
-    .map((d) => parsePushSubscriptionDoc(d.name, d.fields))
-    .filter(
-      (s): s is StoredPushSubscriptionDoc =>
-        Boolean(s && s.enabled && s.companyId === companyId)
     );
 
-  const activeMatchingSubs = subscriptions.filter((s) => s.vapidPublicKey === VAPID_PUBLIC_KEY);
-  const isTrackable = Boolean(
-    companyInfo.pushRemindersEnabled &&
-      employeeStatus === 'ATIVO' &&
-      schedule &&
-      schedule.active
-  );
+    const subscriptions = subDocs
+      .map((d) => parsePushSubscriptionDoc(d.name, d.fields))
+      .filter((s): s is StoredPushSubscriptionDoc =>
+        Boolean(s && s.enabled && s.companyId === parsed.data.companyId)
+      );
 
-  const trackedKey = `${companyId}:${decoded.uid}`;
-  if (isTrackable && schedule && activeMatchingSubs.length > 0) {
-    trackedEmployeeReminders.set(trackedKey, {
-      companyId,
-      companyName: companyInfo.name,
-      employeeUid: decoded.uid,
-      employeeName,
-      pushRemindersEnabled: companyInfo.pushRemindersEnabled,
-      graceMinutes: companyInfo.reminderGraceMinutes,
-      scheduleName: schedule.name,
-      startTime: schedule.startTime,
-      endTime: schedule.endTime,
-      workDays: schedule.workDays,
-      lisbonDateKey: lisbonCtx.dateKey,
-      hasEntradaToday,
-      hasSaidaToday,
-      subscriptions: activeMatchingSubs,
-      updatedAtMs: Date.now(),
-    });
-  } else {
-    trackedEmployeeReminders.delete(trackedKey);
-  }
-
-  const overdueType =
-    isTrackable && schedule
-      ? evaluateReminderDueType({
-          workDays: schedule.workDays,
-          startTime: schedule.startTime,
-          endTime: schedule.endTime,
-          graceMinutes: companyInfo.reminderGraceMinutes,
-          hasEntradaToday,
-          hasSaidaToday,
-          weekdayCode: lisbonCtx.weekdayCode,
-          minutesOfDay: lisbonCtx.minutesOfDay,
-        })
-      : null;
-
-  res.json({
-    enabled: companyInfo.pushRemindersEnabled,
-    graceMinutes: companyInfo.reminderGraceMinutes,
-    scheduleName: schedule?.name ?? null,
-    startTime: schedule?.startTime ?? null,
-    endTime: schedule?.endTime ?? null,
-    workDays: schedule?.workDays ?? [],
-    hasEntradaToday,
-    hasSaidaToday,
-    overdueType,
-    subscriptionCount: activeMatchingSubs.length,
-    staleSubscriptionCount: subscriptions.length - activeMatchingSubs.length,
-  });
-});
-
-const dispatchCompanyRemindersSchema = z.object({
-  companyId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_\-]+$/),
-  dryRun: z.boolean().optional(),
-  targetEmployeeUid: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_\-]+$/).optional(),
-  reminderType: z.enum(['ENTRADA', 'SAIDA']).optional(),
-});
-
-app.post('/api/push/dispatch-company-reminders', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
-  const parsed = dispatchCompanyRemindersSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Parâmetros de envio de lembretes inválidos.' });
-    return;
-  }
-
-  const decoded = req.decodedToken!;
-  const { companyId, dryRun = false, targetEmployeeUid, reminderType } = parsed.data;
-
-  const callerProfile = await fetchUserProfileRest(decoded.uid, req.rawToken!);
-  const isSuperadminCaller = callerProfile?.active && callerProfile.role === 'SUPERADMIN';
-  const isCompanyAdminCaller =
-    callerProfile?.active &&
-    callerProfile.role === 'ADMINISTRADOR' &&
-    callerProfile.companyId === companyId;
-
-  if (!isSuperadminCaller && !isCompanyAdminCaller) {
-    res.status(403).json({
-      error: 'Apenas administradores ativos da empresa ou superadministradores podem gerir lembretes Push.',
-    });
-    return;
-  }
-
-  const companyInfo = await fetchCompanyPushConfigRest(companyId, req.rawToken!);
-  if (!companyInfo || companyInfo.status === 'SUSPENSA') {
-    res.status(403).json({ error: 'Empresa indisponível ou suspensa.' });
-    return;
-  }
-
-  const lisbonCtx = getLisbonDateContext();
-
-  const scopeFilter = isSuperadminCaller
-    ? {
-        fieldFilter: {
-          field: { fieldPath: 'companyId' },
-          op: 'EQUAL',
-          value: { stringValue: companyId },
-        },
-      }
-    : {
-        fieldFilter: {
-          field: { fieldPath: 'adminUids' },
-          op: 'ARRAY_CONTAINS',
-          value: { stringValue: decoded.uid },
-        },
-      };
-
-  const [empDocs, schedDocs, entryDocs, subDocs] = await Promise.all([
-    runFirestoreQueryRest(
-      { from: [{ collectionId: 'employees' }], where: scopeFilter, limit: 300 },
-      req.rawToken!
-    ),
-    runFirestoreQueryRest(
-      { from: [{ collectionId: 'schedules' }], where: scopeFilter, limit: 100 },
-      req.rawToken!
-    ),
-    runFirestoreQueryRest(
-      { from: [{ collectionId: 'timeEntries' }], where: scopeFilter, limit: 1000 },
-      req.rawToken!
-    ),
-    runFirestoreQueryRest(
-      { from: [{ collectionId: 'pushSubscriptions' }], where: scopeFilter, limit: 500 },
-      req.rawToken!
-    ),
-  ]);
-
-  const schedulesById = new Map<string, StoredScheduleDoc>();
-  for (const sDoc of schedDocs) {
-    if (sDoc.fields.companyId?.stringValue !== companyId) continue;
-    const id = extractDocIdFromName(sDoc.name);
-    schedulesById.set(id, {
-      id,
-      companyId,
-      name: sDoc.fields.name?.stringValue ?? 'Horário',
-      startTime: sDoc.fields.startTime?.stringValue ?? '09:00',
-      endTime: sDoc.fields.endTime?.stringValue ?? '18:00',
-      workDays: (sDoc.fields.workDays?.arrayValue?.values ?? [])
-        .map((v) => v.stringValue)
-        .filter((v): v is string => Boolean(v)),
-      active: Boolean(sDoc.fields.active?.booleanValue ?? true),
-    });
-  }
-
-  const todayPunchesByUid = new Map<string, { entrada: boolean; saida: boolean }>();
-  for (const eDoc of entryDocs) {
-    if (eDoc.fields.companyId?.stringValue !== companyId) continue;
-    const iso = eDoc.fields.recordedAtIso?.stringValue ?? '';
-    if (getLisbonDateKeyFromIso(iso) !== lisbonCtx.dateKey) continue;
-    const empUid = eDoc.fields.employeeUid?.stringValue ?? '';
-    if (!empUid) continue;
-
-    const curr = todayPunchesByUid.get(empUid) ?? { entrada: false, saida: false };
-    const type = eDoc.fields.type?.stringValue;
-    if (type === 'ENTRADA') curr.entrada = true;
-    if (type === 'SAIDA') curr.saida = true;
-    todayPunchesByUid.set(empUid, curr);
-  }
-
-  const subsByUid = new Map<string, StoredPushSubscriptionDoc[]>();
-  for (const subDoc of subDocs) {
-    const parsedSub = parsePushSubscriptionDoc(subDoc.name, subDoc.fields);
-    if (!parsedSub || parsedSub.companyId !== companyId || !parsedSub.enabled) continue;
-    const list = subsByUid.get(parsedSub.ownerUid) ?? [];
-    list.push(parsedSub);
-    subsByUid.set(parsedSub.ownerUid, list);
-  }
-
-  const activeEmployees: StoredEmployeeFull[] = [];
-  for (const empDoc of empDocs) {
-    if (empDoc.fields.companyId?.stringValue !== companyId) continue;
-    const uid = empDoc.fields.uid?.stringValue ?? '';
-    const status = empDoc.fields.status?.stringValue ?? '';
-    if (!uid || uid.startsWith('pendente-') || status !== 'ATIVO') continue;
-    activeEmployees.push({
-      uid,
-      companyId,
-      fullName: empDoc.fields.fullName?.stringValue ?? 'Colaborador',
-      scheduleId: empDoc.fields.scheduleId?.stringValue ?? null,
-      status,
-    });
-  }
-
-  interface OverdueReminderItem {
-    employeeUid: string;
-    employeeName: string;
-    scheduleName: string | null;
-    startTime: string | null;
-    endTime: string | null;
-    missingType: 'ENTRADA' | 'SAIDA';
-    subscriptionCount: number;
-    alreadyNotifiedToday: boolean;
-  }
-
-  const items: OverdueReminderItem[] = [];
-  let sentCount = 0;
-  let failedCount = 0;
-  let employeesNotified = 0;
-  const expiredSubDocIds: string[] = [];
-
-  for (const emp of activeEmployees) {
-    if (targetEmployeeUid && emp.uid !== targetEmployeeUid) continue;
-
-    const schedule = emp.scheduleId ? schedulesById.get(emp.scheduleId) ?? null : null;
-    const punches = todayPunchesByUid.get(emp.uid) ?? { entrada: false, saida: false };
-
-    let missingType: 'ENTRADA' | 'SAIDA' | null = null;
-    if (targetEmployeeUid) {
-      if (reminderType) {
-        missingType = reminderType;
-      } else {
-        missingType = !punches.entrada ? 'ENTRADA' : !punches.saida ? 'SAIDA' : null;
-      }
-    } else if (schedule && schedule.active) {
-      missingType = evaluateReminderDueType({
-        workDays: schedule.workDays,
-        startTime: schedule.startTime,
-        endTime: schedule.endTime,
-        graceMinutes: companyInfo.reminderGraceMinutes,
-        hasEntradaToday: punches.entrada,
-        hasSaidaToday: punches.saida,
-        weekdayCode: lisbonCtx.weekdayCode,
-        minutesOfDay: lisbonCtx.minutesOfDay,
+    if (subscriptions.length === 0) {
+      res.status(404).json({
+        error: 'Nenhum dispositivo com notificações Push ativas encontrado para esta conta.',
       });
+      return;
     }
 
-    if (!missingType) continue;
+    let sentCount = 0;
+    let failedCount = 0;
+    const sentSubDocIds: string[] = [];
+    const expiredSubDocIds: string[] = [];
 
-    const empSubs = (subsByUid.get(emp.uid) ?? []).filter(
-      (s) => s.vapidPublicKey === VAPID_PUBLIC_KEY
-    );
-    const dedupeKey = `${companyId}:${emp.uid}:${lisbonCtx.dateKey}:${missingType}`;
-    const alreadyNotifiedToday = sentReminderDedupe.has(dedupeKey);
+    for (const sub of subscriptions) {
+      if (sub.vapidPublicKey !== VAPID_PUBLIC_KEY) {
+        expiredSubDocIds.push(sub.id);
+        failedCount += 1;
+        continue;
+      }
 
-    items.push({
-      employeeUid: emp.uid,
-      employeeName: emp.fullName,
-      scheduleName: schedule?.name ?? null,
-      startTime: schedule?.startTime ?? null,
-      endTime: schedule?.endTime ?? null,
-      missingType,
-      subscriptionCount: empSubs.length,
-      alreadyNotifiedToday,
-    });
-
-    if (dryRun) continue;
-    if (!targetEmployeeUid && alreadyNotifiedToday) continue;
-    if (empSubs.length === 0) continue;
-
-    const title =
-      missingType === 'ENTRADA'
-        ? `Lembrete de Entrada · ${companyInfo.name}`
-        : `Lembrete de Saída · ${companyInfo.name}`;
-    const body =
-      missingType === 'ENTRADA'
-        ? `Olá ${emp.fullName}, ainda não registou a entrada de hoje${schedule ? ` (início previsto às ${schedule.startTime})` : ''}.`
-        : `Olá ${emp.fullName}, ainda não registou a saída de hoje${schedule ? ` (saída prevista às ${schedule.endTime})` : ''}.`;
-
-    let empDelivered = false;
-    for (const sub of empSubs) {
       const result = await sendWebPushToSubscription(sub, {
-        title,
-        body,
+        title: 'Ponto Digital · Notificações Push ativas',
+        body: 'Lembretes diários configurados. Receberá alertas neste dispositivo para bater o ponto.',
         url: '/app/bater-ponto',
-        tag: `ponto-${missingType.toLowerCase()}-${lisbonCtx.dateKey}`,
+        tag: 'ponto-digital-teste',
       });
+
       if (result.ok) {
         sentCount += 1;
-        empDelivered = true;
+        sentSubDocIds.push(sub.id);
       } else {
         failedCount += 1;
         if (result.expired) {
@@ -2045,50 +2252,1292 @@ app.post('/api/push/dispatch-company-reminders', requireFirebaseAuth, async (req
       }
     }
 
-    if (empDelivered) {
-      sentReminderDedupe.set(dedupeKey, Date.now());
-      employeesNotified += 1;
+    res.json({
+      sentCount,
+      failedCount,
+      sentSubDocIds,
+      expiredSubDocIds,
+    });
+  }
+);
+
+app.post(
+  '/api/push/sync-reminder-state',
+  requireFirebaseAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = pushCompanySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Identificador de empresa inválido.' });
+      return;
+    }
+
+    const decoded = req.decodedToken!;
+    const companyId = parsed.data.companyId;
+    const lisbonCtx = getLisbonDateContext();
+
+    const [companyInfo, empDocs, entryDocs, subDocs] = await Promise.all([
+      fetchCompanyPushConfigRest(companyId, req.rawToken!),
+      runFirestoreQueryRest(
+        {
+          from: [{ collectionId: 'employees' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'uid' },
+              op: 'EQUAL',
+              value: { stringValue: decoded.uid },
+            },
+          },
+          limit: 5,
+        },
+        req.rawToken!
+      ),
+      runFirestoreQueryRest(
+        {
+          from: [{ collectionId: 'timeEntries' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'employeeUid' },
+              op: 'EQUAL',
+              value: { stringValue: decoded.uid },
+            },
+          },
+          limit: 100,
+        },
+        req.rawToken!
+      ),
+      runFirestoreQueryRest(
+        {
+          from: [{ collectionId: 'pushSubscriptions' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'ownerUid' },
+              op: 'EQUAL',
+              value: { stringValue: decoded.uid },
+            },
+          },
+          limit: 20,
+        },
+        req.rawToken!
+      ),
+    ]);
+
+    if (!companyInfo || companyInfo.status === 'SUSPENSA') {
+      res.status(403).json({ error: 'Empresa indisponível ou suspensa.' });
+      return;
+    }
+
+    const matchingEmployee = empDocs.find((d) => d.fields.companyId?.stringValue === companyId);
+    const employeeStatus = matchingEmployee?.fields.status?.stringValue ?? 'ATIVO';
+    const employeeName =
+      matchingEmployee?.fields.fullName?.stringValue ?? (decoded.name as string) ?? 'Colaborador';
+    const scheduleId = matchingEmployee?.fields.scheduleId?.stringValue ?? null;
+
+    const schedule =
+      scheduleId && employeeStatus === 'ATIVO'
+        ? await fetchScheduleRest(scheduleId, companyId, req.rawToken!)
+        : null;
+
+    let hasEntradaToday = false;
+    let hasSaidaToday = false;
+
+    for (const entryDoc of entryDocs) {
+      if (entryDoc.fields.companyId?.stringValue !== companyId) continue;
+      const iso = entryDoc.fields.recordedAtIso?.stringValue ?? '';
+      if (getLisbonDateKeyFromIso(iso) !== lisbonCtx.dateKey) continue;
+      const type = entryDoc.fields.type?.stringValue;
+      if (type === 'ENTRADA') hasEntradaToday = true;
+      if (type === 'SAIDA') hasSaidaToday = true;
+    }
+
+    const subscriptions = subDocs
+      .map((d) => parsePushSubscriptionDoc(d.name, d.fields))
+      .filter((s): s is StoredPushSubscriptionDoc =>
+        Boolean(s && s.enabled && s.companyId === companyId)
+      );
+
+    const activeMatchingSubs = vapidConfig.configured
+      ? subscriptions.filter((s) => s.vapidPublicKey === VAPID_PUBLIC_KEY)
+      : [];
+
+    const effectivePlan = resolveEffectiveReminderPlan(
+      schedule,
+      activeMatchingSubs.length > 0 ? activeMatchingSubs : subscriptions,
+      companyInfo.reminderGraceMinutes
+    );
+
+    const isTrackable = Boolean(
+      vapidConfig.configured &&
+      companyInfo.pushRemindersEnabled &&
+      effectivePlan.dailyReminderEnabled &&
+      employeeStatus === 'ATIVO' &&
+      activeMatchingSubs.length > 0
+    );
+
+    const trackedKey = `${companyId}:${decoded.uid}`;
+    if (isTrackable) {
+      trackedEmployeeReminders.set(trackedKey, {
+        companyId,
+        companyName: companyInfo.name,
+        employeeUid: decoded.uid,
+        employeeName,
+        pushRemindersEnabled: companyInfo.pushRemindersEnabled,
+        dailyReminderEnabled: effectivePlan.dailyReminderEnabled,
+        reminderMode: effectivePlan.mode,
+        graceMinutes: effectivePlan.graceMinutes,
+        scheduleName: effectivePlan.scheduleName,
+        startTime: effectivePlan.entradaTime,
+        endTime: effectivePlan.saidaTime,
+        workDays: effectivePlan.workDays,
+        lisbonDateKey: lisbonCtx.dateKey,
+        hasEntradaToday,
+        hasSaidaToday,
+        subscriptions: activeMatchingSubs,
+        updatedAtMs: Date.now(),
+      });
+    } else {
+      trackedEmployeeReminders.delete(trackedKey);
+    }
+    persistRemindersState();
+
+    const overdueType =
+      companyInfo.pushRemindersEnabled &&
+      effectivePlan.dailyReminderEnabled &&
+      employeeStatus === 'ATIVO'
+        ? evaluateReminderDueType({
+            workDays: effectivePlan.workDays,
+            startTime: effectivePlan.entradaTime,
+            endTime: effectivePlan.saidaTime,
+            graceMinutes: effectivePlan.graceMinutes,
+            hasEntradaToday,
+            hasSaidaToday,
+            weekdayCode: lisbonCtx.weekdayCode,
+            minutesOfDay: lisbonCtx.minutesOfDay,
+          })
+        : null;
+
+    res.json({
+      enabled: companyInfo.pushRemindersEnabled,
+      vapidConfigured: vapidConfig.configured,
+      vapidKeySource: vapidConfig.keySource,
+      graceMinutes: companyInfo.reminderGraceMinutes,
+      dailyReminderEnabled: effectivePlan.dailyReminderEnabled,
+      reminderMode: effectivePlan.mode,
+      hasAssignedSchedule: Boolean(schedule && schedule.active),
+      scheduleName: schedule?.active ? schedule.name : null,
+      startTime: effectivePlan.entradaTime,
+      endTime: effectivePlan.saidaTime,
+      workDays: effectivePlan.workDays,
+      hasEntradaToday,
+      hasSaidaToday,
+      overdueType,
+      subscriptionCount: activeMatchingSubs.length,
+      staleSubscriptionCount: subscriptions.length - activeMatchingSubs.length,
+    });
+  }
+);
+
+const dispatchCompanyRemindersSchema = z.object({
+  companyId: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/),
+  dryRun: z.boolean().optional(),
+  targetEmployeeUid: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/)
+    .optional(),
+  reminderType: z.enum(['ENTRADA', 'SAIDA']).optional(),
+});
+
+app.post(
+  '/api/push/dispatch-company-reminders',
+  requireFirebaseAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = dispatchCompanyRemindersSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Parâmetros de envio de lembretes inválidos.' });
+      return;
+    }
+
+    const decoded = req.decodedToken!;
+    const { companyId, dryRun = false, targetEmployeeUid, reminderType } = parsed.data;
+
+    const callerProfile = await fetchUserProfileRest(decoded.uid, req.rawToken!);
+    const isSuperadminCaller = callerProfile?.active && callerProfile.role === 'SUPERADMIN';
+    const isCompanyAdminCaller =
+      callerProfile?.active &&
+      callerProfile.role === 'ADMINISTRADOR' &&
+      callerProfile.companyId === companyId;
+
+    if (!isSuperadminCaller && !isCompanyAdminCaller) {
+      res.status(403).json({
+        error:
+          'Apenas administradores ativos da empresa ou superadministradores podem gerir lembretes Push.',
+      });
+      return;
+    }
+
+    if (!dryRun && (!vapidConfig.configured || !VAPID_PUBLIC_KEY)) {
+      res.status(503).json({
+        error:
+          vapidConfig.errorMessage ??
+          'Serviço Web Push indisponível: chaves VAPID não configuradas no servidor.',
+      });
+      return;
+    }
+
+    const companyInfo = await fetchCompanyPushConfigRest(companyId, req.rawToken!);
+    if (!companyInfo || companyInfo.status === 'SUSPENSA') {
+      res.status(403).json({ error: 'Empresa indisponível ou suspensa.' });
+      return;
+    }
+
+    const lisbonCtx = getLisbonDateContext();
+
+    const scopeFilter = isSuperadminCaller
+      ? {
+          fieldFilter: {
+            field: { fieldPath: 'companyId' },
+            op: 'EQUAL',
+            value: { stringValue: companyId },
+          },
+        }
+      : {
+          fieldFilter: {
+            field: { fieldPath: 'adminUids' },
+            op: 'ARRAY_CONTAINS',
+            value: { stringValue: decoded.uid },
+          },
+        };
+
+    const [empDocs, schedDocs, entryDocs, subDocs] = await Promise.all([
+      runFirestoreQueryRest(
+        { from: [{ collectionId: 'employees' }], where: scopeFilter, limit: 300 },
+        req.rawToken!
+      ),
+      runFirestoreQueryRest(
+        { from: [{ collectionId: 'schedules' }], where: scopeFilter, limit: 100 },
+        req.rawToken!
+      ),
+      runFirestoreQueryRest(
+        { from: [{ collectionId: 'timeEntries' }], where: scopeFilter, limit: 1000 },
+        req.rawToken!
+      ),
+      runFirestoreQueryRest(
+        { from: [{ collectionId: 'pushSubscriptions' }], where: scopeFilter, limit: 500 },
+        req.rawToken!
+      ),
+    ]);
+
+    const schedulesById = new Map<string, StoredScheduleDoc>();
+    for (const sDoc of schedDocs) {
+      if (sDoc.fields.companyId?.stringValue !== companyId) continue;
+      const id = extractDocIdFromName(sDoc.name);
+      schedulesById.set(id, {
+        id,
+        companyId,
+        name: sDoc.fields.name?.stringValue ?? 'Horário',
+        startTime: sDoc.fields.startTime?.stringValue ?? '09:00',
+        endTime: sDoc.fields.endTime?.stringValue ?? '18:00',
+        workDays: (sDoc.fields.workDays?.arrayValue?.values ?? [])
+          .map((v) => v.stringValue)
+          .filter((v): v is string => Boolean(v)),
+        active: Boolean(sDoc.fields.active?.booleanValue ?? true),
+      });
+    }
+
+    const todayPunchesByUid = new Map<string, { entrada: boolean; saida: boolean }>();
+    for (const eDoc of entryDocs) {
+      if (eDoc.fields.companyId?.stringValue !== companyId) continue;
+      const iso = eDoc.fields.recordedAtIso?.stringValue ?? '';
+      if (getLisbonDateKeyFromIso(iso) !== lisbonCtx.dateKey) continue;
+      const empUid = eDoc.fields.employeeUid?.stringValue ?? '';
+      if (!empUid) continue;
+
+      const curr = todayPunchesByUid.get(empUid) ?? { entrada: false, saida: false };
+      const type = eDoc.fields.type?.stringValue;
+      if (type === 'ENTRADA') curr.entrada = true;
+      if (type === 'SAIDA') curr.saida = true;
+      todayPunchesByUid.set(empUid, curr);
+    }
+
+    const subsByUid = new Map<string, StoredPushSubscriptionDoc[]>();
+    for (const subDoc of subDocs) {
+      const parsedSub = parsePushSubscriptionDoc(subDoc.name, subDoc.fields);
+      if (!parsedSub || parsedSub.companyId !== companyId || !parsedSub.enabled) continue;
+      const list = subsByUid.get(parsedSub.ownerUid) ?? [];
+      list.push(parsedSub);
+      subsByUid.set(parsedSub.ownerUid, list);
+    }
+
+    const activeEmployees: StoredEmployeeFull[] = [];
+    const seenEmployeeUids = new Set<string>();
+    for (const empDoc of empDocs) {
+      if (empDoc.fields.companyId?.stringValue !== companyId) continue;
+      const uid = empDoc.fields.uid?.stringValue ?? '';
+      const status = empDoc.fields.status?.stringValue ?? '';
+      if (!uid || uid.startsWith('pendente-') || status !== 'ATIVO') continue;
+      seenEmployeeUids.add(uid);
+      activeEmployees.push({
+        uid,
+        companyId,
+        fullName: empDoc.fields.fullName?.stringValue ?? 'Colaborador',
+        scheduleId: empDoc.fields.scheduleId?.stringValue ?? null,
+        status,
+      });
+    }
+
+    // Inclui também colaboradores/contas com subscrição Push ativa que não estejam na tabela employees (ex.: Superadmin em teste)
+    for (const [subUid, list] of subsByUid.entries()) {
+      if (seenEmployeeUids.has(subUid) || list.length === 0) continue;
+      activeEmployees.push({
+        uid: subUid,
+        companyId,
+        fullName: list[0].employeeName,
+        scheduleId: null,
+        status: 'ATIVO',
+      });
+    }
+
+    interface OverdueReminderItem {
+      employeeUid: string;
+      employeeName: string;
+      scheduleName: string | null;
+      startTime: string | null;
+      endTime: string | null;
+      missingType: 'ENTRADA' | 'SAIDA';
+      subscriptionCount: number;
+      alreadyNotifiedToday: boolean;
+    }
+
+    const items: OverdueReminderItem[] = [];
+    let sentCount = 0;
+    let failedCount = 0;
+    let employeesNotified = 0;
+    const expiredSubDocIds: string[] = [];
+    const notifiedSubDocIds: string[] = [];
+
+    for (const emp of activeEmployees) {
+      const schedule = emp.scheduleId ? (schedulesById.get(emp.scheduleId) ?? null) : null;
+      const punches = todayPunchesByUid.get(emp.uid) ?? { entrada: false, saida: false };
+      const allEmpSubs = subsByUid.get(emp.uid) ?? [];
+      const empSubs = vapidConfig.configured
+        ? allEmpSubs.filter((s) => s.vapidPublicKey === VAPID_PUBLIC_KEY)
+        : [];
+
+      const effectivePlan = resolveEffectiveReminderPlan(
+        schedule,
+        empSubs.length > 0 ? empSubs : allEmpSubs,
+        companyInfo.reminderGraceMinutes
+      );
+
+      // Hidrata o estado em segundo plano para todos os colaboradores da empresa com PWA Push ativa
+      const trackedKey = `${companyId}:${emp.uid}`;
+      if (
+        vapidConfig.configured &&
+        companyInfo.pushRemindersEnabled &&
+        effectivePlan.dailyReminderEnabled &&
+        empSubs.length > 0
+      ) {
+        trackedEmployeeReminders.set(trackedKey, {
+          companyId,
+          companyName: companyInfo.name,
+          employeeUid: emp.uid,
+          employeeName: emp.fullName,
+          pushRemindersEnabled: companyInfo.pushRemindersEnabled,
+          dailyReminderEnabled: effectivePlan.dailyReminderEnabled,
+          reminderMode: effectivePlan.mode,
+          graceMinutes: effectivePlan.graceMinutes,
+          scheduleName: effectivePlan.scheduleName,
+          startTime: effectivePlan.entradaTime,
+          endTime: effectivePlan.saidaTime,
+          workDays: effectivePlan.workDays,
+          lisbonDateKey: lisbonCtx.dateKey,
+          hasEntradaToday: punches.entrada,
+          hasSaidaToday: punches.saida,
+          subscriptions: empSubs,
+          updatedAtMs: Date.now(),
+        });
+      }
+
+      if (targetEmployeeUid && emp.uid !== targetEmployeeUid) continue;
+
+      let missingType: 'ENTRADA' | 'SAIDA' | null = null;
+      if (targetEmployeeUid) {
+        if (reminderType) {
+          missingType = reminderType;
+        } else {
+          missingType = !punches.entrada ? 'ENTRADA' : !punches.saida ? 'SAIDA' : null;
+        }
+      } else if ((schedule && schedule.active) || empSubs.length > 0) {
+        missingType = evaluateReminderDueType({
+          workDays: effectivePlan.workDays,
+          startTime: effectivePlan.entradaTime,
+          endTime: effectivePlan.saidaTime,
+          graceMinutes: effectivePlan.graceMinutes,
+          hasEntradaToday: punches.entrada,
+          hasSaidaToday: punches.saida,
+          weekdayCode: lisbonCtx.weekdayCode,
+          minutesOfDay: lisbonCtx.minutesOfDay,
+        });
+      }
+
+      if (!missingType) continue;
+
+      const dedupeKey = `${companyId}:${emp.uid}:${lisbonCtx.dateKey}:${missingType}`;
+      const alreadyNotifiedToday = sentReminderDedupe.has(dedupeKey);
+
+      items.push({
+        employeeUid: emp.uid,
+        employeeName: emp.fullName,
+        scheduleName:
+          effectivePlan.mode === 'SHIFT_SCHEDULE'
+            ? effectivePlan.scheduleName
+            : empSubs.length > 0
+              ? 'Lembrete diário PWA'
+              : null,
+        startTime: effectivePlan.entradaTime,
+        endTime: effectivePlan.saidaTime,
+        missingType,
+        subscriptionCount: empSubs.length,
+        alreadyNotifiedToday,
+      });
+
+      if (dryRun) continue;
+      if (!targetEmployeeUid && (alreadyNotifiedToday || !effectivePlan.dailyReminderEnabled))
+        continue;
+      if (empSubs.length === 0) continue;
+
+      const title =
+        missingType === 'ENTRADA'
+          ? `Lembrete de Entrada · ${companyInfo.name}`
+          : `Lembrete de Saída · ${companyInfo.name}`;
+      const body =
+        missingType === 'ENTRADA'
+          ? `Olá ${emp.fullName}, ainda não registou a entrada de hoje${effectivePlan.entradaTime ? ` (prevista às ${effectivePlan.entradaTime})` : ''}.`
+          : `Olá ${emp.fullName}, ainda não registou a saída de hoje${effectivePlan.saidaTime ? ` (prevista às ${effectivePlan.saidaTime})` : ''}.`;
+
+      let empDelivered = false;
+      for (const sub of empSubs) {
+        const result = await sendWebPushToSubscription(sub, {
+          title,
+          body,
+          url: '/app/bater-ponto',
+          tag: `ponto-${missingType.toLowerCase()}-${lisbonCtx.dateKey}`,
+        });
+        if (result.ok) {
+          sentCount += 1;
+          empDelivered = true;
+          notifiedSubDocIds.push(sub.id);
+        } else {
+          failedCount += 1;
+          if (result.expired) {
+            expiredSubDocIds.push(sub.id);
+          }
+        }
+      }
+
+      if (empDelivered) {
+        sentReminderDedupe.set(dedupeKey, Date.now());
+        employeesNotified += 1;
+      }
+    }
+
+    persistRemindersState();
+
+    res.json({
+      companyPushEnabled: companyInfo.pushRemindersEnabled,
+      vapidConfigured: vapidConfig.configured,
+      vapidKeySource: vapidConfig.keySource,
+      activeDeviceCount: Array.from(subsByUid.values()).reduce((sum, list) => sum + list.length, 0),
+      graceMinutes: companyInfo.reminderGraceMinutes,
+      lisbonTimeHHMM: lisbonCtx.timeHHMM,
+      lisbonDatePT: lisbonCtx.dateDisplayPT,
+      items,
+      employeesNotified,
+      sentCount,
+      failedCount,
+      notifiedSubDocIds,
+      expiredSubDocIds,
+    });
+  }
+);
+
+// --- Motor de Cálculo de Jornada de Trabalho (Validação Server-Side sobre Registos Imutáveis) ---
+
+async function fetchCompanyCalculationConfigRest(
+  companyId: string,
+  userIdToken: string
+): Promise<(WorkdayCompanyInput & { status: string; adminUids: string[] }) | null> {
+  const res = await fetch(`${getFirestoreBaseUrl()}/companies/${encodeURIComponent(companyId)}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${userIdToken}` },
+  });
+  if (!res.ok) return null;
+  const docJson = (await res.json()) as { fields?: FirestoreFieldMap };
+  const fields = docJson.fields;
+  if (!fields) return null;
+
+  const tolerance = parseFirestoreNumber(fields.toleranceMinutes) ?? 10;
+  const normalRate = parseFirestoreNumber(fields.normalHourlyRateEur) ?? 8.5;
+  const overtimeRate = parseFirestoreNumber(fields.overtimeHourlyRateEur) ?? 12.75;
+  const adminUids = (fields.adminUids?.arrayValue?.values ?? [])
+    .map((v) => v.stringValue)
+    .filter((v): v is string => Boolean(v));
+
+  return {
+    id: companyId,
+    name: fields.name?.stringValue ?? 'Empresa',
+    nif: fields.nif?.stringValue ?? '',
+    status: fields.status?.stringValue ?? 'ATIVA',
+    toleranceMinutes: Math.max(0, Math.min(180, tolerance)),
+    normalHourlyRateEur: Math.max(0, normalRate),
+    overtimeHourlyRateEur: Math.max(0, overtimeRate),
+    adminUids,
+  };
+}
+
+function parseTimeEntryRestDoc(
+  docName: string,
+  fields: FirestoreFieldMap
+): WorkdayTimeEntryInput | null {
+  const id = extractDocIdFromName(docName);
+  const companyId = fields.companyId?.stringValue;
+  const employeeUid = fields.employeeUid?.stringValue;
+  const recordedAtIso = fields.recordedAtIso?.stringValue;
+  const rawType = fields.type?.stringValue as WorkdayEntryType | undefined;
+
+  if (
+    !id ||
+    !companyId ||
+    !employeeUid ||
+    !recordedAtIso ||
+    (rawType !== 'ENTRADA' &&
+      rawType !== 'PAUSA_INICIO' &&
+      rawType !== 'PAUSA_FIM' &&
+      rawType !== 'TRANSFERENCIA_OBRA' &&
+      rawType !== 'SAIDA')
+  ) {
+    return null;
+  }
+
+  return {
+    id,
+    companyId,
+    employeeUid,
+    employeeName: fields.employeeName?.stringValue ?? 'Colaborador',
+    type: rawType,
+    recordedAtIso,
+    timezone: fields.timezone?.stringValue ?? 'Europe/Lisbon',
+    source: fields.source?.stringValue ?? 'PWA',
+    gpsStatus: fields.gpsStatus?.stringValue ?? '',
+    gpsCapturedAtIso: fields.gpsCapturedAtIso?.stringValue ?? null,
+    latitude: parseFirestoreNumber(fields.latitude),
+    longitude: parseFirestoreNumber(fields.longitude),
+    accuracyMeters: parseFirestoreNumber(fields.accuracyMeters),
+    workplaceId: fields.workplaceId?.stringValue ?? null,
+    workplaceName: fields.workplaceName?.stringValue ?? null,
+    previousWorkplaceId: fields.previousWorkplaceId?.stringValue ?? null,
+    previousWorkplaceName: fields.previousWorkplaceName?.stringValue ?? null,
+    distanceMeters: parseFirestoreNumber(fields.distanceMeters),
+    geofenceStatus: fields.geofenceStatus?.stringValue ?? null,
+    verificationMethod: fields.verificationMethod?.stringValue ?? null,
+    biometricCredentialId: fields.biometricCredentialId?.stringValue ?? null,
+    integrityHash: fields.integrityHash?.stringValue ?? '',
+  };
+}
+
+function parseEmployeeRestDoc(
+  docName: string,
+  fields: FirestoreFieldMap
+): WorkdayEmployeeInput | null {
+  const id = extractDocIdFromName(docName);
+  const companyId = fields.companyId?.stringValue;
+  const uid = fields.uid?.stringValue;
+  const fullName = fields.fullName?.stringValue;
+  if (!id || !companyId || !uid || !fullName) return null;
+
+  const workplaceIds = (fields.workplaceIds?.arrayValue?.values ?? [])
+    .map((v) => v.stringValue)
+    .filter((v): v is string => Boolean(v));
+  const legacyWp = fields.workplaceId?.stringValue ?? null;
+  const normalizedWps = Array.from(new Set([...workplaceIds, ...(legacyWp ? [legacyWp] : [])]));
+
+  return {
+    id,
+    companyId,
+    uid,
+    fullName,
+    jobTitle: fields.jobTitle?.stringValue ?? '',
+    employeeGroup: fields.employeeGroup?.stringValue ?? '',
+    workplaceId: legacyWp ?? normalizedWps[0] ?? null,
+    workplaceIds: normalizedWps,
+    scheduleId: fields.scheduleId?.stringValue ?? null,
+    normalHourlyRateEur: parseFirestoreNumber(fields.normalHourlyRateEur),
+    overtimeHourlyRateEur: parseFirestoreNumber(fields.overtimeHourlyRateEur),
+    rateEffectiveFrom: fields.rateEffectiveFrom?.stringValue ?? null,
+    status: fields.status?.stringValue ?? 'ATIVO',
+  };
+}
+
+function parseCompensationRateRestDoc(
+  docName: string,
+  fields: FirestoreFieldMap
+): WorkdayCompensationRateInput | null {
+  const id = extractDocIdFromName(docName);
+  const companyId = fields.companyId?.stringValue;
+  const employeeUid = fields.employeeUid?.stringValue;
+  const effectiveFromDate = fields.effectiveFromDate?.stringValue;
+  const normalHourlyRateEur = parseFirestoreNumber(fields.normalHourlyRateEur);
+  const overtimeHourlyRateEur = parseFirestoreNumber(fields.overtimeHourlyRateEur);
+  const createdAtIso = fields.createdAtIso?.stringValue;
+
+  if (
+    !id ||
+    !companyId ||
+    !employeeUid ||
+    !effectiveFromDate ||
+    normalHourlyRateEur === null ||
+    overtimeHourlyRateEur === null
+  ) {
+    return null;
+  }
+
+  return {
+    id,
+    companyId,
+    employeeUid,
+    normalHourlyRateEur,
+    overtimeHourlyRateEur,
+    effectiveFromDate,
+    ...(createdAtIso ? { createdAtIso } : {}),
+  };
+}
+
+function parseScheduleRestDoc(
+  docName: string,
+  fields: FirestoreFieldMap
+): WorkdayScheduleInput | null {
+  const id = extractDocIdFromName(docName);
+  const companyId = fields.companyId?.stringValue;
+  if (!id || !companyId) return null;
+
+  return {
+    id,
+    companyId,
+    name: fields.name?.stringValue ?? 'Horário',
+    startTime: fields.startTime?.stringValue ?? '09:00',
+    endTime: fields.endTime?.stringValue ?? '18:00',
+    breakMinutes: parseFirestoreNumber(fields.breakMinutes) ?? 60,
+    dailyMinutes: parseFirestoreNumber(fields.dailyMinutes) ?? 480,
+    workDays: (fields.workDays?.arrayValue?.values ?? [])
+      .map((v) => v.stringValue)
+      .filter((v): v is string => Boolean(v)),
+    active: fields.active?.booleanValue === undefined ? true : Boolean(fields.active.booleanValue),
+  };
+}
+
+function parseWorkplaceRestDoc(
+  docName: string,
+  fields: FirestoreFieldMap
+): WorkdayWorkplaceInput | null {
+  const id = extractDocIdFromName(docName);
+  const companyId = fields.companyId?.stringValue;
+  if (!id || !companyId) return null;
+  return {
+    id,
+    companyId,
+    name: fields.name?.stringValue ?? 'Local de trabalho',
+  };
+}
+
+function verifyServerTimeEntryIntegrity(entry: WorkdayTimeEntryInput): EntryIntegrityResult {
+  const storedHash = entry.integrityHash?.trim() ?? '';
+  if (!storedHash) return 'MISMATCH';
+
+  // Formato atual (15 campos com verificação biométrica/sessão)
+  const payloadV2 = [
+    entry.companyId,
+    entry.employeeUid,
+    entry.type,
+    entry.source ?? 'PWA',
+    entry.recordedAtIso,
+    entry.gpsStatus ?? '',
+    entry.gpsCapturedAtIso ?? '',
+    entry.geofenceStatus ?? '',
+    entry.latitude ?? '',
+    entry.longitude ?? '',
+    entry.accuracyMeters ?? '',
+    entry.workplaceId ?? '',
+    entry.distanceMeters ?? '',
+    entry.verificationMethod ?? 'SESSAO_PADRAO',
+    entry.biometricCredentialId ?? '',
+  ].join('|');
+
+  const expectedV2 = crypto.createHash('sha256').update(payloadV2).digest('hex');
+  if (storedHash === expectedV2) {
+    return 'VERIFIED';
+  }
+
+  // Compatibilidade controlada com registos anteriores à introdução dos campos biométricos
+  if (!entry.verificationMethod) {
+    const payloadV1 = [
+      entry.companyId,
+      entry.employeeUid,
+      entry.type,
+      entry.source ?? 'PWA',
+      entry.recordedAtIso,
+      entry.gpsStatus ?? '',
+      entry.gpsCapturedAtIso ?? '',
+      entry.geofenceStatus ?? '',
+      entry.latitude ?? '',
+      entry.longitude ?? '',
+      entry.accuracyMeters ?? '',
+      entry.workplaceId ?? '',
+      entry.distanceMeters ?? '',
+    ].join('|');
+    const expectedV1 = crypto.createHash('sha256').update(payloadV1).digest('hex');
+    if (storedHash === expectedV1) {
+      return 'VERIFIED';
     }
   }
 
-  res.json({
-    companyPushEnabled: companyInfo.pushRemindersEnabled,
-    graceMinutes: companyInfo.reminderGraceMinutes,
-    lisbonTimeHHMM: lisbonCtx.timeHHMM,
-    lisbonDatePT: lisbonCtx.dateDisplayPT,
-    items,
-    employeesNotified,
-    sentCount,
-    failedCount,
-    expiredSubDocIds,
+  // Registos de seed/legado curtos não produzidos por SHA-256 hex de 64 chars
+  if (storedHash.length < 64) {
+    return 'LEGACY_UNVERIFIED';
+  }
+
+  return 'MISMATCH';
+}
+
+async function computeAuthoritativeWorkdayReport(params: {
+  companyId: string;
+  periodInput: string;
+  callerUid: string;
+  callerRole: string;
+  filterEmployeeUid?: string | null;
+  filterWorkplaceId?: string | null;
+  userIdToken: string;
+}): Promise<MonthlyReportData> {
+  const {
+    companyId,
+    periodInput,
+    callerUid,
+    callerRole,
+    filterEmployeeUid = null,
+    filterWorkplaceId = null,
+    userIdToken,
+  } = params;
+
+  const companyConfig = await fetchCompanyCalculationConfigRest(companyId, userIdToken);
+  if (!companyConfig) {
+    throw new Error('Empresa não encontrada ou sem permissão de acesso.');
+  }
+  if (companyConfig.status === 'SUSPENSA') {
+    throw new Error('Empresa suspensa. O apuramento de jornadas está bloqueado.');
+  }
+
+  let entries: WorkdayTimeEntryInput[] = [];
+  let employees: WorkdayEmployeeInput[] = [];
+  let schedules: WorkdayScheduleInput[] = [];
+  let workplaces: WorkdayWorkplaceInput[] = [];
+  let compensationRates: WorkdayCompensationRateInput[] = [];
+
+  if (callerRole === 'FUNCIONARIO') {
+    const [entryDocs, empDocs, rateDocs] = await Promise.all([
+      runFirestoreQueryRest(
+        {
+          from: [{ collectionId: 'timeEntries' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'employeeUid' },
+              op: 'EQUAL',
+              value: { stringValue: callerUid },
+            },
+          },
+          limit: 2000,
+        },
+        userIdToken
+      ),
+      runFirestoreQueryRest(
+        {
+          from: [{ collectionId: 'employees' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'uid' },
+              op: 'EQUAL',
+              value: { stringValue: callerUid },
+            },
+          },
+          limit: 20,
+        },
+        userIdToken
+      ),
+      runFirestoreQueryRest(
+        {
+          from: [{ collectionId: 'compensationRates' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'employeeUid' },
+              op: 'EQUAL',
+              value: { stringValue: callerUid },
+            },
+          },
+          limit: 200,
+        },
+        userIdToken
+      ),
+    ]);
+
+    entries = entryDocs
+      .map((d) => parseTimeEntryRestDoc(d.name, d.fields))
+      .filter((e): e is WorkdayTimeEntryInput => Boolean(e && e.companyId === companyId));
+    employees = empDocs
+      .map((d) => parseEmployeeRestDoc(d.name, d.fields))
+      .filter((e): e is WorkdayEmployeeInput => Boolean(e && e.companyId === companyId));
+    compensationRates = rateDocs
+      .map((d) => parseCompensationRateRestDoc(d.name, d.fields))
+      .filter((r): r is WorkdayCompensationRateInput => Boolean(r && r.companyId === companyId));
+
+    const emp = employees[0];
+    if (emp?.scheduleId) {
+      const res = await fetch(
+        `${getFirestoreBaseUrl()}/schedules/${encodeURIComponent(emp.scheduleId)}`,
+        { method: 'GET', headers: { Authorization: `Bearer ${userIdToken}` } }
+      );
+      if (res.ok) {
+        const docJson = (await res.json()) as { name?: string; fields?: FirestoreFieldMap };
+        if (docJson.name && docJson.fields) {
+          const parsedSched = parseScheduleRestDoc(docJson.name, docJson.fields);
+          if (parsedSched && parsedSched.companyId === companyId) {
+            schedules.push(parsedSched);
+          }
+        }
+      }
+    }
+
+    const wpIdsToFetch = Array.from(
+      new Set([
+        ...(emp?.workplaceId ? [emp.workplaceId] : []),
+        ...(emp?.workplaceIds ?? []),
+        ...entries.map((e) => e.workplaceId).filter((id): id is string => Boolean(id)),
+      ])
+    );
+    if (wpIdsToFetch.length > 0) {
+      await Promise.all(
+        wpIdsToFetch.map(async (wid) => {
+          const res = await fetch(
+            `${getFirestoreBaseUrl()}/workplaces/${encodeURIComponent(wid)}`,
+            {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${userIdToken}` },
+            }
+          );
+          if (!res.ok) return;
+          const docJson = (await res.json()) as { name?: string; fields?: FirestoreFieldMap };
+          if (docJson.name && docJson.fields) {
+            const parsedWp = parseWorkplaceRestDoc(docJson.name, docJson.fields);
+            if (parsedWp && parsedWp.companyId === companyId) {
+              workplaces.push(parsedWp);
+            }
+          }
+        })
+      );
+    }
+  } else {
+    const scopeField = callerRole === 'SUPERADMIN' ? 'companyId' : 'adminUids';
+    const scopeOp = callerRole === 'SUPERADMIN' ? 'EQUAL' : 'ARRAY_CONTAINS';
+    const scopeVal = callerRole === 'SUPERADMIN' ? companyId : callerUid;
+
+    const buildQuery = (collectionId: string, limit: number) =>
+      runFirestoreQueryRest(
+        {
+          from: [{ collectionId }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: scopeField },
+              op: scopeOp,
+              value: { stringValue: scopeVal },
+            },
+          },
+          limit,
+        },
+        userIdToken
+      );
+
+    const [entryDocs, empDocs, schedDocs, wpDocs, rateDocs] = await Promise.all([
+      buildQuery('timeEntries', 2000),
+      buildQuery('employees', 500),
+      buildQuery('schedules', 200),
+      buildQuery('workplaces', 200),
+      buildQuery('compensationRates', 1500),
+    ]);
+
+    entries = entryDocs
+      .map((d) => parseTimeEntryRestDoc(d.name, d.fields))
+      .filter((e): e is WorkdayTimeEntryInput => Boolean(e && e.companyId === companyId));
+    employees = empDocs
+      .map((d) => parseEmployeeRestDoc(d.name, d.fields))
+      .filter((e): e is WorkdayEmployeeInput => Boolean(e && e.companyId === companyId));
+    schedules = schedDocs
+      .map((d) => parseScheduleRestDoc(d.name, d.fields))
+      .filter((s): s is WorkdayScheduleInput => Boolean(s && s.companyId === companyId));
+    workplaces = wpDocs
+      .map((d) => parseWorkplaceRestDoc(d.name, d.fields))
+      .filter((w): w is WorkdayWorkplaceInput => Boolean(w && w.companyId === companyId));
+    compensationRates = rateDocs
+      .map((d) => parseCompensationRateRestDoc(d.name, d.fields))
+      .filter((r): r is WorkdayCompensationRateInput => Boolean(r && r.companyId === companyId));
+
+    const loadedSchedIds = new Set(schedules.map((s) => s.id));
+    const missingSchedIds = Array.from(
+      new Set(
+        employees
+          .map((e) => e.scheduleId)
+          .filter((id): id is string => Boolean(id && !loadedSchedIds.has(id)))
+      )
+    );
+    const loadedWpIds = new Set(workplaces.map((w) => w.id));
+    const missingWpIds = Array.from(
+      new Set(
+        [
+          ...employees.flatMap((e) => [
+            ...(e.workplaceId ? [e.workplaceId] : []),
+            ...(e.workplaceIds ?? []),
+          ]),
+          ...entries.map((e) => e.workplaceId),
+        ].filter((id): id is string => Boolean(id && !loadedWpIds.has(id)))
+      )
+    );
+
+    if (missingSchedIds.length > 0 || missingWpIds.length > 0) {
+      await Promise.all([
+        ...missingSchedIds.map(async (sid) => {
+          const res = await fetch(`${getFirestoreBaseUrl()}/schedules/${encodeURIComponent(sid)}`, {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${userIdToken}` },
+          });
+          if (!res.ok) return;
+          const docJson = (await res.json()) as { name?: string; fields?: FirestoreFieldMap };
+          if (docJson.name && docJson.fields) {
+            const parsed = parseScheduleRestDoc(docJson.name, docJson.fields);
+            if (parsed && parsed.companyId === companyId) schedules.push(parsed);
+          }
+        }),
+        ...missingWpIds.map(async (wid) => {
+          const res = await fetch(
+            `${getFirestoreBaseUrl()}/workplaces/${encodeURIComponent(wid)}`,
+            {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${userIdToken}` },
+            }
+          );
+          if (!res.ok) return;
+          const docJson = (await res.json()) as { name?: string; fields?: FirestoreFieldMap };
+          if (docJson.name && docJson.fields) {
+            const parsed = parseWorkplaceRestDoc(docJson.name, docJson.fields);
+            if (parsed && parsed.companyId === companyId) workplaces.push(parsed);
+          }
+        }),
+      ]);
+    }
+  }
+
+  const report = computeMonthlyWorkdayReport({
+    company: companyConfig,
+    periodLabel: periodInput,
+    entries,
+    employees,
+    schedules,
+    workplaces,
+    compensationRates,
+    filterEmployeeUid,
+    filterWorkplaceId,
+    validatedByServer: true,
+    verifyEntryIntegrity: verifyServerTimeEntryIntegrity,
   });
+
+  const calculationHash = crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        companyId: report.companyId,
+        periodLabel: report.periodLabel,
+        filterEmployeeUid,
+        filterWorkplaceId,
+        totalDaysCount: report.totalDaysCount,
+        totalNormalMinutes: report.totalNormalMinutes,
+        totalOvertimeMinutes: report.totalOvertimeMinutes,
+        totalPausedMinutes: report.totalPausedMinutes,
+        totalWorkedMinutes: report.totalWorkedMinutes,
+        totalPayEur: report.totalPayEur,
+        entriesCount: report.validation.totalEntriesCount,
+      })
+    )
+    .digest('hex');
+
+  report.validation.calculationHash = calculationHash;
+  return report;
+}
+
+const calculateWorkdaySchema = z.object({
+  companyId: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/),
+  period: z.string().min(4).max(20),
+  employeeUid: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/)
+    .nullable()
+    .optional(),
+  workplaceId: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/)
+    .nullable()
+    .optional(),
 });
 
+app.post(
+  '/api/workday/calculate',
+  requireFirebaseAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = calculateWorkdaySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Parâmetros de cálculo de jornada inválidos.' });
+      return;
+    }
+
+    const normalizedPeriod = normalizePeriodToMMYYYY(parsed.data.period);
+    if (!normalizedPeriod) {
+      res.status(400).json({ error: 'Período inválido. Utilize o formato MM/AAAA ou AAAA-MM.' });
+      return;
+    }
+
+    const decoded = req.decodedToken!;
+    const callerProfile = await fetchUserProfileRest(decoded.uid, req.rawToken!);
+    if (!callerProfile || !callerProfile.active || callerProfile.accessDeleted) {
+      res.status(403).json({ error: 'Conta sem perfil ativo autorizado.' });
+      return;
+    }
+
+    const isSuperadmin = callerProfile.role === 'SUPERADMIN';
+    const isCompanyAdmin =
+      callerProfile.role === 'ADMINISTRADOR' && callerProfile.companyId === parsed.data.companyId;
+    const isCompanyEmployee =
+      callerProfile.role === 'FUNCIONARIO' && callerProfile.companyId === parsed.data.companyId;
+
+    if (!isSuperadmin && !isCompanyAdmin && !isCompanyEmployee) {
+      res.status(403).json({ error: 'Sem permissão para calcular jornadas desta empresa.' });
+      return;
+    }
+
+    let effectiveEmployeeUid = parsed.data.employeeUid ?? null;
+    if (isCompanyEmployee) {
+      if (effectiveEmployeeUid && effectiveEmployeeUid !== decoded.uid) {
+        res
+          .status(403)
+          .json({ error: 'Colaboradores só podem consultar o próprio apuramento de horas.' });
+        return;
+      }
+      effectiveEmployeeUid = decoded.uid;
+    }
+
+    try {
+      const report = await computeAuthoritativeWorkdayReport({
+        companyId: parsed.data.companyId,
+        periodInput: normalizedPeriod.periodLabel,
+        callerUid: decoded.uid,
+        callerRole: callerProfile.role,
+        filterEmployeeUid: effectiveEmployeeUid,
+        filterWorkplaceId: parsed.data.workplaceId ?? null,
+        userIdToken: req.rawToken!,
+      });
+
+      res.json(report);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Erro ao processar motor de cálculo de jornada.';
+      res.status(400).json({ error: msg });
+    }
+  }
+);
+
+const prepareTimesheetSnapshotSchema = z.object({
+  companyId: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/),
+  period: z.string().min(4).max(20),
+  employeeUid: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/),
+  targetStatus: z.enum(['ABERTO', 'FECHADO']).default('FECHADO'),
+});
+
+app.post(
+  '/api/timesheets/prepare-snapshot',
+  requireFirebaseAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = prepareTimesheetSnapshotSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Dados de espelho de ponto inválidos.' });
+      return;
+    }
+
+    const normalizedPeriod = normalizePeriodToMMYYYY(parsed.data.period);
+    if (!normalizedPeriod) {
+      res.status(400).json({ error: 'Período mensal inválido.' });
+      return;
+    }
+
+    const decoded = req.decodedToken!;
+    const callerProfile = await fetchUserProfileRest(decoded.uid, req.rawToken!);
+    const isSuperadmin =
+      callerProfile?.active && !callerProfile.accessDeleted && callerProfile.role === 'SUPERADMIN';
+    const isCompanyAdmin =
+      callerProfile?.active &&
+      !callerProfile.accessDeleted &&
+      callerProfile.role === 'ADMINISTRADOR' &&
+      callerProfile.companyId === parsed.data.companyId;
+
+    if (!isSuperadmin && !isCompanyAdmin) {
+      res.status(403).json({
+        error:
+          'Apenas administradores ativos da empresa ou superadministradores podem fechar espelhos de ponto.',
+      });
+      return;
+    }
+
+    try {
+      const report = await computeAuthoritativeWorkdayReport({
+        companyId: parsed.data.companyId,
+        periodInput: normalizedPeriod.periodLabel,
+        callerUid: decoded.uid,
+        callerRole: callerProfile.role,
+        filterEmployeeUid: parsed.data.employeeUid,
+        userIdToken: req.rawToken!,
+      });
+
+      const empSummary = report.employeeSummaries.find(
+        (item) => item.employeeUid === parsed.data.employeeUid
+      );
+
+      if (!empSummary) {
+        res
+          .status(404)
+          .json({ error: 'Colaborador não encontrado ou sem vínculo ativo nesta empresa.' });
+        return;
+      }
+
+      const timesheetId = `ts_${crypto
+        .createHash('sha256')
+        .update(
+          `${parsed.data.companyId}:${parsed.data.employeeUid}:${normalizedPeriod.periodLabel}`
+        )
+        .digest('hex')
+        .slice(0, 32)}`;
+
+      const integrityValid =
+        empSummary.integrityMismatchCount === 0 && empSummary.incompleteDaysCount === 0;
+
+      res.json({
+        timesheetId,
+        companyId: parsed.data.companyId,
+        employeeUid: empSummary.employeeUid,
+        employeeName: empSummary.employeeName,
+        periodLabel: normalizedPeriod.periodLabel,
+        status: parsed.data.targetStatus,
+        daysWorked: empSummary.daysWorked,
+        normalMinutes: empSummary.normalMinutes,
+        overtimeMinutes: empSummary.overtimeMinutes,
+        pausedMinutes: empSummary.pausedMinutes,
+        totalWorkedMinutes: empSummary.totalMinutes,
+        expectedMinutes: empSummary.expectedMinutes,
+        normalHourlyRateEur: empSummary.currentNormalHourlyRateEur ?? report.normalHourlyRateEur,
+        overtimeHourlyRateEur:
+          empSummary.currentOvertimeHourlyRateEur ?? report.overtimeHourlyRateEur,
+        normalPayEur: empSummary.normalPayEur,
+        overtimePayEur: empSummary.overtimePayEur,
+        totalPayEur: empSummary.totalPayEur,
+        incompleteDaysCount: empSummary.incompleteDaysCount,
+        verifiedEntriesCount: empSummary.verifiedEntriesCount,
+        totalEntriesCount: empSummary.totalEntriesCount,
+        integrityValid,
+        calculationHash: report.validation.calculationHash ?? '',
+        calculatedAtIso: report.validation.calculatedAtIso,
+        calculatedByUid: decoded.uid,
+        workplaceBreakdowns: empSummary.workplaceBreakdowns,
+        dailyBreakdowns: report.dailyBreakdowns,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao consolidar espelho de ponto.';
+      res.status(400).json({ error: msg });
+    }
+  }
+);
+
 const prepareReportSchema = z.object({
-  companyId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_\-]+$/),
+  companyId: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/),
   title: z.string().min(3).max(140),
   periodLabel: z.string().min(4).max(40),
 });
 
-// Prepara estrutura de metadados para geração futura de relatórios PDF
-app.post('/api/reports/blueprint', requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
-  const parsed = prepareReportSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Parâmetros de relatório inválidos.' });
-    return;
-  }
+// Prepara metadados de relatório PDF validados para o período solicitado
+app.post(
+  '/api/reports/blueprint',
+  requireFirebaseAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = prepareReportSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Parâmetros de relatório inválidos.' });
+      return;
+    }
 
-  const decoded = req.decodedToken!;
-  res.json({
-    companyId: parsed.data.companyId,
-    title: parsed.data.title.trim(),
-    periodLabel: parsed.data.periodLabel.trim(),
-    format: 'PDF',
-    status: 'GERADO',
-    requestedByUid: decoded.uid,
-    generatedAtIso: new Date().toISOString(),
-  });
-});
+    const decoded = req.decodedToken!;
+    const [callerProfile, companyInfo] = await Promise.all([
+      fetchUserProfileRest(decoded.uid, req.rawToken!),
+      fetchCompanyPushConfigRest(parsed.data.companyId, req.rawToken!),
+    ]);
+
+    const tenantDecision = evaluateTenantEndpointAccess({
+      callerProfile: callerProfile ? { uid: decoded.uid, ...callerProfile } : null,
+      targetCompanyId: parsed.data.companyId,
+      company: companyInfo ? { id: parsed.data.companyId, status: companyInfo.status } : null,
+      requirement: 'ANY_ACTIVE_MEMBER',
+    });
+    if (!tenantDecision.allowed) {
+      res.status(tenantDecision.statusCode).json({ error: tenantDecision.error });
+      return;
+    }
+
+    const normalizedPeriod = normalizePeriodToMMYYYY(parsed.data.periodLabel);
+    res.json({
+      companyId: parsed.data.companyId,
+      title: parsed.data.title.trim(),
+      periodLabel: normalizedPeriod?.periodLabel ?? parsed.data.periodLabel.trim(),
+      format: 'PDF',
+      status: 'GERADO',
+      requestedByUid: decoded.uid,
+      generatedAtIso: new Date().toISOString(),
+    });
+  }
+);
 
 const VITE_NOOP_CLIENT_SCRIPT = `
 const sheetsMap = new Map();

@@ -17,9 +17,21 @@ import { OperationType, PushSubscriptionRecord } from '../types/domain';
 
 export type PushPermissionState = NotificationPermission | 'unsupported';
 
+export interface VapidPublicKeyInfo {
+  publicKey: string;
+  configured: boolean;
+  keySource: 'env' | 'local';
+  subject: string;
+}
+
 export interface ReminderSyncStatus {
   enabled: boolean;
+  vapidConfigured: boolean;
+  vapidKeySource: 'env' | 'local';
   graceMinutes: number;
+  dailyReminderEnabled: boolean;
+  reminderMode: 'SHIFT_SCHEDULE' | 'CUSTOM_DAILY';
+  hasAssignedSchedule: boolean;
   scheduleName: string | null;
   startTime: string | null;
   endTime: string | null;
@@ -34,8 +46,19 @@ export interface ReminderSyncStatus {
 export interface PushTestResponse {
   sentCount: number;
   failedCount: number;
+  sentSubDocIds: string[];
   expiredSubDocIds: string[];
 }
+
+export interface DailyReminderPreferencesInput {
+  dailyReminderEnabled: boolean;
+  useAssignedSchedule: boolean;
+  reminderEntradaTime: string;
+  reminderSaidaTime: string;
+  reminderDays: string[];
+}
+
+export const DEFAULT_REMINDER_DAYS = ['SEG', 'TER', 'QUA', 'QUI', 'SEX'];
 
 export function isPushSupported(): boolean {
   return (
@@ -129,6 +152,13 @@ function normalizeLabel(label: string | undefined, fallback: string, max: number
   return fallback;
 }
 
+function normalizeHHMM(value: string | undefined | null, fallback: string): string {
+  if (value && /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(value)) {
+    return value;
+  }
+  return fallback;
+}
+
 async function upsertSubscriptionDoc(params: {
   uid: string;
   companyId: string;
@@ -139,10 +169,15 @@ async function upsertSubscriptionDoc(params: {
   p256dh: string;
   auth: string;
   vapidPublicKey: string;
+  dailyReminderEnabled?: boolean;
+  useAssignedSchedule?: boolean;
+  reminderEntradaTime?: string;
+  reminderSaidaTime?: string;
+  reminderDays?: string[];
 }): Promise<string> {
   const subDocId = await computePushSubDocId(params.uid, params.endpoint);
   const subRef = doc(db, 'pushSubscriptions', subDocId);
-  const safeAdminUids = params.adminUids.length > 0 ? params.adminUids.slice(0, 10) : [params.uid];
+  const safeAdminUids = params.adminUids.length > 0 ? params.adminUids.slice(0, 25) : [params.uid];
   const safeName = normalizeLabel(params.employeeName, 'Colaborador', 140);
   const safeDeviceLabel = normalizeLabel(params.deviceLabel, suggestPushDeviceLabel(), 80);
 
@@ -158,6 +193,21 @@ async function upsertSubscriptionDoc(params: {
         deviceLabel: safeDeviceLabel,
         enabled: true,
         adminUids: safeAdminUids,
+        ...(typeof params.dailyReminderEnabled === 'boolean'
+          ? { dailyReminderEnabled: params.dailyReminderEnabled }
+          : {}),
+        ...(typeof params.useAssignedSchedule === 'boolean'
+          ? { useAssignedSchedule: params.useAssignedSchedule }
+          : {}),
+        ...(params.reminderEntradaTime
+          ? { reminderEntradaTime: normalizeHHMM(params.reminderEntradaTime, '09:00') }
+          : {}),
+        ...(params.reminderSaidaTime
+          ? { reminderSaidaTime: normalizeHHMM(params.reminderSaidaTime, '18:00') }
+          : {}),
+        ...(params.reminderDays && params.reminderDays.length > 0
+          ? { reminderDays: params.reminderDays.slice(0, 7) }
+          : {}),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -173,6 +223,14 @@ async function upsertSubscriptionDoc(params: {
         enabled: true,
         adminUids: safeAdminUids,
         lastNotifiedAtIso: null,
+        dailyReminderEnabled: params.dailyReminderEnabled ?? true,
+        useAssignedSchedule: params.useAssignedSchedule ?? true,
+        reminderEntradaTime: normalizeHHMM(params.reminderEntradaTime, '09:00'),
+        reminderSaidaTime: normalizeHHMM(params.reminderSaidaTime, '18:00'),
+        reminderDays:
+          params.reminderDays && params.reminderDays.length > 0
+            ? params.reminderDays.slice(0, 7)
+            : DEFAULT_REMINDER_DAYS,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -184,11 +242,16 @@ async function upsertSubscriptionDoc(params: {
   return subDocId;
 }
 
-export async function fetchVapidPublicKey(): Promise<string> {
-  const data = await apiRequest<{ publicKey: string }>('/api/push/vapid-public-key');
+export async function fetchVapidKeyInfo(): Promise<VapidPublicKeyInfo> {
+  const data = await apiRequest<VapidPublicKeyInfo>('/api/push/vapid-public-key');
   if (!data.publicKey) {
     throw new Error('Chave pública VAPID indisponível no servidor.');
   }
+  return data;
+}
+
+export async function fetchVapidPublicKey(): Promise<string> {
+  const data = await fetchVapidKeyInfo();
   return data.publicKey;
 }
 
@@ -233,6 +296,7 @@ export async function enableDevicePushNotifications(params: {
   employeeName: string;
   adminUids: string[];
   deviceLabel?: string;
+  preferences?: DailyReminderPreferencesInput;
 }): Promise<{ subDocId: string; endpoint: string; syncStatus: ReminderSyncStatus }> {
   if (!isPushSupported()) {
     if (isIOSDevice() && !isStandaloneMode()) {
@@ -263,7 +327,9 @@ export async function enableDevicePushNotifications(params: {
 
   let subscription = await reg.pushManager.getSubscription();
   if (subscription) {
-    const currentAppKey = arrayBufferToBase64Url(subscription.options?.applicationServerKey ?? null);
+    const currentAppKey = arrayBufferToBase64Url(
+      subscription.options?.applicationServerKey ?? null
+    );
     if (!currentAppKey || currentAppKey !== publicKey) {
       try {
         await subscription.unsubscribe();
@@ -295,6 +361,11 @@ export async function enableDevicePushNotifications(params: {
     p256dh: keys.p256dh,
     auth: keys.auth,
     vapidPublicKey: publicKey,
+    dailyReminderEnabled: params.preferences?.dailyReminderEnabled,
+    useAssignedSchedule: params.preferences?.useAssignedSchedule,
+    reminderEntradaTime: params.preferences?.reminderEntradaTime,
+    reminderSaidaTime: params.preferences?.reminderSaidaTime,
+    reminderDays: params.preferences?.reminderDays,
   });
 
   await recordAuditEntry({
@@ -310,6 +381,39 @@ export async function enableDevicePushNotifications(params: {
 
   const syncStatus = await syncEmployeeReminderState(params.companyId);
   return { subDocId, endpoint: keys.endpoint, syncStatus };
+}
+
+export async function updatePushReminderPreferences(params: {
+  uid: string;
+  companyId: string;
+  subscriptions: PushSubscriptionRecord[];
+  preferences: DailyReminderPreferencesInput;
+}): Promise<ReminderSyncStatus> {
+  const safeDays =
+    params.preferences.reminderDays.length > 0
+      ? params.preferences.reminderDays.slice(0, 7)
+      : DEFAULT_REMINDER_DAYS;
+  const safeEntrada = normalizeHHMM(params.preferences.reminderEntradaTime, '09:00');
+  const safeSaida = normalizeHHMM(params.preferences.reminderSaidaTime, '18:00');
+
+  try {
+    await Promise.all(
+      params.subscriptions.map((sub) =>
+        updateDoc(doc(db, 'pushSubscriptions', sub.id), {
+          dailyReminderEnabled: params.preferences.dailyReminderEnabled,
+          useAssignedSchedule: params.preferences.useAssignedSchedule,
+          reminderEntradaTime: safeEntrada,
+          reminderSaidaTime: safeSaida,
+          reminderDays: safeDays,
+          updatedAt: serverTimestamp(),
+        })
+      )
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'pushSubscriptions');
+  }
+
+  return syncEmployeeReminderState(params.companyId);
 }
 
 export async function syncActivePushIfGranted(params: {
@@ -362,6 +466,11 @@ export async function syncActivePushIfGranted(params: {
             p256dh: keys.p256dh,
             auth: keys.auth,
             vapidPublicKey: publicKey,
+            dailyReminderEnabled: existingData?.dailyReminderEnabled,
+            useAssignedSchedule: existingData?.useAssignedSchedule,
+            reminderEntradaTime: existingData?.reminderEntradaTime ?? undefined,
+            reminderSaidaTime: existingData?.reminderSaidaTime ?? undefined,
+            reminderDays: existingData?.reminderDays,
           });
         }
       }
@@ -412,15 +521,34 @@ export async function disableDevicePushNotifications(params: {
       action: 'NOTIFICACOES_PUSH_DESATIVADAS',
       targetCollection: 'pushSubscriptions',
       targetId: targetSubId,
-      summary: `Notificações Push removidas do dispositivo "${params.deviceLabel ?? 'Dispositivo PWA'}".`.slice(
-        0,
-        290
-      ),
+      summary:
+        `Notificações Push removidas do dispositivo "${params.deviceLabel ?? 'Dispositivo PWA'}".`.slice(
+          0,
+          290
+        ),
       adminUids: params.adminUids,
     });
   }
 
   return syncEmployeeReminderState(params.companyId);
+}
+
+export async function markNotifiedAndCleanupSubscriptions(
+  notifiedSubDocIds: string[],
+  expiredSubDocIds: string[]
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await Promise.all([
+    ...notifiedSubDocIds.map((id) =>
+      updateDoc(doc(db, 'pushSubscriptions', id), {
+        lastNotifiedAtIso: nowIso,
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined)
+    ),
+    ...expiredSubDocIds.map((id) =>
+      deleteDoc(doc(db, 'pushSubscriptions', id)).catch(() => undefined)
+    ),
+  ]);
 }
 
 export async function sendTestPushNotification(companyId: string): Promise<PushTestResponse> {
@@ -429,13 +557,10 @@ export async function sendTestPushNotification(companyId: string): Promise<PushT
     body: JSON.stringify({ companyId }),
   });
 
-  if (result.expiredSubDocIds.length > 0) {
-    await Promise.all(
-      result.expiredSubDocIds.map((id) =>
-        deleteDoc(doc(db, 'pushSubscriptions', id)).catch(() => undefined)
-      )
-    );
-  }
+  await markNotifiedAndCleanupSubscriptions(
+    result.sentSubDocIds ?? [],
+    result.expiredSubDocIds ?? []
+  );
 
   return result;
 }

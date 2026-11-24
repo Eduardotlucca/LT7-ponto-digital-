@@ -24,9 +24,7 @@ export function SuperadminDashboardPage() {
         getDocs(collection(db, 'plans')),
       ]);
 
-      setCompanies(
-        companiesSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as CompanyRecord)
-      );
+      setCompanies(companiesSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as CompanyRecord));
       setUsers(usersSnap.docs.map((d) => d.data() as UserProfileRecord));
       setPlans(plansSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as PlanRecord));
     } catch (err) {
@@ -43,16 +41,13 @@ export function SuperadminDashboardPage() {
 
   const activeCompanies = companies.filter((c) => c.status === 'ATIVA');
   const planPriceMap = new Map(plans.map((p) => [p.id, p.monthlyPriceEur]));
-  const mrrEur = activeCompanies.reduce(
-    (sum, c) => sum + (planPriceMap.get(c.planId) ?? 0),
-    0
-  );
+  const mrrEur = activeCompanies.reduce((sum, c) => sum + (planPriceMap.get(c.planId) ?? 0), 0);
 
   return (
     <div>
       <PageHeader
         title="Dashboard global"
-        subtitle="Indicadores consolidados da plataforma Ponto Digital em Portugal."
+        subtitle="Indicadores consolidados da plataforma LT7 Ponto Digital em Portugal."
         actions={
           <>
             <button

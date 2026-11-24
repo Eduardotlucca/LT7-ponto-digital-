@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { AlertCircle, ArrowLeft, CheckCircle2, Loader2, Mail } from 'lucide-react';
 import { Logo } from '../../components/common/Logo';
 import { useAuth } from '../../contexts/AuthContext';
+import { mapFirebaseAuthError } from '../../utils/firebaseAuthErrors';
 
 export function ForgotPasswordPage() {
   const { recoverPassword } = useAuth();
@@ -18,8 +19,8 @@ export function ForgotPasswordPage() {
     try {
       await recoverPassword(email);
       setSent(true);
-    } catch {
-      setError('Não foi possível enviar o e-mail de recuperação. Verifique o endereço indicado.');
+    } catch (err) {
+      setError(mapFirebaseAuthError(err, 'PASSWORD_RESET'));
     } finally {
       setSubmitting(false);
     }
@@ -75,7 +76,7 @@ export function ForgotPasswordPage() {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="nome@empresa.pt"
-                    className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-3.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+                    className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-3.5 text-sm text-slate-900 outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-500/20"
                   />
                 </div>
               </div>
@@ -83,7 +84,7 @@ export function ForgotPasswordPage() {
               <button
                 type="submit"
                 disabled={submitting}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#062463] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#0B3B8C] disabled:opacity-60"
               >
                 {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
                 <span>{submitting ? 'A enviar...' : 'Enviar instruções'}</span>

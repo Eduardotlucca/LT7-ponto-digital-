@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Clock,
   CreditCard,
+  Euro,
   FileSpreadsheet,
   Fingerprint,
   HardHat,
@@ -18,6 +19,7 @@ import {
   PenTool,
   Settings,
   Shield,
+  UserCog,
   Users,
   X,
 } from 'lucide-react';
@@ -45,6 +47,7 @@ const SUPERADMIN_NAV: NavItem[] = [
 const ADMIN_NAV: NavItem[] = [
   { label: 'Dashboard', to: '/admin', icon: LayoutDashboard, end: true },
   { label: 'Funcionários', to: '/admin/funcionarios', icon: Users },
+  { label: 'Remunerações', to: '/admin/remuneracoes', icon: Euro },
   { label: 'Jornadas e horários', to: '/admin/jornadas', icon: CalendarClock },
   { label: 'Obras e locais', to: '/admin/locais', icon: HardHat },
   { label: 'Registos de ponto', to: '/admin/registos', icon: Clock },
@@ -52,6 +55,7 @@ const ADMIN_NAV: NavItem[] = [
   { label: 'Espelhos de ponto', to: '/admin/espelhos', icon: FileSpreadsheet },
   { label: 'Assinaturas', to: '/admin/assinaturas', icon: PenTool },
   { label: 'Relatórios', to: '/admin/relatorios', icon: BarChart3 },
+  { label: 'Administradores', to: '/admin/administradores', icon: UserCog },
   { label: 'Configurações da empresa', to: '/admin/configuracoes', icon: Settings },
 ];
 
@@ -262,7 +266,9 @@ export function AdminLayout() {
           {!collapsed && (
             <div className="mb-2.5 px-2">
               <p className="truncate text-xs font-semibold text-white">{profile?.fullName}</p>
-              <p className="truncate text-[11px] text-slate-400">{profile?.email}</p>
+              <p className="truncate text-[11px] text-slate-400">
+                {profile?.username ? `@${profile.username}` : profile?.email}
+              </p>
             </div>
           )}
           <button
@@ -328,16 +334,20 @@ export function AdminLayout() {
             <div className="flex min-w-0 items-center gap-2 text-xs text-slate-500">
               <span className="truncate font-semibold text-slate-900">
                 {!isSuperadmin || isCompanyArea
-                  ? company?.name ?? 'Painel da Empresa'
+                  ? (company?.name ?? 'Painel da Empresa')
                   : 'Administração Global'}
               </span>
               {company?.nif && (!isSuperadmin || isCompanyArea) && (
                 <>
-                  <span className="hidden text-slate-300 sm:inline" aria-hidden="true">·</span>
+                  <span className="hidden text-slate-300 sm:inline" aria-hidden="true">
+                    ·
+                  </span>
                   <span className="hidden font-mono tabular-nums sm:inline">NIF {company.nif}</span>
                 </>
               )}
-              <span className="hidden text-slate-300 md:inline" aria-hidden="true">·</span>
+              <span className="hidden text-slate-300 md:inline" aria-hidden="true">
+                ·
+              </span>
               <span className="hidden md:inline">EUR (€)</span>
             </div>
           </div>
@@ -365,7 +375,8 @@ export function AdminLayout() {
                 Nenhuma empresa selecionada ou registada
               </h2>
               <p className="mt-1 max-w-md text-xs text-slate-500">
-                Registe primeiro uma empresa no módulo de Empresas para gerir obras, funcionários e testar marcações de ponto.
+                Registe primeiro uma empresa no módulo de Empresas para gerir obras, funcionários e
+                testar marcações de ponto.
               </p>
               <Link
                 to="/superadmin/empresas"

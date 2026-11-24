@@ -1,0 +1,6 @@
+echo "🔍 [Husky pre-commit] A verificar tipos TypeScript..."
+npm run typecheck
+
+echo "🧹 [Husky pre-commit] A verificar linting e formatação dos ficheiros..."
+npm run lint:code
+npx lint-staged

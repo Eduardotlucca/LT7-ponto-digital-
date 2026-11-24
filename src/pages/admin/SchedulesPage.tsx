@@ -1,67 +1,186 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CalendarClock, Loader2, Plus, X } from 'lucide-react';
-import { collection, doc, getDocs, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
+import { CalendarClock, Loader2, Pencil, Plus, Power, X } from 'lucide-react';
+import {
+  collection,
+  doc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { recordAuditEntry } from '../../services/audit';
 import { OperationType, ScheduleRecord } from '../../types/domain';
 
+const DEFAULT_FORM = {
+  name: '',
+  startTime: '09:00',
+  endTime: '18:00',
+  breakMinutes: '60',
+  dailyMinutes: '480',
+};
+
 export function SchedulesPage() {
   const { profile, company } = useAuth();
   const [schedules, setSchedules] = useState<ScheduleRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingSchedule, setEditingSchedule] = useState<ScheduleRecord | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
 
-  const [form, setForm] = useState({
-    name: '',
-    startTime: '09:00',
-    endTime: '18:00',
-    breakMinutes: '60',
-    dailyMinutes: '480',
-  });
+  const [form, setForm] = useState(DEFAULT_FORM);
 
   const loadSchedules = useCallback(async () => {
-    if (!profile?.companyId) return;
+    if (!profile?.companyId || !profile.uid) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
-      const snap = await getDocs(
-        query(collection(db, 'schedules'), where('companyId', '==', profile.companyId))
+      const scopeConstraint =
+        profile.role === 'SUPERADMIN'
+          ? where('companyId', '==', profile.companyId)
+          : where('adminUids', 'array-contains', profile.uid);
+      const snap = await getDocs(query(collection(db, 'schedules'), scopeConstraint));
+      setSchedules(
+        snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as ScheduleRecord)
+          .filter((item) => item.companyId === profile.companyId)
       );
-      setSchedules(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as ScheduleRecord));
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'schedules');
     } finally {
       setLoading(false);
     }
-  }, [profile?.companyId]);
+  }, [profile?.companyId, profile?.role, profile?.uid]);
 
   useEffect(() => {
     void loadSchedules();
   }, [loadSchedules]);
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const openCreateModal = () => {
+    setEditingSchedule(null);
+    setForm(DEFAULT_FORM);
+    setModalOpen(true);
+  };
+
+  const openEditModal = (schedule: ScheduleRecord) => {
+    setEditingSchedule(schedule);
+    setForm({
+      name: schedule.name,
+      startTime: schedule.startTime,
+      endTime: schedule.endTime,
+      breakMinutes: String(schedule.breakMinutes),
+      dailyMinutes: String(schedule.dailyMinutes),
+    });
+    setModalOpen(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile?.companyId || !company) return;
     setSubmitting(true);
     try {
       const adminUids = company.adminUids.includes(profile.uid)
-        ? company.adminUids
-        : [...company.adminUids, profile.uid].slice(0, 10);
+        ? company.adminUids.slice(0, 25)
+        : [...company.adminUids, profile.uid].slice(0, 25);
 
-      const ref = doc(collection(db, 'schedules'));
-      await setDoc(ref, {
-        companyId: profile.companyId,
-        name: form.name.trim(),
-        startTime: form.startTime,
-        endTime: form.endTime,
-        breakMinutes: Number(form.breakMinutes),
-        dailyMinutes: Number(form.dailyMinutes),
-        workDays: ['SEG', 'TER', 'QUA', 'QUI', 'SEX'],
-        active: true,
+      const trimmedName = form.name.trim();
+      const breakMinutes = Number(form.breakMinutes);
+      const dailyMinutes = Number(form.dailyMinutes);
+
+      if (editingSchedule) {
+        await updateDoc(doc(db, 'schedules', editingSchedule.id), {
+          name: trimmedName,
+          startTime: form.startTime,
+          endTime: form.endTime,
+          breakMinutes,
+          dailyMinutes,
+          adminUids,
+          updatedAt: serverTimestamp(),
+        });
+
+        await recordAuditEntry({
+          companyId: profile.companyId,
+          actorUid: profile.uid,
+          actorRole: profile.role,
+          actorName: profile.fullName,
+          actorUsername: profile.username,
+          action: 'HORARIO_ATUALIZADO',
+          targetCollection: 'schedules',
+          targetId: editingSchedule.id,
+          summary:
+            `Jornada "${trimmedName}" alterada para ${form.startTime}-${form.endTime} (pausa ${breakMinutes}m, carga ${dailyMinutes}m).`.slice(
+              0,
+              290
+            ),
+          adminUids,
+        });
+      } else {
+        const ref = doc(collection(db, 'schedules'));
+        await setDoc(ref, {
+          companyId: profile.companyId,
+          name: trimmedName,
+          startTime: form.startTime,
+          endTime: form.endTime,
+          breakMinutes,
+          dailyMinutes,
+          workDays: ['SEG', 'TER', 'QUA', 'QUI', 'SEX'],
+          active: true,
+          adminUids,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        await recordAuditEntry({
+          companyId: profile.companyId,
+          actorUid: profile.uid,
+          actorRole: profile.role,
+          actorName: profile.fullName,
+          actorUsername: profile.username,
+          action: 'HORARIO_CRIADO',
+          targetCollection: 'schedules',
+          targetId: ref.id,
+          summary: `Jornada ${trimmedName} (${form.startTime}-${form.endTime}) configurada.`.slice(
+            0,
+            290
+          ),
+          adminUids,
+        });
+      }
+
+      setModalOpen(false);
+      setEditingSchedule(null);
+      setForm(DEFAULT_FORM);
+      await loadSchedules();
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        editingSchedule ? OperationType.UPDATE : OperationType.CREATE,
+        editingSchedule ? `schedules/${editingSchedule.id}` : 'schedules'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleActive = async (schedule: ScheduleRecord) => {
+    if (!profile?.companyId || !company) return;
+    setTogglingId(schedule.id);
+    try {
+      const adminUids = company.adminUids.includes(profile.uid)
+        ? company.adminUids.slice(0, 25)
+        : [...company.adminUids, profile.uid].slice(0, 25);
+      const nextActive = !schedule.active;
+
+      await updateDoc(doc(db, 'schedules', schedule.id), {
+        active: nextActive,
         adminUids,
-        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
 
@@ -69,26 +188,25 @@ export function SchedulesPage() {
         companyId: profile.companyId,
         actorUid: profile.uid,
         actorRole: profile.role,
-        action: 'HORARIO_CRIADO',
+        actorName: profile.fullName,
+        actorUsername: profile.username,
+        action: 'HORARIO_ESTADO_ALTERADO',
         targetCollection: 'schedules',
-        targetId: ref.id,
-        summary: `Jornada ${form.name.trim()} (${form.startTime}-${form.endTime}) configurada.`,
+        targetId: schedule.id,
+        summary: `Jornada "${schedule.name}" ${nextActive ? 'ativada' : 'desativada'}.`.slice(
+          0,
+          290
+        ),
         adminUids,
       });
 
-      setModalOpen(false);
-      setForm({
-        name: '',
-        startTime: '09:00',
-        endTime: '18:00',
-        breakMinutes: '60',
-        dailyMinutes: '480',
-      });
-      await loadSchedules();
+      setSchedules((prev) =>
+        prev.map((item) => (item.id === schedule.id ? { ...item, active: nextActive } : item))
+      );
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, 'schedules');
+      handleFirestoreError(err, OperationType.UPDATE, `schedules/${schedule.id}`);
     } finally {
-      setSubmitting(false);
+      setTogglingId(null);
     }
   };
 
@@ -100,7 +218,7 @@ export function SchedulesPage() {
         actions={
           <button
             type="button"
-            onClick={() => setModalOpen(true)}
+            onClick={openCreateModal}
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
           >
             <Plus className="h-4 w-4" />
@@ -126,9 +244,13 @@ export function SchedulesPage() {
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {schedules.map((s) => (
             <div key={s.id} className="rounded-2xl border border-slate-200 bg-white p-5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h2 className="text-base font-bold text-slate-900">{s.name}</h2>
-                <span className="text-xs font-semibold text-emerald-700">
+                <span
+                  className={`text-xs font-semibold ${
+                    s.active ? 'text-emerald-700' : 'text-slate-500'
+                  }`}
+                >
                   {s.active ? 'Ativo' : 'Inativo'}
                 </span>
               </div>
@@ -136,11 +258,31 @@ export function SchedulesPage() {
                 {s.startTime} — {s.endTime}
               </p>
               <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                Pausa: {s.breakMinutes} min · Carga diária: {Math.round((s.dailyMinutes / 60) * 10) / 10}h
+                Pausa: {s.breakMinutes} min · Carga diária:{' '}
+                {Math.round((s.dailyMinutes / 60) * 10) / 10}h
               </p>
-              <p className="mt-3 border-t border-slate-100 pt-3 text-xs text-slate-600">
-                {s.workDays.join(' · ')}
-              </p>
+              <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                <span className="text-xs text-slate-600">{s.workDays.join(' · ')}</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(s)}
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    <span>Editar</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={togglingId === s.id}
+                    onClick={() => void handleToggleActive(s)}
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <Power className="h-3 w-3" />
+                    <span>{s.active ? 'Desativar' : 'Ativar'}</span>
+                  </button>
+                </div>
+              </div>
             </div>
           ))}
         </div>
@@ -150,10 +292,15 @@ export function SchedulesPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-              <h2 className="text-lg font-bold text-slate-900">Criar jornada de trabalho</h2>
+              <h2 className="text-lg font-bold text-slate-900">
+                {editingSchedule ? 'Editar jornada de trabalho' : 'Criar jornada de trabalho'}
+              </h2>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={() => {
+                  setModalOpen(false);
+                  setEditingSchedule(null);
+                }}
                 aria-label="Fechar"
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
               >
@@ -161,7 +308,7 @@ export function SchedulesPage() {
               </button>
             </div>
 
-            <form onSubmit={handleCreate} className="mt-4 space-y-3.5">
+            <form onSubmit={handleSave} className="mt-4 space-y-3.5">
               <div>
                 <label className="text-xs font-semibold text-slate-700">Nome do horário</label>
                 <input
@@ -223,7 +370,10 @@ export function SchedulesPage() {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={() => {
+                    setModalOpen(false);
+                    setEditingSchedule(null);
+                  }}
                   className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600"
                 >
                   Cancelar
@@ -233,7 +383,11 @@ export function SchedulesPage() {
                   disabled={submitting}
                   className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
                 >
-                  {submitting ? 'A guardar...' : 'Guardar horário'}
+                  {submitting
+                    ? 'A guardar...'
+                    : editingSchedule
+                      ? 'Guardar alterações'
+                      : 'Guardar horário'}
                 </button>
               </div>
             </form>

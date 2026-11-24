@@ -1,0 +1,11 @@
+dist/
+build/
+coverage/
+node_modules/
+public/
+.husky/
+.aistudio/
+bun.lock
+firestore.rules
+firebase-blueprint.json
+*.md

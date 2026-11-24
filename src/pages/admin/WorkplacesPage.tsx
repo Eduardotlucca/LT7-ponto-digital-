@@ -14,7 +14,12 @@ import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { recordAuditEntry } from '../../services/audit';
-import { EmployeeRecord, OperationType, WorkplaceRecord } from '../../types/domain';
+import {
+  EmployeeRecord,
+  OperationType,
+  WorkplaceRecord,
+  getEmployeeAssignedWorkplaceIds,
+} from '../../types/domain';
 import { formatCoordinatesPT } from '../../utils/formatters';
 import { captureCurrentGpsPosition } from '../../utils/geolocation';
 
@@ -150,7 +155,9 @@ export function WorkplacesPage() {
 
   const openAssignModal = (w: WorkplaceRecord) => {
     setAssignTarget(w);
-    setSelectedEmpIds(employees.filter((e) => e.workplaceId === w.id).map((e) => e.id));
+    setSelectedEmpIds(
+      employees.filter((e) => getEmployeeAssignedWorkplaceIds(e).includes(w.id)).map((e) => e.id)
+    );
     setAssignFeedback(null);
   };
 
@@ -168,23 +175,39 @@ export function WorkplacesPage() {
     setAssignFeedback(null);
     try {
       const selectedSet = new Set(selectedEmpIds);
-      const changedEmployees: { emp: EmployeeRecord; nextWorkplaceId: string | null }[] = [];
+      const changedEmployees: {
+        emp: EmployeeRecord;
+        nextWorkplaceIds: string[];
+        nextPrimaryWorkplaceId: string | null;
+      }[] = [];
 
       for (const emp of employees) {
-        const wasInThisObra = emp.workplaceId === assignTarget.id;
+        const currentIds = getEmployeeAssignedWorkplaceIds(emp);
+        const wasInThisObra = currentIds.includes(assignTarget.id);
         const willBeInThisObra = selectedSet.has(emp.id);
 
         if (!wasInThisObra && willBeInThisObra) {
-          changedEmployees.push({ emp, nextWorkplaceId: assignTarget.id });
+          const nextIds = Array.from(new Set([...currentIds, assignTarget.id])).slice(0, 50);
+          changedEmployees.push({
+            emp,
+            nextWorkplaceIds: nextIds,
+            nextPrimaryWorkplaceId: nextIds[0] ?? null,
+          });
         } else if (wasInThisObra && !willBeInThisObra) {
-          changedEmployees.push({ emp, nextWorkplaceId: null });
+          const nextIds = currentIds.filter((id) => id !== assignTarget.id);
+          changedEmployees.push({
+            emp,
+            nextWorkplaceIds: nextIds,
+            nextPrimaryWorkplaceId: nextIds[0] ?? null,
+          });
         }
       }
 
       await Promise.all(
-        changedEmployees.map(({ emp, nextWorkplaceId }) =>
+        changedEmployees.map(({ emp, nextWorkplaceIds, nextPrimaryWorkplaceId }) =>
           updateDoc(doc(db, 'employees', emp.id), {
-            workplaceId: nextWorkplaceId,
+            workplaceId: nextPrimaryWorkplaceId,
+            workplaceIds: nextWorkplaceIds,
             updatedAt: serverTimestamp(),
           })
         )
@@ -193,20 +216,23 @@ export function WorkplacesPage() {
       if (changedEmployees.length > 0) {
         const adminUids =
           profile.role === 'ADMINISTRADOR' && !company.adminUids.includes(profile.uid)
-            ? [...company.adminUids, profile.uid].slice(0, 10)
-            : company.adminUids;
+            ? [...company.adminUids, profile.uid].slice(0, 25)
+            : company.adminUids.slice(0, 25);
 
         await recordAuditEntry({
           companyId: profile.companyId,
           actorUid: profile.uid,
           actorRole: profile.role,
+          actorName: profile.fullName,
+          actorUsername: profile.username,
           action: 'EQUIPA_OBRA_ATUALIZADA',
           targetCollection: 'workplaces',
           targetId: assignTarget.id,
-          summary: `Equipa da obra "${assignTarget.name}" atualizada (${selectedSet.size} funcionário(s) fixo(s)).`.slice(
-            0,
-            290
-          ),
+          summary:
+            `Equipa da obra "${assignTarget.name}" atualizada (${selectedSet.size} funcionário(s) associado(s)).`.slice(
+              0,
+              290
+            ),
           adminUids,
         });
       }
@@ -293,8 +319,8 @@ export function WorkplacesPage() {
     try {
       const adminUids =
         profile.role === 'ADMINISTRADOR' && !company.adminUids.includes(profile.uid)
-          ? [...company.adminUids, profile.uid].slice(0, 10)
-          : company.adminUids;
+          ? [...company.adminUids, profile.uid].slice(0, 25)
+          : company.adminUids.slice(0, 25);
 
       const addressTrim = form.address.trim();
       const postalTrim = form.postalCode.trim();
@@ -321,10 +347,11 @@ export function WorkplacesPage() {
           action: 'LOCAL_TRABALHO_ATUALIZADO',
           targetCollection: 'workplaces',
           targetId: editingWorkplace.id,
-          summary: `Obra/local ${nameTrim} atualizado (raio ${Math.round(radius)} m, GPS ${formatCoordinatesPT(latitude, longitude)}).`.slice(
-            0,
-            290
-          ),
+          summary:
+            `Obra/local ${nameTrim} atualizado (raio ${Math.round(radius)} m, GPS ${formatCoordinatesPT(latitude, longitude)}).`.slice(
+              0,
+              290
+            ),
           adminUids,
         });
       } else {
@@ -353,10 +380,11 @@ export function WorkplacesPage() {
           action: 'LOCAL_TRABALHO_CRIADO',
           targetCollection: 'workplaces',
           targetId: ref.id,
-          summary: `Obra/local ${nameTrim}${cityTrim ? ` (${cityTrim})` : ''} registada com raio GPS de ${Math.round(radius)} m.`.slice(
-            0,
-            290
-          ),
+          summary:
+            `Obra/local ${nameTrim}${cityTrim ? ` (${cityTrim})` : ''} registada com raio GPS de ${Math.round(radius)} m.`.slice(
+              0,
+              290
+            ),
           adminUids,
         });
       }
@@ -401,11 +429,15 @@ export function WorkplacesPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 text-xs text-slate-600">
           <div className="flex flex-wrap items-center gap-4">
             <span>
-              <strong className="text-slate-900 tabular-nums">{assignedCount}</strong> funcionário(s) em obra fixa
+              <strong className="text-slate-900 tabular-nums">{assignedCount}</strong>{' '}
+              funcionário(s) em obra fixa
             </span>
-            <span className="text-slate-300" aria-hidden="true">·</span>
+            <span className="text-slate-300" aria-hidden="true">
+              ·
+            </span>
             <span>
-              <strong className="text-indigo-700 tabular-nums">{unassignedCount}</strong> sem obra fixa (autorizados em qualquer obra ativa)
+              <strong className="text-indigo-700 tabular-nums">{unassignedCount}</strong> sem obra
+              fixa (autorizados em qualquer obra ativa)
             </span>
           </div>
           <span className="text-[11px] text-slate-500">
@@ -429,9 +461,12 @@ export function WorkplacesPage() {
       ) : workplaces.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-10 text-center">
           <HardHat className="h-8 w-8 text-slate-300" />
-          <p className="mt-2 text-sm font-semibold text-slate-700">Sem obras ou locais registados</p>
+          <p className="mt-2 text-sm font-semibold text-slate-700">
+            Sem obras ou locais registados
+          </p>
           <p className="mt-1 max-w-md text-xs text-slate-500">
-            Adicione as obras ou frentes de trabalho indicando apenas o nome (morada e coordenadas GPS são opcionais).
+            Adicione as obras ou frentes de trabalho indicando apenas o nome (morada e coordenadas
+            GPS são opcionais).
           </p>
         </div>
       ) : (
@@ -440,7 +475,10 @@ export function WorkplacesPage() {
             const hasCoords = typeof w.latitude === 'number' && typeof w.longitude === 'number';
             const assignedToThis = employees.filter((e) => e.workplaceId === w.id);
             return (
-              <div key={w.id} className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5">
+              <div
+                key={w.id}
+                className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5"
+              >
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-base font-bold text-slate-900">{w.name}</h2>
@@ -473,7 +511,8 @@ export function WorkplacesPage() {
                         : assignedToThis
                             .slice(0, 3)
                             .map((e) => e.fullName)
-                            .join(', ') + (assignedToThis.length > 3 ? ` +${assignedToThis.length - 3}` : '')}
+                            .join(', ') +
+                          (assignedToThis.length > 3 ? ` +${assignedToThis.length - 3}` : '')}
                     </p>
                   </div>
                 </div>
@@ -623,9 +662,7 @@ export function WorkplacesPage() {
                     ) : (
                       <Crosshair className="h-3.5 w-3.5 text-indigo-600" />
                     )}
-                    <span>
-                      {capturingGps ? 'A obter GPS...' : 'Capturar coordenadas atuais'}
-                    </span>
+                    <span>{capturingGps ? 'A obter GPS...' : 'Capturar coordenadas atuais'}</span>
                   </button>
                 </div>
 
@@ -658,7 +695,9 @@ export function WorkplacesPage() {
               <div>
                 <label className="text-xs font-semibold text-slate-700">
                   Raio de tolerância GPS (metros){' '}
-                  <span className="font-normal text-slate-400">(opcional · predefinição 150 m)</span>
+                  <span className="font-normal text-slate-400">
+                    (opcional · predefinição 150 m)
+                  </span>
                 </label>
                 <input
                   type="number"
@@ -699,7 +738,11 @@ export function WorkplacesPage() {
                   disabled={submitting}
                   className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
                 >
-                  {submitting ? 'A guardar...' : editingWorkplace ? 'Atualizar obra' : 'Guardar obra'}
+                  {submitting
+                    ? 'A guardar...'
+                    : editingWorkplace
+                      ? 'Atualizar obra'
+                      : 'Guardar obra'}
                 </button>
               </div>
             </form>
@@ -717,7 +760,8 @@ export function WorkplacesPage() {
                   Atribuir equipa · {assignTarget.name}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Marque os funcionários fixos nesta obra. Se desmarcar um funcionário desta obra, ele passa a ficar &ldquo;Sem obra fixa&rdquo;.
+                  Marque os funcionários fixos nesta obra. Se desmarcar um funcionário desta obra,
+                  ele passa a ficar &ldquo;Sem obra fixa&rdquo;.
                 </p>
               </div>
               <button
@@ -733,7 +777,8 @@ export function WorkplacesPage() {
             <form onSubmit={handleSaveAssignments} className="mt-4 space-y-3">
               {employees.length === 0 ? (
                 <p className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
-                  Ainda não existem funcionários registados nesta empresa. Registe colaboradores no menu Funcionários.
+                  Ainda não existem funcionários registados nesta empresa. Registe colaboradores no
+                  menu Funcionários.
                 </p>
               ) : (
                 <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">

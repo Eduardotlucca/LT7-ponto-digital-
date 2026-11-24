@@ -35,7 +35,7 @@ export function formatDateTimePT(input: Date | string): string {
 }
 
 export function formatTimeEntryLabel(
-  type: 'ENTRADA' | 'PAUSA_INICIO' | 'PAUSA_FIM' | 'SAIDA'
+  type: 'ENTRADA' | 'PAUSA_INICIO' | 'PAUSA_FIM' | 'TRANSFERENCIA_OBRA' | 'SAIDA'
 ): string {
   switch (type) {
     case 'ENTRADA':
@@ -44,6 +44,8 @@ export function formatTimeEntryLabel(
       return 'Início do intervalo';
     case 'PAUSA_FIM':
       return 'Fim do intervalo';
+    case 'TRANSFERENCIA_OBRA':
+      return 'Transferência de obra';
     case 'SAIDA':
       return 'Saída';
   }

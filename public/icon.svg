@@ -1,6 +1,89 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
-  <rect width="512" height="512" rx="112" fill="#0F172A"/>
-  <circle cx="256" cy="256" r="144" stroke="#4F46E5" stroke-width="28"/>
-  <path d="M256 168V256L318 296" stroke="#FFFFFF" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="256" cy="256" r="18" fill="#10B981"/>
+  <defs>
+    <radialGradient id="bgGlow" cx="72%" cy="22%" r="78%" fx="72%" fy="22%">
+      <stop offset="0%" stop-color="#0B5ED7" />
+      <stop offset="46%" stop-color="#06286B" />
+      <stop offset="100%" stop-color="#020D2B" />
+    </radialGradient>
+    <radialGradient id="cyanHalo" cx="58%" cy="32%" r="44%">
+      <stop offset="0%" stop-color="#00D4FF" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#00D4FF" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="swooshGrad" x1="88" y1="265" x2="418" y2="215" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284C7" />
+      <stop offset="48%" stop-color="#00C8FF" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <linearGradient id="pinGrad" x1="348" y1="74" x2="348" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38E2FF" />
+      <stop offset="100%" stop-color="#0095F6" />
+    </linearGradient>
+    <linearGradient id="sevenGrad" x1="316" y1="284" x2="386" y2="374" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3CE4FF" />
+      <stop offset="100%" stop-color="#008CFF" />
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="112" fill="url(#bgGlow)" />
+  <rect width="512" height="512" rx="112" fill="url(#cyanHalo)" />
+
+  <!-- Arco do relógio -->
+  <path
+    d="M150 236 A102 102 0 1 1 322 222"
+    stroke="#FFFFFF"
+    stroke-width="20"
+    stroke-linecap="round"
+  />
+
+  <!-- Marcadores das horas -->
+  <g stroke="#FFFFFF" stroke-width="8" stroke-linecap="round" opacity="0.92">
+    <line x1="234" y1="90" x2="234" y2="104" />
+    <line x1="184" y1="104" x2="191" y2="116" />
+    <line x1="150" y1="140" x2="162" y2="147" />
+    <line x1="142" y1="186" x2="156" y2="186" />
+    <line x1="154" y1="226" x2="166" y2="219" />
+    <line x1="282" y1="104" x2="275" y2="116" />
+  </g>
+
+  <!-- Ponteiros do relógio -->
+  <path
+    d="M234 134 V184 L276 206"
+    stroke="#FFFFFF"
+    stroke-width="15"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <circle cx="234" cy="184" r="10" fill="#FFFFFF" />
+
+  <!-- Pin de localização GPS -->
+  <path
+    d="M348 76 C318 76 294 100 294 130 C294 166 340 205 345 209 C347 211 349 211 351 209 C356 205 402 166 402 130 C402 100 378 76 348 76 Z"
+    fill="url(#pinGrad)"
+  />
+  <circle cx="348" cy="128" r="20" fill="#04194A" />
+
+  <!-- Órbita dinâmica em ciano e azul -->
+  <path
+    d="M96 226 C78 260 128 286 238 268 C332 252 406 218 416 184 C412 224 340 266 238 284 C122 304 68 274 96 226 Z"
+    fill="url(#swooshGrad)"
+  />
+
+  <!-- Logotipo LT7 -->
+  <g transform="translate(0, 6)">
+    <path d="M142 284 H168 L155 352 H201 L197 374 H125 Z" fill="#FFFFFF" />
+    <path d="M214 284 H296 L292 306 H263 L250 374 H224 L237 306 H210 Z" fill="#FFFFFF" />
+    <path d="M306 284 H390 L386 304 L340 374 H311 L356 306 H302 Z" fill="url(#sevenGrad)" />
+  </g>
+
+  <!-- Subtítulo Ponto Digital -->
+  <text
+    x="256"
+    y="438"
+    text-anchor="middle"
+    fill="#FFFFFF"
+    font-family="Plus Jakarta Sans, Noto Sans, Liberation Sans, sans-serif"
+    font-size="45"
+    font-weight="700"
+    letter-spacing="-0.5"
+  >Ponto Digital</text>
 </svg>

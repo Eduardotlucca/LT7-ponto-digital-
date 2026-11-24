@@ -16,17 +16,9 @@ import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { apiRequest } from '../../services/api';
 import { recordAuditEntry } from '../../services/audit';
-import {
-  EmployeeRecord,
-  OperationType,
-  ReportRecord,
-  ScheduleRecord,
-  TimeEntryRecord,
-  WorkplaceRecord,
-} from '../../types/domain';
+import { EmployeeRecord, OperationType, ReportRecord, WorkplaceRecord } from '../../types/domain';
 import { formatCurrencyEUR } from '../../utils/formatters';
 import {
-  buildMonthlyReportData,
   getCurrentLisbonMonthInputValue,
   monthInputToPeriodLabel,
   MonthlyReportData,
@@ -45,8 +37,10 @@ export function ReportsPage() {
   const { profile, company } = useAuth();
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
+  const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
   const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentLisbonMonthInputValue);
   const [selectedEmployeeUid, setSelectedEmployeeUid] = useState<string>('ALL');
+  const [selectedWorkplaceId, setSelectedWorkplaceId] = useState<string>('ALL');
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [openingReportId, setOpeningReportId] = useState<string | null>(null);
@@ -79,9 +73,10 @@ export function ReportsPage() {
           ? where('companyId', '==', profile.companyId)
           : where('adminUids', 'array-contains', profile.uid);
 
-      const [reportsSnap, employeesSnap] = await Promise.all([
+      const [reportsSnap, employeesSnap, workplacesSnap] = await Promise.all([
         getDocs(query(collection(db, 'reports'), scopeConstraint)),
         getDocs(query(collection(db, 'employees'), scopeConstraint)),
+        getDocs(query(collection(db, 'workplaces'), scopeConstraint)),
       ]);
 
       const reportList = reportsSnap.docs
@@ -95,6 +90,12 @@ export function ReportsPage() {
         .filter((e) => e.companyId === profile.companyId)
         .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'));
       setEmployees(empList);
+
+      const wpList = workplacesSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as WorkplaceRecord)
+        .filter((w) => w.companyId === profile.companyId)
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-PT'));
+      setWorkplaces(wpList);
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'reports');
     } finally {
@@ -107,50 +108,30 @@ export function ReportsPage() {
   }, [loadReportsAndEmployees]);
 
   const buildPdfForPeriod = useCallback(
-    async (title: string, periodLabel: string, filterEmployeeUid?: string | null) => {
+    async (
+      title: string,
+      periodLabel: string,
+      filterEmployeeUid?: string | null,
+      filterWorkplaceId?: string | null
+    ) => {
       if (!profile?.companyId || !profile.uid || !company) {
         throw new Error('Selecione uma empresa ativa para gerar o relatório PDF.');
       }
 
-      const scopeConstraint =
-        profile.role === 'SUPERADMIN'
-          ? where('companyId', '==', profile.companyId)
-          : where('adminUids', 'array-contains', profile.uid);
-
-      const [entriesSnap, empSnap, schedSnap, wpSnap] = await Promise.all([
-        getDocs(query(collection(db, 'timeEntries'), scopeConstraint)),
-        getDocs(query(collection(db, 'employees'), scopeConstraint)),
-        getDocs(query(collection(db, 'schedules'), scopeConstraint)),
-        getDocs(query(collection(db, 'workplaces'), scopeConstraint)),
-      ]);
-
-      const entries = entriesSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord)
-        .filter((item) => item.companyId === profile.companyId);
-      const empList = empSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
-        .filter((item) => item.companyId === profile.companyId);
-      const schedList = schedSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as ScheduleRecord)
-        .filter((item) => item.companyId === profile.companyId);
-      const wpList = wpSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as WorkplaceRecord)
-        .filter((item) => item.companyId === profile.companyId);
-
-      const summary = buildMonthlyReportData({
-        company,
-        periodLabel,
-        entries,
-        employees: empList,
-        schedules: schedList,
-        workplaces: wpList,
-        filterEmployeeUid: filterEmployeeUid ?? null,
+      const summary = await apiRequest<MonthlyReportData>('/api/workday/calculate', {
+        method: 'POST',
+        body: JSON.stringify({
+          companyId: profile.companyId,
+          period: periodLabel,
+          employeeUid: filterEmployeeUid ?? null,
+          workplaceId: filterWorkplaceId ?? null,
+        }),
       });
 
       const generated = generateMonthlyReportPdf(title, summary);
       return { generated, summary };
     },
-    [company, profile?.companyId, profile?.role, profile?.uid]
+    [company, profile?.companyId, profile?.uid]
   );
 
   const handleOpenReport = async (rep: ReportRecord, downloadOnly = false) => {
@@ -160,7 +141,8 @@ export function ReportsPage() {
       const { generated, summary } = await buildPdfForPeriod(
         rep.title,
         rep.periodLabel,
-        rep.employeeUid ?? null
+        rep.employeeUid ?? null,
+        rep.workplaceId ?? null
       );
 
       if (downloadOnly) {
@@ -198,12 +180,23 @@ export function ReportsPage() {
       const periodLabel = monthInputToPeriodLabel(selectedMonth);
       const targetEmp =
         selectedEmployeeUid !== 'ALL'
-          ? employees.find((e) => e.uid === selectedEmployeeUid) ?? null
+          ? (employees.find((e) => e.uid === selectedEmployeeUid) ?? null)
+          : null;
+      const targetWp =
+        selectedWorkplaceId !== 'ALL'
+          ? (workplaces.find((w) => w.id === selectedWorkplaceId) ?? null)
           : null;
       const filterUid = targetEmp && !targetEmp.uid.startsWith('pendente-') ? targetEmp.uid : null;
-      const reportTitle = targetEmp
-        ? `Mapa Mensal de Ponto — ${targetEmp.fullName} (${periodLabel})`
-        : `Mapa Mensal de Assiduidade — ${periodLabel}`;
+      const filterWpId = targetWp ? targetWp.id : null;
+
+      let reportTitle = `Mapa Mensal de Assiduidade — ${periodLabel}`;
+      if (targetEmp && targetWp) {
+        reportTitle = `Mapa Mensal — ${targetEmp.fullName} · ${targetWp.name} (${periodLabel})`;
+      } else if (targetEmp) {
+        reportTitle = `Mapa Mensal de Ponto — ${targetEmp.fullName} (${periodLabel})`;
+      } else if (targetWp) {
+        reportTitle = `Mapa Mensal por Obra — ${targetWp.name} (${periodLabel})`;
+      }
 
       const prepared = await apiRequest<{
         title: string;
@@ -220,13 +213,14 @@ export function ReportsPage() {
       });
 
       const adminUids = company.adminUids.includes(profile.uid)
-        ? company.adminUids
-        : [...company.adminUids, profile.uid].slice(0, 10);
+        ? company.adminUids.slice(0, 25)
+        : [...company.adminUids, profile.uid].slice(0, 25);
 
       const reportRef = doc(collection(db, 'reports'));
       await setDoc(reportRef, {
         companyId: profile.companyId,
         employeeUid: filterUid,
+        workplaceId: filterWpId,
         title: prepared.title,
         periodLabel: prepared.periodLabel,
         format: prepared.format,
@@ -240,20 +234,24 @@ export function ReportsPage() {
         companyId: profile.companyId,
         actorUid: profile.uid,
         actorRole: profile.role,
+        actorName: profile.fullName,
+        actorUsername: profile.username,
         action: 'RELATORIO_PDF_GERADO',
         targetCollection: 'reports',
         targetId: reportRef.id,
-        summary: `Relatório mensal PDF gerado para ${prepared.periodLabel}${targetEmp ? ` (${targetEmp.fullName})` : ''}.`.slice(
-          0,
-          290
-        ),
+        summary:
+          `Relatório mensal PDF gerado para ${prepared.periodLabel}${targetEmp ? ` (${targetEmp.fullName})` : ''}${targetWp ? ` [Obra: ${targetWp.name}]` : ''}.`.slice(
+            0,
+            290
+          ),
         adminUids,
       });
 
       const { generated, summary } = await buildPdfForPeriod(
         prepared.title,
         prepared.periodLabel,
-        filterUid
+        filterUid,
+        filterWpId
       );
       setPdfPreview((prev) => {
         revokePreviewUrl(prev?.blobUrl);
@@ -283,7 +281,7 @@ export function ReportsPage() {
     <div className="space-y-5">
       <PageHeader
         title="Relatórios mensais PDF"
-        subtitle="Apuramento automático de horas normais, horas extras e totais em EUR com abertura imediata em PDF."
+        subtitle="Apuramento por empresa, colaborador e obra com taxas históricas preservadas e abertura imediata em PDF."
         actions={
           <button
             type="button"
@@ -298,7 +296,7 @@ export function ReportsPage() {
       />
 
       {/* Parâmetros de apuramento e taxas da empresa */}
-      <div className="grid gap-4 rounded-2xl border border-slate-200 bg-white p-5 lg:grid-cols-3">
+      <div className="grid gap-4 rounded-2xl border border-slate-200 bg-white p-5 lg:grid-cols-4">
         <div>
           <label className="text-xs font-semibold text-slate-700">Mês / Ano do relatório</label>
           <input
@@ -310,13 +308,13 @@ export function ReportsPage() {
         </div>
 
         <div>
-          <label className="text-xs font-semibold text-slate-700">Âmbito de colaboradores</label>
+          <label className="text-xs font-semibold text-slate-700">Colaborador</label>
           <select
             value={selectedEmployeeUid}
             onChange={(e) => setSelectedEmployeeUid(e.target.value)}
             className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500"
           >
-            <option value="ALL">Toda a empresa</option>
+            <option value="ALL">Todos os colaboradores</option>
             {employees
               .filter((e) => !e.uid.startsWith('pendente-'))
               .map((emp) => (
@@ -327,23 +325,38 @@ export function ReportsPage() {
           </select>
         </div>
 
+        <div>
+          <label className="text-xs font-semibold text-slate-700">Obra / Local</label>
+          <select
+            value={selectedWorkplaceId}
+            onChange={(e) => setSelectedWorkplaceId(e.target.value)}
+            className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500"
+          >
+            <option value="ALL">Todas as obras</option>
+            {workplaces.map((wp) => (
+              <option key={wp.id} value={wp.id}>
+                {wp.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
         <div className="flex flex-col justify-between rounded-xl border border-indigo-100 bg-indigo-50/50 px-4 py-3">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
               <Euro className="h-3.5 w-3.5 text-indigo-600" />
-              Valores hora da empresa
+              Remunerações
             </span>
             <Link
-              to="/admin/configuracoes"
+              to="/admin/remuneracoes"
               className="text-[11px] font-semibold text-indigo-700 hover:underline"
             >
-              Alterar valores
+              Gerir taxas
             </Link>
           </div>
           <p className="mt-1 text-xs text-slate-600 tabular-nums">
-            Hora normal: <strong className="text-slate-900">{formatCurrencyEUR(normalRate)}/h</strong>{' '}
-            · Hora extra:{' '}
-            <strong className="text-amber-700">{formatCurrencyEUR(overtimeRate)}/h</strong>
+            Base: <strong className="text-slate-900">{formatCurrencyEUR(normalRate)}/h</strong> ·
+            Extra: <strong className="text-amber-700">{formatCurrencyEUR(overtimeRate)}/h</strong>
           </p>
         </div>
       </div>
@@ -365,7 +378,8 @@ export function ReportsPage() {
             <BarChart3 className="h-8 w-8 text-slate-300" />
             <p className="mt-2 text-sm font-semibold text-slate-700">Sem relatórios gerados</p>
             <p className="mt-1 text-xs text-slate-500">
-              Selecione o mês acima e clique em &ldquo;Gerar e abrir PDF mensal&rdquo; para calcular horas normais, extras e abrir o documento.
+              Selecione o mês, colaborador ou obra acima e clique em &ldquo;Gerar e abrir PDF
+              mensal&rdquo;.
             </p>
           </div>
         ) : (
@@ -377,7 +391,7 @@ export function ReportsPage() {
                   key={rep.id}
                   className="flex flex-wrap items-center justify-between gap-3 px-6 py-4"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex min-w-0 items-center gap-3">
                     <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
                       <FileText className="h-4 w-4" />
                     </div>

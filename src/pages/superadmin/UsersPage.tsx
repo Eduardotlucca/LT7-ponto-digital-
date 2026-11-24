@@ -23,9 +23,7 @@ export function UsersPage() {
         getDocs(collection(db, 'invitations')),
       ]);
       setUsers(usersSnap.docs.map((d) => d.data() as UserProfileRecord));
-      setInvitations(
-        invitesSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as InvitationRecord)
-      );
+      setInvitations(invitesSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as InvitationRecord));
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'users/invitations');
     } finally {
@@ -94,7 +92,9 @@ export function UsersPage() {
         ) : filteredUsers.length === 0 ? (
           <div className="flex flex-col items-center justify-center p-10 text-center">
             <Users className="h-8 w-8 text-slate-300" />
-            <p className="mt-2 text-sm font-semibold text-slate-700">Sem utilizadores encontrados</p>
+            <p className="mt-2 text-sm font-semibold text-slate-700">
+              Sem utilizadores encontrados
+            </p>
           </div>
         ) : (
           <div className="overflow-x-auto">

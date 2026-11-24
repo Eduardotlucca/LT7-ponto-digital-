@@ -2,18 +2,19 @@ export type UserRole = 'SUPERADMIN' | 'ADMINISTRADOR' | 'FUNCIONARIO';
 
 export type CompanyStatus = 'ATIVA' | 'SUSPENSA' | 'TRIAL';
 
-export type TimeEntryType = 'ENTRADA' | 'PAUSA_INICIO' | 'PAUSA_FIM' | 'SAIDA';
+export type TimeEntryType =
+  'ENTRADA' | 'PAUSA_INICIO' | 'PAUSA_FIM' | 'TRANSFERENCIA_OBRA' | 'SAIDA';
 
 export type VerificationMethod = 'BIOMETRIA_WEBAUTHN' | 'SESSAO_PADRAO';
 
 export type GpsStatus =
-  | 'VALIDADO_PERIMETRO'
-  | 'CAPTURADO'
-  | 'DISPENSA_GPS'
-  | 'PENDENTE_MODULO_GPS'
-  | 'INDISPONIVEL';
+  'VALIDADO_PERIMETRO' | 'CAPTURADO' | 'DISPENSA_GPS' | 'PENDENTE_MODULO_GPS' | 'INDISPONIVEL';
 
 export type GeofenceStatus = 'DENTRO_PERIMETRO' | 'FORA_PERIMETRO' | 'SEM_PERIMETRO_ATIVO';
+
+export type CompensationChangeScope = 'INDIVIDUAL' | 'LOTE' | 'GRUPO' | 'OBRA';
+
+export type AdminAuthMode = 'GOOGLE_OR_EMAIL' | 'USERNAME_PASSWORD';
 
 export enum OperationType {
   CREATE = 'create',
@@ -72,11 +73,46 @@ export interface UserProfileRecord {
   uid: string;
   fullName: string;
   email: string;
+  username?: string;
+  authEmail?: string;
+  authMode?: AdminAuthMode;
   phone?: string;
   role: UserRole;
   companyId: string | null;
   jobTitle?: string;
   active: boolean;
+  forcePasswordChange?: boolean;
+  createdByUid?: string | null;
+  lastLoginAtIso?: string | null;
+  accessDeleted?: boolean;
+  revokedAtIso?: string | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AdminUsernameRecord {
+  id: string;
+  uid: string;
+  username: string;
+  companyId: string;
+  authEmail: string;
+  active: boolean;
+  createdByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AppUsernameRecord {
+  id: string;
+  uid: string;
+  username: string;
+  role: 'ADMINISTRADOR' | 'FUNCIONARIO';
+  companyId: string;
+  employeeId?: string | null;
+  authEmail: string;
+  active: boolean;
+  createdByUid: string;
+  adminUids: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -102,8 +138,21 @@ export interface EmployeeRecord {
   nif?: string;
   jobTitle?: string;
   department?: string;
+  employeeGroup?: string;
   scheduleId?: string | null;
   workplaceId?: string | null;
+  workplaceIds?: string[];
+  normalHourlyRateEur?: number | null;
+  overtimeHourlyRateEur?: number | null;
+  rateEffectiveFrom?: string | null;
+  username?: string | null;
+  accessActive?: boolean;
+  forcePasswordChange?: boolean;
+  accessCreatedAtIso?: string | null;
+  accessSuspendedAtIso?: string | null;
+  accessRevokedAtIso?: string | null;
+  previousUids?: string[];
+  lastLoginAtIso?: string | null;
   status: 'ATIVO' | 'INATIVO';
   adminUids: string[];
 }
@@ -151,6 +200,8 @@ export interface TimeEntryRecord {
   accuracyMeters?: number | null;
   workplaceId?: string | null;
   workplaceName?: string | null;
+  previousWorkplaceId?: string | null;
+  previousWorkplaceName?: string | null;
   distanceMeters?: number | null;
   geofenceRadiusMeters?: number | null;
   geofenceStatus?: GeofenceStatus;
@@ -159,6 +210,48 @@ export interface TimeEntryRecord {
   biometricVerifiedAtIso?: string | null;
   integrityHash: string;
   adminUids: string[];
+}
+
+export interface WorkplaceTransferRecord {
+  id: string;
+  companyId: string;
+  employeeUid: string;
+  employeeName: string;
+  dateKey: string;
+  transferredAtIso: string;
+  fromWorkplaceId?: string | null;
+  fromWorkplaceName?: string | null;
+  toWorkplaceId: string;
+  toWorkplaceName: string;
+  timeEntryId: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  accuracyMeters?: number | null;
+  actorUid: string;
+  actorName?: string;
+  adminUids: string[];
+  createdAt?: unknown;
+}
+
+export interface CompensationRateRecord {
+  id: string;
+  companyId: string;
+  employeeId: string;
+  employeeUid: string;
+  employeeName: string;
+  normalHourlyRateEur: number;
+  overtimeHourlyRateEur: number;
+  effectiveFromDate: string;
+  previousNormalRateEur?: number | null;
+  previousOvertimeRateEur?: number | null;
+  scope: CompensationChangeScope;
+  scopeLabel?: string;
+  reason?: string;
+  actorUid: string;
+  actorName?: string;
+  actorUsername?: string;
+  adminUids: string[];
+  createdAt?: unknown;
 }
 
 export interface BiometricCredentialRecord {
@@ -187,6 +280,11 @@ export interface PushSubscriptionRecord {
   enabled: boolean;
   adminUids: string[];
   lastNotifiedAtIso?: string | null;
+  dailyReminderEnabled?: boolean;
+  useAssignedSchedule?: boolean;
+  reminderEntradaTime?: string | null;
+  reminderSaidaTime?: string | null;
+  reminderDays?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -210,6 +308,24 @@ export interface TimesheetRecord {
   employeeName: string;
   periodLabel: string;
   status: 'ABERTO' | 'FECHADO' | 'ASSINADO';
+  daysWorked?: number;
+  normalMinutes?: number;
+  overtimeMinutes?: number;
+  pausedMinutes?: number;
+  totalWorkedMinutes?: number;
+  expectedMinutes?: number;
+  normalHourlyRateEur?: number;
+  overtimeHourlyRateEur?: number;
+  normalPayEur?: number;
+  overtimePayEur?: number;
+  totalPayEur?: number;
+  incompleteDaysCount?: number;
+  verifiedEntriesCount?: number;
+  totalEntriesCount?: number;
+  integrityValid?: boolean;
+  calculationHash?: string | null;
+  calculatedAtIso?: string | null;
+  calculatedByUid?: string | null;
   adminUids: string[];
 }
 
@@ -230,6 +346,7 @@ export interface ReportRecord {
   id: string;
   companyId: string;
   employeeUid?: string | null;
+  workplaceId?: string | null;
   title: string;
   periodLabel: string;
   format: 'PDF';
@@ -243,10 +360,25 @@ export interface AuditLogRecord {
   companyId?: string | null;
   actorUid: string;
   actorRole: UserRole;
+  actorName?: string;
+  actorUsername?: string;
   action: string;
   targetCollection: string;
   targetId: string;
   summary: string;
   adminUids: string[];
   createdAt?: unknown;
+}
+
+export function getEmployeeAssignedWorkplaceIds(
+  employee?: Pick<EmployeeRecord, 'workplaceId' | 'workplaceIds'> | null
+): string[] {
+  if (!employee) return [];
+  const raw = [
+    ...(Array.isArray(employee.workplaceIds) ? employee.workplaceIds : []),
+    ...(employee.workplaceId ? [employee.workplaceId] : []),
+  ];
+  return Array.from(
+    new Set(raw.filter((id): id is string => typeof id === 'string' && id.length > 0))
+  );
 }

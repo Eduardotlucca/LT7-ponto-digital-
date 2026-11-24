@@ -81,9 +81,13 @@ export async function checkBiometricSupport(): Promise<BiometricSupportInfo> {
     Boolean(navigator.credentials?.get);
 
   let platformAvailable = false;
-  if (supported && typeof window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === 'function') {
+  if (
+    supported &&
+    typeof window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === 'function'
+  ) {
     try {
-      platformAvailable = await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+      platformAvailable =
+        await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
     } catch {
       platformAvailable = false;
     }
@@ -157,8 +161,10 @@ export async function enrollDeviceBiometrics(): Promise<VerifiedRegistrationResp
     getAuthenticatorData?: () => ArrayBuffer;
   };
 
-  const publicKeyBuffer = typeof response.getPublicKey === 'function' ? response.getPublicKey() : null;
-  const algorithm = typeof response.getPublicKeyAlgorithm === 'function' ? response.getPublicKeyAlgorithm() : -7;
+  const publicKeyBuffer =
+    typeof response.getPublicKey === 'function' ? response.getPublicKey() : null;
+  const algorithm =
+    typeof response.getPublicKeyAlgorithm === 'function' ? response.getPublicKeyAlgorithm() : -7;
 
   if (!publicKeyBuffer || (algorithm !== -7 && algorithm !== -257)) {
     throw new Error(
@@ -167,7 +173,9 @@ export async function enrollDeviceBiometrics(): Promise<VerifiedRegistrationResp
   }
 
   const authenticatorDataBuffer =
-    typeof response.getAuthenticatorData === 'function' ? response.getAuthenticatorData() : undefined;
+    typeof response.getAuthenticatorData === 'function'
+      ? response.getAuthenticatorData()
+      : undefined;
 
   return apiRequest<VerifiedRegistrationResponse>('/api/biometrics/verify-registration', {
     method: 'POST',

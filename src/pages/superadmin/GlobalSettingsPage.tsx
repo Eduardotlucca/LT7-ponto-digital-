@@ -130,7 +130,8 @@ export function GlobalSettingsPage() {
                 Exigir captura de GPS por omissão
               </p>
               <p className="text-xs text-slate-500">
-                Prepara novas empresas com validação geográfica ativa quando o módulo GPS for ativado.
+                Prepara novas empresas com validação geográfica ativa quando o módulo GPS for
+                ativado.
               </p>
             </div>
           </label>

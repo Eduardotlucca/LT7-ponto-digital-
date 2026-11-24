@@ -80,6 +80,16 @@ export function HistoryPage() {
                   <div>
                     <p className="text-sm font-semibold text-slate-900">
                       {formatTimeEntryLabel(entry.type)}
+                      {entry.type === 'TRANSFERENCIA_OBRA' && entry.workplaceName ? (
+                        <span className="ml-2 rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700">
+                          {entry.previousWorkplaceName ? `${entry.previousWorkplaceName} → ` : ''}
+                          {entry.workplaceName}
+                        </span>
+                      ) : entry.workplaceName ? (
+                        <span className="ml-2 text-xs font-medium text-slate-500">
+                          · {entry.workplaceName}
+                        </span>
+                      ) : null}
                     </p>
                     <p className="text-xs text-slate-600 tabular-nums">
                       {formatVerificationMethodLabel(entry.verificationMethod)} ·{' '}
