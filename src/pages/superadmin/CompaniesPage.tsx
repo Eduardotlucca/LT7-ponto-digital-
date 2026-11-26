@@ -10,7 +10,7 @@ import { CompanyRecord, CompanyStatus, OperationType, PlanRecord } from '../../t
 import { formatCurrencyEUR } from '../../utils/formatters';
 
 export function CompaniesPage() {
-  const { profile, selectCompany, reloadCompanies } = useAuth();
+  const { profile, selectCompany, startCompanyAdminAccess, reloadCompanies } = useAuth();
   const navigate = useNavigate();
   const [companies, setCompanies] = useState<CompanyRecord[]>([]);
   const [plans, setPlans] = useState<PlanRecord[]>([]);
@@ -198,14 +198,16 @@ export function CompaniesPage() {
     }
   };
 
-  const handleOpenCompanyPanel = (companyId: string) => {
-    selectCompany(companyId);
+  const handleOpenCompanyPanel = async (targetCompany: CompanyRecord) => {
+    await startCompanyAdminAccess(targetCompany).catch(() => {
+      selectCompany(targetCompany.id);
+    });
     navigate('/admin');
   };
 
-  const handleTestCompanyClockIn = (companyId: string) => {
+  const handleOpenEnvironmentPicker = (companyId: string) => {
     selectCompany(companyId);
-    navigate('/app/bater-ponto');
+    navigate(`/superadmin?empresa=${encodeURIComponent(companyId)}#acessar-ambiente`);
   };
 
   const filtered = companies.filter(
@@ -301,7 +303,7 @@ export function CompaniesPage() {
                         <div className="inline-flex flex-wrap justify-end gap-1.5">
                           <button
                             type="button"
-                            onClick={() => handleOpenCompanyPanel(c.id)}
+                            onClick={() => void handleOpenCompanyPanel(c)}
                             className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
                           >
                             <LayoutDashboard className="h-3.5 w-3.5" />
@@ -309,11 +311,11 @@ export function CompaniesPage() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleTestCompanyClockIn(c.id)}
+                            onClick={() => handleOpenEnvironmentPicker(c.id)}
                             className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
                           >
                             <Fingerprint className="h-3.5 w-3.5" />
-                            <span>Testar ponto</span>
+                            <span>Acessar ambiente</span>
                           </button>
                           <button
                             type="button"

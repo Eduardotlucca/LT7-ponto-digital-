@@ -1,22 +1,36 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Building2, CreditCard, Loader2, RefreshCw, ShieldCheck, Users } from 'lucide-react';
 import { collection, getDocs } from 'firebase/firestore';
+import { AuditLog } from '../../components/admin/AuditLog';
 import { PageHeader } from '../../components/common/PageHeader';
+import { SuperadminEnvironmentAccessCard } from '../../components/superadmin/SuperadminEnvironmentAccessCard';
 import { db, handleFirestoreError } from '../../config/firebase';
-import { CompanyRecord, OperationType, PlanRecord, UserProfileRecord } from '../../types/domain';
+import {
+  AuditLogRecord,
+  CompanyRecord,
+  OperationType,
+  PlanRecord,
+  UserProfileRecord,
+} from '../../types/domain';
 import { formatCurrencyEUR } from '../../utils/formatters';
 
 export function SuperadminDashboardPage() {
+  const [searchParams] = useSearchParams();
+  const initialCompanyId = searchParams.get('empresa');
   const [companies, setCompanies] = useState<CompanyRecord[]>([]);
   const [users, setUsers] = useState<UserProfileRecord[]>([]);
   const [plans, setPlans] = useState<PlanRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditCompanyFilter, setAuditCompanyFilter] = useState<string>('ALL');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setAuditError(null);
     try {
       const [companiesSnap, usersSnap, plansSnap] = await Promise.all([
         getDocs(collection(db, 'companies')),
@@ -27,6 +41,16 @@ export function SuperadminDashboardPage() {
       setCompanies(companiesSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as CompanyRecord));
       setUsers(usersSnap.docs.map((d) => d.data() as UserProfileRecord));
       setPlans(plansSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as PlanRecord));
+
+      try {
+        const auditSnap = await getDocs(collection(db, 'auditLogs'));
+        setAuditLogs(auditSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as AuditLogRecord));
+      } catch (auditErr) {
+        console.error('Firestore Error (auditLogs list):', auditErr);
+        setAuditError(
+          'Não foi possível carregar os registos de auditoria. Verifique as permissões ou tente novamente.'
+        );
+      }
     } catch (err) {
       setError('Não foi possível carregar os indicadores globais.');
       handleFirestoreError(err, OperationType.LIST, 'companies/users/plans');
@@ -38,6 +62,21 @@ export function SuperadminDashboardPage() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const companyNamesById = useMemo(
+    () => Object.fromEntries(companies.map((c) => [c.id, c.name])),
+    [companies]
+  );
+
+  const filteredAuditLogs = useMemo(() => {
+    if (auditCompanyFilter === 'ALL') return auditLogs;
+    return auditLogs.filter((log) => log.companyId === auditCompanyFilter);
+  }, [auditCompanyFilter, auditLogs]);
+
+  const selectedAuditCompanyName =
+    auditCompanyFilter === 'ALL'
+      ? 'Todas as empresas'
+      : (companyNamesById[auditCompanyFilter] ?? 'Empresa selecionada');
 
   const activeCompanies = companies.filter((c) => c.status === 'ATIVA');
   const planPriceMap = new Map(plans.map((p) => [p.id, p.monthlyPriceEur]));
@@ -127,6 +166,11 @@ export function SuperadminDashboardPage() {
             </div>
           </div>
 
+          <SuperadminEnvironmentAccessCard
+            companies={companies}
+            initialCompanyId={initialCompanyId}
+          />
+
           <section className="rounded-2xl border border-slate-200 bg-white">
             <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
               <h2 className="text-sm font-bold text-slate-900">Empresas na plataforma</h2>
@@ -181,6 +225,50 @@ export function SuperadminDashboardPage() {
               </div>
             )}
           </section>
+
+          <div className="space-y-3">
+            <div className="flex flex-col gap-2 rounded-2xl border border-slate-200 bg-white px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="text-xs font-bold text-slate-900">
+                  Âmbito da auditoria (Modo Superadministrador)
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Visível exclusivamente no painel Superadmin. Filtre por empresa ou consulte toda a
+                  plataforma.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="superadmin-audit-company"
+                  className="text-xs font-semibold text-slate-600"
+                >
+                  Empresa:
+                </label>
+                <select
+                  id="superadmin-audit-company"
+                  value={auditCompanyFilter}
+                  onChange={(e) => setAuditCompanyFilter(e.target.value)}
+                  className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 outline-none focus:border-indigo-500"
+                >
+                  <option value="ALL">Todas as empresas</option>
+                  {companies.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <AuditLog
+              logs={filteredAuditLogs}
+              loading={loading}
+              error={auditError}
+              companyName={selectedAuditCompanyName}
+              companyNamesById={companyNamesById}
+              onRefresh={() => void loadData()}
+            />
+          </div>
         </div>
       )}
     </div>

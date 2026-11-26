@@ -23,7 +23,10 @@ import {
   type WorkdayTimeEntryInput,
   type WorkdayWorkplaceInput,
 } from './shared/workdayEngine.ts';
-import { evaluateTenantEndpointAccess } from './shared/tenantAuthz.ts';
+import {
+  evaluatePunchSubmissionAuthority,
+  evaluateTenantEndpointAccess,
+} from './shared/tenantAuthz.ts';
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -854,6 +857,14 @@ const prepareTimeEntrySchema = z.object({
     .max(128)
     .regex(/^[a-zA-Z0-9_\-]+$/)
     .optional(),
+  isImpersonating: z.boolean().optional(),
+  impersonatedEmployeeUid: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/)
+    .nullable()
+    .optional(),
   gps: z
     .object({
       latitude: z.number().min(-90).max(90),
@@ -1007,11 +1018,15 @@ app.post(
         ),
       ]);
 
-      const tenantDecision = evaluateTenantEndpointAccess({
+      const isImpersonationHeader =
+        String(req.headers['x-lt7-impersonation'] ?? '').toLowerCase() === 'true';
+
+      const tenantDecision = evaluatePunchSubmissionAuthority({
         callerProfile: callerProfile ? { uid: decoded.uid, ...callerProfile } : null,
         targetCompanyId: parsed.data.companyId,
         company: { id: parsed.data.companyId, status: companyDoc.status },
-        requirement: 'ANY_ACTIVE_MEMBER',
+        isImpersonating: Boolean(parsed.data.isImpersonating || isImpersonationHeader),
+        impersonatedEmployeeUid: parsed.data.impersonatedEmployeeUid ?? null,
       });
       if (!tenantDecision.allowed) {
         throw new GeofenceBlockedError(

@@ -5,8 +5,11 @@ import {
   MAX_ALLOWED_GPS_ACCURACY_METERS,
   buildGpsRecoveryInstructions,
   captureCurrentGpsPosition,
+  clearStoredGpsPermissionGrant,
   formatGpsUiStateLabel,
+  hasStoredGpsPermissionGrant,
   isGpsAccuracyAcceptable,
+  isRecentGpsReadingReusable,
   mapGeolocationPositionError,
 } from '../src/utils/geolocation';
 
@@ -213,5 +216,177 @@ describe('Módulo de geolocalização GPS (geolocation)', () => {
     const retryResult = await captureCurrentGpsPosition();
     expect(retryResult.accuracyMeters).toBe(9.2);
     expect(getCurrentPosition).toHaveBeenCalledTimes(2);
+  });
+
+  it('memoriza permissão concedida na 1ª captura em navegadores sem Permissions API e limpa em caso de recusa', async () => {
+    const store = new Map<string, string>();
+    const refWindow = {
+      isSecureContext: true,
+      location: { protocol: 'https:', hostname: 'app.lt7ponto.pt' },
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, val: string) => {
+          store.set(key, val);
+        },
+        removeItem: (key: string) => {
+          store.delete(key);
+        },
+      },
+      self: null as unknown,
+      top: null as unknown,
+    };
+    refWindow.self = refWindow;
+    refWindow.top = refWindow;
+
+    const getCurrentPosition = vi
+      .fn()
+      .mockImplementationOnce((success: PositionCallback) => {
+        success({
+          coords: {
+            latitude: 38.722252,
+            longitude: -9.139337,
+            accuracy: 10.5,
+            altitude: null,
+            altitudeAccuracy: null,
+            heading: null,
+            speed: null,
+            toJSON: () => ({}),
+          },
+          timestamp: Date.now(),
+          toJSON: () => ({}),
+        });
+      })
+      .mockImplementationOnce((success: PositionCallback) => {
+        success({
+          coords: {
+            latitude: 38.72229,
+            longitude: -9.13931,
+            accuracy: 8.1,
+            altitude: null,
+            altitudeAccuracy: null,
+            heading: null,
+            speed: null,
+            toJSON: () => ({}),
+          },
+          timestamp: Date.now(),
+          toJSON: () => ({}),
+        });
+      })
+      .mockImplementationOnce((_success: PositionCallback, error: PositionErrorCallback) => {
+        error({
+          code: 1,
+          message: 'Denied',
+          PERMISSION_DENIED: 1,
+          POSITION_UNAVAILABLE: 2,
+          TIMEOUT: 3,
+        });
+      });
+
+    vi.stubGlobal('window', refWindow);
+    vi.stubGlobal('navigator', {
+      geolocation: {
+        getCurrentPosition,
+        watchPosition: vi.fn(),
+        clearWatch: vi.fn(),
+      },
+    });
+
+    const firstStates: string[] = [];
+    await captureCurrentGpsPosition({ onStateChange: (s) => firstStates.push(s) });
+    expect(firstStates).toContain('REQUESTING_PERMISSION');
+    expect(hasStoredGpsPermissionGrant()).toBe(true);
+
+    // 2ª chamada sem Permissions API não volta a emitir REQUESTING_PERMISSION
+    const secondStates: string[] = [];
+    await captureCurrentGpsPosition({ onStateChange: (s) => secondStates.push(s) });
+    expect(secondStates).toContain('CAPTURING_GPS');
+    expect(secondStates).not.toContain('REQUESTING_PERMISSION');
+
+    // Se o utilizador revogar a permissão depois, o marcador guardado é limpo
+    await expect(captureCurrentGpsPosition()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(hasStoredGpsPermissionGrant()).toBe(false);
+    clearStoredGpsPermissionGrant();
+  });
+
+  it('coalesce pedidos GPS simultâneos numa única chamada ao navegador (sem prompts duplicados)', async () => {
+    const pendingCallbacks: PositionCallback[] = [];
+    const getCurrentPosition = vi.fn((success: PositionCallback) => {
+      pendingCallbacks.push(success);
+    });
+
+    const refWindow = {
+      isSecureContext: true,
+      location: { protocol: 'https:', hostname: 'app.lt7ponto.pt' },
+      self: null as unknown,
+      top: null as unknown,
+    };
+    refWindow.self = refWindow;
+    refWindow.top = refWindow;
+
+    vi.stubGlobal('window', refWindow);
+    vi.stubGlobal('navigator', {
+      geolocation: {
+        getCurrentPosition,
+        watchPosition: vi.fn(),
+        clearWatch: vi.fn(),
+      },
+    });
+
+    const p1 = captureCurrentGpsPosition();
+    const p2 = captureCurrentGpsPosition();
+
+    // Aguardar microtasks de queryGpsPermissionState
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+    pendingCallbacks[0]?.({
+      coords: {
+        latitude: 38.722252,
+        longitude: -9.139337,
+        accuracy: 7.4,
+        altitude: null,
+        altitudeAccuracy: null,
+        heading: null,
+        speed: null,
+        toJSON: () => ({}),
+      },
+      timestamp: Date.now(),
+      toJSON: () => ({}),
+    });
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.accuracyMeters).toBe(7.4);
+    expect(r2.accuracyMeters).toBe(7.4);
+  });
+
+  it('valida corretamente a reutilização de leitura GPS recente (< 30 s e precisão < 30 m)', () => {
+    const nowIso = new Date().toISOString();
+    expect(
+      isRecentGpsReadingReusable({
+        latitude: 38.72,
+        longitude: -9.13,
+        accuracyMeters: 12,
+        capturedAtIso: nowIso,
+      })
+    ).toBe(true);
+
+    expect(
+      isRecentGpsReadingReusable({
+        latitude: 38.72,
+        longitude: -9.13,
+        accuracyMeters: 45,
+        capturedAtIso: nowIso,
+      })
+    ).toBe(false);
+
+    expect(
+      isRecentGpsReadingReusable({
+        latitude: 38.72,
+        longitude: -9.13,
+        accuracyMeters: 10,
+        capturedAtIso: new Date(Date.now() - 45000).toISOString(),
+      })
+    ).toBe(false);
   });
 });

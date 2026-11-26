@@ -1,21 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
-  BarChart3,
   Building2,
-  CalendarClock,
-  FileText,
-  Fingerprint,
+  ClipboardCheck,
+  FileSpreadsheet,
   History,
   Home,
   LogOut,
   Menu,
-  PenTool,
   Shield,
+  ShieldAlert,
   User,
+  Users,
   X,
 } from 'lucide-react';
+import { collection, getDocs, query, where } from 'firebase/firestore';
+import { db } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { buildAdministrativeAccessBannerText } from '../../services/impersonation';
+import { EmployeeRecord } from '../../types/domain';
 import { LisbonClock } from '../common/LisbonClock';
 import { BrandSymbolSvg, Logo } from '../common/Logo';
 import { OfflineIndicator } from '../pwa/OfflineIndicator';
@@ -23,22 +26,21 @@ import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { syncActivePushIfGranted } from '../../utils/pushNotifications';
 
 const EMPLOYEE_NAV = [
-  { label: 'Início', to: '/app', icon: Home, end: true },
-  { label: 'Bater ponto', to: '/app/bater-ponto', icon: Fingerprint },
-  { label: 'Histórico', to: '/app/historico', icon: History },
-  { label: 'Meu horário', to: '/app/horario', icon: CalendarClock },
-  { label: 'Minhas horas', to: '/app/horas', icon: BarChart3 },
-  { label: 'Meus relatórios', to: '/app/relatorios', icon: FileText },
-  { label: 'Assinaturas', to: '/app/assinaturas', icon: PenTool },
-  { label: 'Meu perfil', to: '/app/perfil', icon: User },
-];
-
-const MOBILE_BOTTOM_TABS = [
-  EMPLOYEE_NAV[0],
-  EMPLOYEE_NAV[1],
-  EMPLOYEE_NAV[2],
-  EMPLOYEE_NAV[3],
-  EMPLOYEE_NAV[7],
+  { label: 'Início', shortLabel: 'Início', to: '/app', icon: Home, end: true },
+  { label: 'Meu histórico', shortLabel: 'Histórico', to: '/app/historico', icon: History },
+  {
+    label: 'Meu espelho de ponto',
+    shortLabel: 'Espelho',
+    to: '/app/espelho',
+    icon: FileSpreadsheet,
+  },
+  {
+    label: 'Justificações',
+    shortLabel: 'Justificar',
+    to: '/app/justificacoes',
+    icon: ClipboardCheck,
+  },
+  { label: 'Minha conta', shortLabel: 'Conta', to: '/app/perfil', icon: User },
 ];
 
 export function EmployeeLayout() {
@@ -46,20 +48,50 @@ export function EmployeeLayout() {
     profile,
     company,
     isSuperadmin,
+    isImpersonating,
+    impersonationSession,
+    effectiveEmployeeName,
     availableCompanies,
     selectedCompanyId,
     selectCompany,
+    startEmployeePreview,
+    exitEnvironmentAccess,
     logout,
   } = useAuth();
   const navigate = useNavigate();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [companyEmployees, setCompanyEmployees] = useState<EmployeeRecord[]>([]);
+  const [exitingPreview, setExitingPreview] = useState(false);
+
+  const loadSwitchableEmployees = useCallback(async (companyId: string | null) => {
+    if (!companyId) {
+      setCompanyEmployees([]);
+      return;
+    }
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'employees'), where('companyId', '==', companyId))
+      );
+      setCompanyEmployees(
+        snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
+          .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'))
+      );
+    } catch {
+      setCompanyEmployees([]);
+    }
+  }, []);
 
   useEffect(() => {
-    if (
-      (profile?.role === 'FUNCIONARIO' || profile?.role === 'SUPERADMIN') &&
-      profile.companyId &&
-      company
-    ) {
+    if (isSuperadmin && company?.id) {
+      void loadSwitchableEmployees(company.id);
+    } else {
+      setCompanyEmployees([]);
+    }
+  }, [company?.id, isSuperadmin, loadSwitchableEmployees]);
+
+  useEffect(() => {
+    if (!isImpersonating && profile?.role === 'FUNCIONARIO' && profile.companyId && company) {
       void syncActivePushIfGranted({
         uid: profile.uid,
         companyId: profile.companyId,
@@ -67,11 +99,55 @@ export function EmployeeLayout() {
         adminUids: company.adminUids,
       }).catch(() => undefined);
     }
-  }, [company, profile?.companyId, profile?.fullName, profile?.role, profile?.uid]);
+  }, [
+    company,
+    isImpersonating,
+    profile?.companyId,
+    profile?.fullName,
+    profile?.role,
+    profile?.uid,
+  ]);
 
   const handleLogout = async () => {
     await logout();
     navigate('/login');
+  };
+
+  const handleExitEnvironment = async () => {
+    setExitingPreview(true);
+    try {
+      await exitEnvironmentAccess();
+      navigate('/superadmin');
+    } finally {
+      setExitingPreview(false);
+    }
+  };
+
+  const handleQuickSwitchCompany = async (nextCompanyId: string) => {
+    selectCompany(nextCompanyId);
+    const nextComp = availableCompanies.find((c) => c.id === nextCompanyId);
+    if (!nextComp) return;
+    const snap = await getDocs(
+      query(collection(db, 'employees'), where('companyId', '==', nextCompanyId))
+    ).catch(() => null);
+    const list = snap
+      ? snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
+          .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'))
+      : [];
+    setCompanyEmployees(list);
+    if (isImpersonating && list.length > 0) {
+      await startEmployeePreview(nextComp, list[0]);
+    } else if (isImpersonating) {
+      await exitEnvironmentAccess();
+    }
+  };
+
+  const handleQuickSwitchEmployee = async (employeeId: string) => {
+    if (!company || !employeeId) return;
+    const targetEmp = companyEmployees.find((e) => e.id === employeeId);
+    if (!targetEmp) return;
+    await startEmployeePreview(company, targetEmp);
   };
 
   return (
@@ -84,13 +160,13 @@ export function EmployeeLayout() {
 
         <div className="border-b border-slate-100 px-5 py-3.5">
           <p className="text-xs font-medium text-slate-500">
-            {isSuperadmin ? 'Empresa em teste' : 'Empresa'}
+            {isSuperadmin ? 'Empresa visualizada' : 'Empresa'}
           </p>
           {isSuperadmin ? (
             <select
-              aria-label="Selecionar empresa para teste"
+              aria-label="Selecionar empresa para visualização"
               value={selectedCompanyId ?? ''}
-              onChange={(e) => selectCompany(e.target.value)}
+              onChange={(e) => void handleQuickSwitchCompany(e.target.value)}
               disabled={availableCompanies.length === 0}
               className="mt-1.5 min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500 disabled:opacity-50"
             >
@@ -106,31 +182,50 @@ export function EmployeeLayout() {
             </select>
           ) : (
             <p className="mt-0.5 truncate text-sm font-semibold text-slate-900">
-              {company?.name ?? 'Portal do Colaborador'}
+              {company?.name ?? 'Portal do Funcionário'}
             </p>
           )}
         </div>
 
         {isSuperadmin && (
-          <div className="space-y-1.5 border-b border-slate-100 bg-indigo-50/60 p-3">
-            <p className="px-1 text-[10px] font-bold uppercase tracking-wider text-indigo-700">
-              Modo de Teste Superadmin
+          <div className="space-y-2 border-b border-slate-100 bg-amber-50/70 p-3">
+            <p className="px-1 text-[10px] font-bold uppercase tracking-wider text-amber-900">
+              Controlo Superadmin
             </p>
+            {companyEmployees.length > 0 && (
+              <select
+                aria-label="Selecionar funcionário para visualizar"
+                value={impersonationSession?.employeeId ?? ''}
+                onChange={(e) => void handleQuickSwitchEmployee(e.target.value)}
+                className="min-h-[36px] w-full rounded-lg border border-amber-200 bg-white px-2 py-1 text-xs font-semibold text-slate-900 outline-none focus:border-amber-500"
+              >
+                <option value="" disabled>
+                  Selecionar funcionário...
+                </option>
+                {companyEmployees.map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.fullName}
+                  </option>
+                ))}
+              </select>
+            )}
             <div className="grid grid-cols-2 gap-1.5">
               <Link
                 to="/admin"
-                className="flex min-h-[34px] items-center justify-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 text-xs font-semibold text-slate-700 hover:bg-indigo-50"
+                className="flex min-h-[34px] items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 <Building2 className="h-3.5 w-3.5 text-indigo-600" />
                 <span>Empresa</span>
               </Link>
-              <Link
-                to="/superadmin"
+              <button
+                type="button"
+                disabled={exitingPreview}
+                onClick={() => void handleExitEnvironment()}
                 className="flex min-h-[34px] items-center justify-center gap-1 rounded-lg bg-slate-900 px-2 text-xs font-semibold text-white hover:bg-slate-800"
               >
-                <Shield className="h-3.5 w-3.5 text-indigo-300" />
-                <span>Global</span>
-              </Link>
+                <Shield className="h-3.5 w-3.5 text-amber-300" />
+                <span>Superadmin</span>
+              </button>
             </div>
           </div>
         )}
@@ -144,7 +239,7 @@ export function EmployeeLayout() {
                 to={item.to}
                 end={item.end}
                 className={({ isActive }) =>
-                  `flex min-h-[40px] items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                  `flex min-h-[42px] items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
                     isActive
                       ? 'bg-indigo-50 text-indigo-700'
                       : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
@@ -162,7 +257,7 @@ export function EmployeeLayout() {
           <button
             type="button"
             onClick={() => void handleLogout()}
-            className="flex min-h-[40px] w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-rose-600 transition hover:bg-rose-50"
+            className="flex min-h-[42px] w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-rose-600 transition hover:bg-rose-50"
           >
             <LogOut className="h-4 w-4 shrink-0" />
             <span>Terminar sessão</span>
@@ -181,9 +276,11 @@ export function EmployeeLayout() {
             <div className="overflow-y-auto">
               <div className="mb-4 flex items-center justify-between border-b border-slate-100 pb-4">
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-bold text-slate-900">{profile?.fullName}</p>
+                  <p className="truncate text-sm font-bold text-slate-900">
+                    {effectiveEmployeeName || profile?.fullName}
+                  </p>
                   <p className="truncate text-xs text-slate-500">
-                    {company?.name ?? 'Colaborador'}
+                    {company?.name ?? 'Funcionário'}
                   </p>
                 </div>
                 <button
@@ -197,42 +294,62 @@ export function EmployeeLayout() {
               </div>
 
               {isSuperadmin && (
-                <div className="mb-4 space-y-2 rounded-xl border border-indigo-100 bg-indigo-50/70 p-3">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-700">
-                    Empresa em teste (Superadmin)
+                <div className="mb-4 space-y-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-amber-900">
+                    Alternar ambiente (Superadmin)
                   </p>
                   <select
-                    aria-label="Selecionar empresa para teste"
+                    aria-label="Selecionar empresa para visualização"
                     value={selectedCompanyId ?? ''}
-                    onChange={(e) => selectCompany(e.target.value)}
+                    onChange={(e) => void handleQuickSwitchCompany(e.target.value)}
                     disabled={availableCompanies.length === 0}
-                    className="min-h-[38px] w-full rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+                    className="min-h-[38px] w-full rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
                   >
-                    {availableCompanies.length === 0 ? (
-                      <option value="">Sem empresas registadas</option>
-                    ) : (
-                      availableCompanies.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))
-                    )}
+                    {availableCompanies.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
                   </select>
+                  {companyEmployees.length > 0 && (
+                    <select
+                      aria-label="Selecionar funcionário para visualizar"
+                      value={impersonationSession?.employeeId ?? ''}
+                      onChange={(e) => {
+                        void handleQuickSwitchEmployee(e.target.value);
+                        setDrawerOpen(false);
+                      }}
+                      className="min-h-[38px] w-full rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+                    >
+                      <option value="" disabled>
+                        Escolher funcionário...
+                      </option>
+                      {companyEmployees.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.fullName}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <div className="grid grid-cols-2 gap-1.5">
                     <Link
                       to="/admin"
                       onClick={() => setDrawerOpen(false)}
-                      className="flex min-h-[36px] items-center justify-center rounded-lg border border-indigo-200 bg-white text-xs font-semibold text-slate-800"
+                      className="flex min-h-[36px] items-center justify-center rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800"
                     >
                       Painel Empresa
                     </Link>
-                    <Link
-                      to="/superadmin"
-                      onClick={() => setDrawerOpen(false)}
+                    <button
+                      type="button"
+                      disabled={exitingPreview}
+                      onClick={() => {
+                        setDrawerOpen(false);
+                        void handleExitEnvironment();
+                      }}
                       className="flex min-h-[36px] items-center justify-center rounded-lg bg-slate-900 text-xs font-semibold text-white"
                     >
-                      Superadmin
-                    </Link>
+                      SAIR DO AMBIENTE
+                    </button>
                   </div>
                 </div>
               )}
@@ -279,7 +396,91 @@ export function EmployeeLayout() {
 
       {/* Conteúdo principal */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-slate-200/80 bg-white/95 px-4 backdrop-blur-md sm:h-16 sm:px-8">
+        {/* Faixa permanente no topo em modo de acesso administrativo a funcionário */}
+        {isImpersonating && impersonationSession && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="sticky top-0 z-40 border-b-2 border-amber-500 bg-amber-400 px-4 py-2.5 text-slate-950 shadow-sm sm:px-8"
+          >
+            <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <ShieldAlert className="h-4 w-4 shrink-0 text-slate-950" />
+                <p className="text-xs font-extrabold tracking-tight sm:text-sm">
+                  {buildAdministrativeAccessBannerText(impersonationSession.employeeName)}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {companyEmployees.length > 1 && (
+                  <select
+                    aria-label="Alternar funcionário visualizado"
+                    value={impersonationSession.employeeId}
+                    onChange={(e) => void handleQuickSwitchEmployee(e.target.value)}
+                    className="min-h-[34px] rounded-lg border border-amber-700/30 bg-white px-2 py-1 text-xs font-semibold text-slate-900 outline-none"
+                  >
+                    {companyEmployees.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.fullName}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  disabled={exitingPreview}
+                  onClick={() => void handleExitEnvironment()}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-slate-950 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-slate-800 disabled:opacity-60"
+                >
+                  <span>{exitingPreview ? 'A sair...' : 'SAIR DO AMBIENTE'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Faixa compacta se Superadmin estiver em /app sem ter selecionado um funcionário ainda */}
+        {isSuperadmin && !isImpersonating && (
+          <div className="border-b border-indigo-200 bg-indigo-50 px-4 py-2.5 sm:px-8">
+            <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-indigo-950">
+                <Users className="h-3.5 w-3.5 text-indigo-700" />
+                <span>
+                  A visualizar empresa <strong>{company?.name ?? 'Nenhuma selecionada'}</strong> sem
+                  funcionário selecionado.
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {companyEmployees.length > 0 && (
+                  <select
+                    aria-label="Selecionar funcionário"
+                    value=""
+                    onChange={(e) => void handleQuickSwitchEmployee(e.target.value)}
+                    className="min-h-[32px] rounded-lg border border-indigo-200 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
+                  >
+                    <option value="" disabled>
+                      Visualizar como funcionário...
+                    </option>
+                    {companyEmployees.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.fullName}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <Link
+                  to="/superadmin#acessar-ambiente"
+                  className="inline-flex min-h-[32px] items-center rounded-lg bg-slate-900 px-3 py-1 font-semibold text-white hover:bg-slate-800"
+                >
+                  SAIR DO AMBIENTE
+                </Link>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <header
+          className={`sticky ${isImpersonating ? 'top-[46px]' : 'top-0'} z-30 flex h-14 items-center justify-between gap-4 border-b border-slate-200/80 bg-white/95 px-4 backdrop-blur-md sm:h-16 sm:px-8`}
+        >
           <div className="flex min-w-0 items-center gap-2.5">
             <BrandSymbolSvg className="h-8 w-8 shrink-0 rounded-lg shadow-xs lg:hidden" />
             <span className="truncate text-sm font-bold text-slate-900 lg:hidden">
@@ -288,8 +489,8 @@ export function EmployeeLayout() {
               </span>{' '}
               Ponto Digital
             </span>
-            <span className="hidden text-sm font-medium text-slate-600 lg:inline">
-              {profile?.fullName}
+            <span className="hidden truncate text-sm font-medium text-slate-600 lg:inline">
+              {effectiveEmployeeName || profile?.fullName}
             </span>
           </div>
 
@@ -309,65 +510,23 @@ export function EmployeeLayout() {
           </div>
         </header>
 
-        {isSuperadmin && (
-          <div className="border-b border-indigo-200 bg-indigo-50 px-4 py-2.5 sm:px-8">
-            <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2 text-indigo-950">
-                <span className="font-bold">Modo de Teste Superadmin</span>
-                <span className="text-indigo-400">·</span>
-                <span>
-                  Empresa: <strong>{company?.name ?? 'Nenhuma selecionada'}</strong>
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                {availableCompanies.length > 1 && (
-                  <select
-                    aria-label="Trocar empresa de teste"
-                    value={selectedCompanyId ?? ''}
-                    onChange={(e) => selectCompany(e.target.value)}
-                    className="min-h-[32px] rounded-lg border border-indigo-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 lg:hidden"
-                  >
-                    {availableCompanies.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <Link
-                  to="/admin"
-                  className="inline-flex min-h-[32px] items-center rounded-lg border border-indigo-200 bg-white px-2.5 py-1 font-semibold text-indigo-800 hover:bg-indigo-100"
-                >
-                  Painel Empresa
-                </Link>
-                <Link
-                  to="/superadmin"
-                  className="inline-flex min-h-[32px] items-center rounded-lg bg-slate-900 px-2.5 py-1 font-semibold text-white hover:bg-slate-800"
-                >
-                  Superadmin
-                </Link>
-              </div>
-            </div>
-          </div>
-        )}
-
         <main className="mx-auto w-full max-w-5xl flex-1 p-4 sm:p-6 lg:p-8">
           {isSuperadmin && !company ? (
             <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-10 text-center">
               <Building2 className="h-9 w-9 text-slate-300" />
               <h2 className="mt-3 text-base font-bold text-slate-900">
-                Crie ou selecione uma empresa para testar o ponto
+                Selecione uma empresa em ACESSAR AMBIENTE
               </h2>
               <p className="mt-1 max-w-md text-xs text-slate-500">
-                Ainda não existe nenhuma empresa selecionada. Registe uma empresa e respetivas obras
-                para testar as marcações GPS.
+                Ainda não existe nenhuma empresa selecionada. Registe uma empresa ou escolha um
+                funcionário no painel Superadmin.
               </p>
               <Link
-                to="/superadmin/empresas"
+                to="/superadmin"
                 className="mt-5 inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
               >
-                <Building2 className="h-4 w-4" />
-                <span>Criar empresa</span>
+                <Shield className="h-4 w-4" />
+                <span>Voltar ao Superadmin</span>
               </Link>
             </div>
           ) : (
@@ -381,7 +540,7 @@ export function EmployeeLayout() {
         aria-label="Navegação rápida"
         className="fixed bottom-0 left-0 right-0 z-40 grid h-16 grid-cols-5 border-t border-slate-200 bg-white/95 pb-safe backdrop-blur-md lg:hidden"
       >
-        {MOBILE_BOTTOM_TABS.map((item) => {
+        {EMPLOYEE_NAV.map((item) => {
           const Icon = item.icon;
           return (
             <NavLink
@@ -395,9 +554,7 @@ export function EmployeeLayout() {
               }
             >
               <Icon className="h-5 w-5" />
-              <span className="max-w-full truncate px-1">
-                {item.label.replace('Meu ', '').replace('Bater ', '')}
-              </span>
+              <span className="max-w-full truncate px-1">{item.shortLabel}</span>
             </NavLink>
           );
         })}

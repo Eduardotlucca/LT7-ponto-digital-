@@ -21,11 +21,9 @@ import { WorkplacesPage } from './pages/admin/WorkplacesPage';
 import { ClockInPage } from './pages/employee/ClockInPage';
 import { EmployeeHomePage } from './pages/employee/EmployeeHomePage';
 import { HistoryPage } from './pages/employee/HistoryPage';
-import { MyHoursPage } from './pages/employee/MyHoursPage';
+import { MyEspelhoPage } from './pages/employee/MyEspelhoPage';
+import { MyJustificationsPage } from './pages/employee/MyJustificationsPage';
 import { MyProfilePage } from './pages/employee/MyProfilePage';
-import { MyReportsPage } from './pages/employee/MyReportsPage';
-import { MySchedulePage } from './pages/employee/MySchedulePage';
-import { MySignaturesPage } from './pages/employee/MySignaturesPage';
 import { ForgotPasswordPage } from './pages/public/ForgotPasswordPage';
 import { LoginPage } from './pages/public/LoginPage';
 import { CompaniesPage } from './pages/superadmin/CompaniesPage';
@@ -107,17 +105,19 @@ export default function App() {
               </Route>
             </Route>
 
-            {/* Rotas de Funcionário / Modo de Teste PWA Mobile-First */}
+            {/* Rotas de Funcionário / Acesso Administrativo Simplificado PWA Mobile-First */}
             <Route element={<ProtectedRoute allowedRoles={['FUNCIONARIO', 'SUPERADMIN']} />}>
               <Route element={<EmployeeLayout />}>
                 <Route path="/app" element={<EmployeeHomePage />} />
                 <Route path="/app/bater-ponto" element={<ClockInPage />} />
                 <Route path="/app/historico" element={<HistoryPage />} />
-                <Route path="/app/horario" element={<MySchedulePage />} />
-                <Route path="/app/horas" element={<MyHoursPage />} />
-                <Route path="/app/relatorios" element={<MyReportsPage />} />
-                <Route path="/app/assinaturas" element={<MySignaturesPage />} />
+                <Route path="/app/espelho" element={<MyEspelhoPage />} />
+                <Route path="/app/justificacoes" element={<MyJustificationsPage />} />
                 <Route path="/app/perfil" element={<MyProfilePage />} />
+                <Route path="/app/horario" element={<Navigate to="/app/espelho" replace />} />
+                <Route path="/app/horas" element={<Navigate to="/app/espelho" replace />} />
+                <Route path="/app/relatorios" element={<Navigate to="/app/espelho" replace />} />
+                <Route path="/app/assinaturas" element={<Navigate to="/app/espelho" replace />} />
               </Route>
             </Route>
 

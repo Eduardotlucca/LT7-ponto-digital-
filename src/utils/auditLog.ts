@@ -274,6 +274,30 @@ const ACTION_CATALOG: Record<string, AuditActionMeta> = {
     severity: 'INFO',
     sensitive: false,
   },
+  SUPERADMIN_ACESSO_AMBIENTE_INICIO: {
+    label: 'Acesso administrativo ao ambiente do funcionário',
+    category: 'SECURITY',
+    severity: 'CRITICAL',
+    sensitive: true,
+  },
+  SUPERADMIN_ACESSO_AMBIENTE_FIM: {
+    label: 'Saída do acesso administrativo ao ambiente',
+    category: 'SECURITY',
+    severity: 'CRITICAL',
+    sensitive: true,
+  },
+  SUPERADMIN_ACESSO_PAINEL_EMPRESA: {
+    label: 'Acesso administrativo ao painel da empresa',
+    category: 'SECURITY',
+    severity: 'CHANGE',
+    sensitive: true,
+  },
+  JUSTIFICACAO_SUBMETIDA: {
+    label: 'Justificação submetida pelo funcionário',
+    category: 'COMPLIANCE',
+    severity: 'CHANGE',
+    sensitive: true,
+  },
 };
 
 export function parseAuditTimestamp(value: unknown): Date | null {

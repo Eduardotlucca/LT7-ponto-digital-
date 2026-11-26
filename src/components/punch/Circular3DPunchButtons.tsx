@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Coffee, Loader2, LogIn, LogOut, Play } from 'lucide-react';
+import { Coffee, Loader2, LogIn, LogOut, Play } from 'lucide-react';
 import { TimeEntryType } from '../../types/domain';
 
 interface Circular3DPunchButtonsProps {
@@ -21,7 +21,7 @@ interface PunchButtonTheme {
 const PUNCH_BUTTONS: PunchButtonTheme[] = [
   {
     type: 'ENTRADA',
-    label: 'Entrada',
+    label: 'ENTRADA',
     hint: 'Iniciar jornada',
     icon: LogIn,
     enabledClasses:
@@ -32,8 +32,8 @@ const PUNCH_BUTTONS: PunchButtonTheme[] = [
   },
   {
     type: 'PAUSA_INICIO',
-    label: 'Início do intervalo',
-    hint: 'Pausa / refeição',
+    label: 'PAUSA',
+    hint: 'Iniciar intervalo',
     icon: Coffee,
     enabledClasses:
       'bg-gradient-to-b from-amber-400 via-orange-500 to-orange-600 text-white border-t border-white/45 shadow-[0_10px_0_0_#c2410c,0_18px_30px_-6px_rgba(234,88,12,0.55)] hover:from-amber-400 hover:to-orange-500 active:translate-y-[6px] active:shadow-[0_4px_0_0_#c2410c,0_8px_16px_-4px_rgba(234,88,12,0.45)]',
@@ -43,7 +43,7 @@ const PUNCH_BUTTONS: PunchButtonTheme[] = [
   },
   {
     type: 'PAUSA_FIM',
-    label: 'Fim do intervalo',
+    label: 'RETORNO',
     hint: 'Retomar turno',
     icon: Play,
     enabledClasses:
@@ -53,19 +53,8 @@ const PUNCH_BUTTONS: PunchButtonTheme[] = [
     ringGlow: 'focus-visible:ring-4 focus-visible:ring-blue-300',
   },
   {
-    type: 'TRANSFERENCIA_OBRA',
-    label: 'Transferir de obra',
-    hint: 'Mudar de local hoje',
-    icon: ArrowRightLeft,
-    enabledClasses:
-      'bg-gradient-to-b from-indigo-400 via-indigo-500 to-indigo-600 text-white border-t border-white/45 shadow-[0_10px_0_0_#3730a3,0_18px_30px_-6px_rgba(79,70,229,0.55)] hover:from-indigo-400 hover:to-indigo-500 active:translate-y-[6px] active:shadow-[0_4px_0_0_#3730a3,0_8px_16px_-4px_rgba(79,70,229,0.45)]',
-    disabledClasses:
-      'bg-gradient-to-b from-slate-200 to-slate-300 text-slate-400 border-t border-white/50 shadow-[0_6px_0_0_#cbd5e1] cursor-not-allowed opacity-70',
-    ringGlow: 'focus-visible:ring-4 focus-visible:ring-indigo-300',
-  },
-  {
     type: 'SAIDA',
-    label: 'Saída',
+    label: 'SAÍDA',
     hint: 'Terminar turno',
     icon: LogOut,
     enabledClasses:
@@ -83,7 +72,7 @@ export function Circular3DPunchButtons({
   onSelect,
 }: Circular3DPunchButtonsProps) {
   return (
-    <div className="grid grid-cols-2 gap-6 py-2 sm:grid-cols-3 lg:grid-cols-5">
+    <div className="grid grid-cols-2 gap-6 py-2 sm:grid-cols-4">
       {PUNCH_BUTTONS.map((btn) => {
         const Icon = btn.icon;
         const isAllowed = allowedTypes.includes(btn.type);
@@ -91,10 +80,7 @@ export function Circular3DPunchButtons({
         const isButtonDisabled = disabled || busyType !== null || !isAllowed;
 
         return (
-          <div
-            key={btn.type}
-            className="flex flex-col items-center text-center last:col-span-2 sm:last:col-span-1"
-          >
+          <div key={btn.type} className="flex flex-col items-center text-center">
             <button
               type="button"
               disabled={isButtonDisabled}
@@ -128,7 +114,7 @@ export function Circular3DPunchButtons({
             </button>
 
             <span
-              className={`mt-3.5 text-sm font-bold tracking-tight ${
+              className={`mt-3.5 text-sm font-extrabold tracking-wide ${
                 isAllowed ? 'text-slate-900' : 'text-slate-400'
               }`}
             >

@@ -100,6 +100,7 @@ export function OccurrencesPage() {
                   <th className="px-5 py-3">Funcionário</th>
                   <th className="px-5 py-3">Tipo</th>
                   <th className="px-5 py-3">Data</th>
+                  <th className="px-5 py-3">Justificação / Motivo</th>
                   <th className="px-5 py-3">Estado</th>
                   <th className="px-5 py-3 text-right">Decisão</th>
                 </tr>
@@ -111,6 +112,9 @@ export function OccurrencesPage() {
                     <td className="px-5 py-3.5 text-slate-700">{occ.type}</td>
                     <td className="px-5 py-3.5 font-mono text-xs text-slate-600 tabular-nums">
                       {occ.dateLabel}
+                    </td>
+                    <td className="max-w-xs px-5 py-3.5 text-xs text-slate-600">
+                      {occ.notes || '—'}
                     </td>
                     <td className="px-5 py-3.5 text-xs font-semibold text-slate-700">
                       {occ.status}

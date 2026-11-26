@@ -1,16 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
   BellRing,
+  Building2,
   CheckCircle2,
   Clock,
   Crosshair,
+  FlaskConical,
   HardHat,
   Loader2,
+  Lock,
   MapPin,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
+  Timer,
+  User,
   X,
 } from 'lucide-react';
 import {
@@ -24,17 +30,19 @@ import {
   where,
 } from 'firebase/firestore';
 import { LisbonClock } from '../../components/common/LisbonClock';
-import { PageHeader } from '../../components/common/PageHeader';
+import { Logo } from '../../components/common/Logo';
 import { Circular3DPunchButtons } from '../../components/punch/Circular3DPunchButtons';
 import { PushNotificationsPanel } from '../../components/pwa/PushNotificationsPanel';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { ApiError, apiRequest } from '../../services/api';
 import { recordAuditEntry } from '../../services/audit';
+import { isRealMutationAllowed } from '../../services/impersonation';
 import {
   GeofenceStatus,
   GpsStatus,
   OperationType,
+  ScheduleRecord,
   TimeEntryRecord,
   TimeEntryType,
   WorkplaceRecord,
@@ -55,6 +63,7 @@ import {
   GpsPermissionState,
   GpsUiState,
   MAX_ALLOWED_GPS_ACCURACY_METERS,
+  RECENT_GPS_REUSE_WINDOW_MS,
   buildGpsRecoveryInstructions,
   captureCurrentGpsPosition,
   captureRefinedGpsPosition,
@@ -64,13 +73,21 @@ import {
   getAllowedNextEntryTypes,
   getLisbonDateKey,
   getSequenceGuidanceLabel,
+  hasStoredGpsPermissionGrant,
   isEmbeddedIframeContext,
   isGeolocationSupported,
   isGpsAccuracyAcceptable,
+  isRecentGpsReadingReusable,
   isSecureGeolocationContext,
   queryGpsPermissionState,
+  resolveEffectiveGpsPermissionState,
 } from '../../utils/geolocation';
 import { ReminderSyncStatus, syncEmployeeReminderState } from '../../utils/pushNotifications';
+import {
+  PunchScheduleCheckResult,
+  evaluatePunchAgainstSchedule,
+} from '../../utils/scheduleTolerance';
+import { WorkdayLiveStatus, computeLiveWorkdayState } from '../../utils/workdayTimer';
 
 interface PreparedTimeEntryResponse {
   companyId: string;
@@ -119,21 +136,61 @@ function getGpsStateBadgeClass(state: GpsUiState): string {
   }
 }
 
-export function ClockInPage() {
-  const { profile, company, employeeRecord } = useAuth();
+function getLiveStatusBadgeClass(status: WorkdayLiveStatus): string {
+  switch (status) {
+    case 'EM_TRABALHO':
+      return 'border-emerald-200 bg-emerald-50 text-emerald-800';
+    case 'EM_PAUSA':
+      return 'border-amber-200 bg-amber-50 text-amber-900';
+    case 'ENCERRADA':
+      return 'border-slate-300 bg-slate-100 text-slate-800';
+    case 'NAO_INICIADA':
+      return 'border-slate-200 bg-slate-50 text-slate-600';
+  }
+}
 
-  // Estado da jornada do dia (sequência lógica e anti-duplicação)
+export function ClockInPage() {
+  const {
+    profile,
+    company,
+    effectiveEmployeeRecord,
+    effectiveEmployeeUid,
+    effectiveEmployeeName,
+    isImpersonating,
+  } = useAuth();
+
+  const isPendingAccount = Boolean(effectiveEmployeeUid?.startsWith('pendente-'));
+
+  // Estado da jornada do dia (sequência lógica, cronómetro e anti-duplicação)
   const [todayEntries, setTodayEntries] = useState<TimeEntryRecord[]>([]);
   const [loadingToday, setLoadingToday] = useState(true);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Estado dos locais autorizados (geofencing e múltiplas obras)
+  // Modo de simulação local (TESTE) exclusivo para visualização administrativa do Superadmin
+  const [simulationMode, setSimulationMode] = useState(false);
+  const [simulatedEntries, setSimulatedEntries] = useState<TimeEntryRecord[]>([]);
+  const [selectedMainWorkplaceId, setSelectedMainWorkplaceId] = useState<string>('');
+  const [transferSelectorOpen, setTransferSelectorOpen] = useState(false);
+
+  // Estado dos locais autorizados (geofencing e múltiplas obras) e carga horária atribuída
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
   const [loadingWorkplaces, setLoadingWorkplaces] = useState(true);
+  const [employeeSchedule, setEmployeeSchedule] = useState<ScheduleRecord | null>(null);
+
+  // Confirmação explícita quando a batida ocorre fora do horário padrão (±15 min de tolerância)
+  const [outOfScheduleConfirm, setOutOfScheduleConfirm] = useState<{
+    type: TimeEntryType;
+    explicitWorkplaceId?: string;
+    check: PunchScheduleCheckResult;
+  } | null>(null);
 
   // Estado detalhado de permissão e captura GPS (7 estados explícitos)
-  const [permissionState, setPermissionState] = useState<GpsPermissionState>('prompt');
+  const [permissionState, setPermissionState] = useState<GpsPermissionState>(() =>
+    hasStoredGpsPermissionGrant() ? 'granted' : 'prompt'
+  );
   const [gpsUiState, setGpsUiState] = useState<GpsUiState>('AWAITING_PERMISSION');
   const [gpsErrorCode, setGpsErrorCode] = useState<GpsErrorCode | null>(null);
+  const autoWarmedGpsRef = useRef(false);
   const clientPlatform = useMemo(() => detectClientPlatform(), []);
   const isIframeContext = useMemo(() => isEmbeddedIframeContext(), []);
   const geolocationSupported = useMemo(() => isGeolocationSupported(), []);
@@ -144,7 +201,7 @@ export function ClockInPage() {
   const [previewGps, setPreviewGps] = useState<GpsCaptureResult | null>(null);
   const [previewGpsError, setPreviewGpsError] = useState<string | null>(null);
 
-  // Estado do fluxo de captura GPS + seleção opcional/obrigatória de obra + confirmação
+  // Estado do fluxo de captura GPS + seleção obrigatória/opcional de obra + confirmação
   const [pendingType, setPendingType] = useState<TimeEntryType | null>(null);
   const [selectedTargetWorkplaceId, setSelectedTargetWorkplaceId] = useState<string>('');
   const [capturingGps, setCapturingGps] = useState(false);
@@ -168,11 +225,12 @@ export function ClockInPage() {
     latitude: number | null;
     longitude: number | null;
     accuracyMeters: number | null;
+    isSimulation?: boolean;
   } | null>(null);
 
   const assignedWorkplaceIds = useMemo(
-    () => getEmployeeAssignedWorkplaceIds(employeeRecord),
-    [employeeRecord]
+    () => getEmployeeAssignedWorkplaceIds(effectiveEmployeeRecord),
+    [effectiveEmployeeRecord]
   );
 
   // Limite de precisão configurável na empresa (padrão oficial: 30 metros)
@@ -182,29 +240,49 @@ export function ClockInPage() {
       : MAX_ALLOWED_GPS_ACCURACY_METERS;
   const geofenceRequired = Boolean(company?.requireGpsOnClock || assignedWorkplaceIds.length > 0);
 
-  // Monitorizar Permissions API + regresso à aba/app para nunca ficar preso em 'PERMISSION_DENIED'
+  // Atualizar relógio/cronómetro de jornada ao vivo a cada segundo
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Limpar simulação e seleções quando troca o funcionário visualizado ou sai do acesso administrativo
+  useEffect(() => {
+    setSimulationMode(false);
+    setSimulatedEntries([]);
+    setOutOfScheduleConfirm(null);
+    setPendingType(null);
+    setSelectedTargetWorkplaceId('');
+    setSelectedMainWorkplaceId('');
+    setTransferSelectorOpen(false);
+    setErrorMessage(null);
+    setLastSuccess(null);
+  }, [company?.id, effectiveEmployeeUid, isImpersonating]);
+
+  // Monitorizar Permissions API + regresso à aba/app para nunca pedir permissão repetidamente nem ficar preso em 'PERMISSION_DENIED'
   const syncPermissionStatus = useCallback(async () => {
     if (!geolocationSupported) {
       setPermissionState('unsupported');
       setGpsUiState('LOCATION_ERROR');
-      return;
+      return 'unsupported' as GpsPermissionState;
     }
     if (!secureContext) {
       setPermissionState('denied');
       setGpsUiState('LOCATION_ERROR');
-      return;
+      return 'denied' as GpsPermissionState;
     }
 
-    const { state } = await queryGpsPermissionState();
-    setPermissionState(state);
+    const { state: browserState } = await queryGpsPermissionState();
+    const effectiveState = resolveEffectiveGpsPermissionState(browserState);
+    setPermissionState(effectiveState);
 
     setGpsUiState((current) => {
-      if (state === 'denied') {
+      if (effectiveState === 'denied') {
         return current === 'LOCATION_OBTAINED' || current === 'LOW_ACCURACY'
           ? current
           : 'PERMISSION_DENIED';
       }
-      if (state === 'granted' || state === 'prompt') {
+      if (effectiveState === 'granted' || effectiveState === 'prompt') {
         if (current === 'PERMISSION_DENIED') {
           setGpsError(null);
           setPreviewGpsError(null);
@@ -214,6 +292,8 @@ export function ClockInPage() {
       }
       return current;
     });
+
+    return effectiveState;
   }, [geolocationSupported, secureContext]);
 
   useEffect(() => {
@@ -256,7 +336,7 @@ export function ClockInPage() {
   }, [syncPermissionStatus]);
 
   const loadTodayEntries = useCallback(async () => {
-    if (!profile?.uid || !profile.companyId) {
+    if (!effectiveEmployeeUid || !company?.id || effectiveEmployeeUid.startsWith('pendente-')) {
       setTodayEntries([]);
       setLoadingToday(false);
       return;
@@ -265,15 +345,14 @@ export function ClockInPage() {
     setLoadingToday(true);
     try {
       const snap = await getDocs(
-        query(collection(db, 'timeEntries'), where('employeeUid', '==', profile.uid))
+        query(collection(db, 'timeEntries'), where('employeeUid', '==', effectiveEmployeeUid))
       );
       const todayKey = getLisbonDateKey();
       const entries = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord)
         .filter(
           (item) =>
-            item.companyId === profile.companyId &&
-            getLisbonDateKey(item.recordedAtIso) === todayKey
+            item.companyId === company.id && getLisbonDateKey(item.recordedAtIso) === todayKey
         )
         .sort((a, b) => a.recordedAtIso.localeCompare(b.recordedAtIso));
 
@@ -283,7 +362,7 @@ export function ClockInPage() {
     } finally {
       setLoadingToday(false);
     }
-  }, [profile?.companyId, profile?.uid]);
+  }, [company?.id, effectiveEmployeeUid]);
 
   const loadAuthorizedWorkplaces = useCallback(async () => {
     if (!company) {
@@ -329,33 +408,56 @@ export function ClockInPage() {
     void loadAuthorizedWorkplaces();
   }, [loadAuthorizedWorkplaces]);
 
-  const lastTodayEntry = todayEntries.length > 0 ? todayEntries[todayEntries.length - 1] : null;
+  useEffect(() => {
+    let active = true;
+    const scheduleId = effectiveEmployeeRecord?.scheduleId;
+    if (!company?.id || !scheduleId) {
+      setEmployeeSchedule(null);
+      return;
+    }
+    getDoc(doc(db, 'schedules', scheduleId))
+      .then((snap) => {
+        if (!active) return;
+        setEmployeeSchedule(
+          snap.exists() ? ({ id: snap.id, ...snap.data() } as ScheduleRecord) : null
+        );
+      })
+      .catch(() => {
+        if (active) setEmployeeSchedule(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [company?.id, effectiveEmployeeRecord?.scheduleId]);
+
+  const displayedEntries = useMemo(
+    () => (isImpersonating && simulationMode ? simulatedEntries : todayEntries),
+    [isImpersonating, simulatedEntries, simulationMode, todayEntries]
+  );
+
+  const lastTodayEntry =
+    displayedEntries.length > 0 ? displayedEntries[displayedEntries.length - 1] : null;
+
+  const liveWorkdayState = useMemo(
+    () => computeLiveWorkdayState(displayedEntries, nowMs),
+    [displayedEntries, nowMs]
+  );
 
   // Identificar a obra atualmente em curso no turno aberto (se houver)
-  const currentActiveWorkplace = useMemo(() => {
-    let currentId: string | null = null;
-    let currentName: string | null = null;
-    for (const entry of todayEntries) {
-      if (entry.type === 'SAIDA') {
-        currentId = null;
-        currentName = null;
-      } else if (
-        entry.type === 'ENTRADA' ||
-        entry.type === 'TRANSFERENCIA_OBRA' ||
-        entry.type === 'PAUSA_FIM'
-      ) {
-        if (entry.workplaceId) currentId = entry.workplaceId;
-        if (entry.workplaceName) currentName = entry.workplaceName;
-      }
-    }
-    return { workplaceId: currentId, workplaceName: currentName };
-  }, [todayEntries]);
+  const currentActiveWorkplace = useMemo(
+    () => ({
+      workplaceId: liveWorkdayState.activeWorkplaceId,
+      workplaceName: liveWorkdayState.activeWorkplaceName,
+    }),
+    [liveWorkdayState.activeWorkplaceId, liveWorkdayState.activeWorkplaceName]
+  );
 
   const candidateWorkplaces = useMemo(() => {
     return workplaces.filter((wp) => {
       if (!wp.active) return false;
       if (
         geofenceRequired &&
+        !(isImpersonating && simulationMode) &&
         (typeof wp.latitude !== 'number' || typeof wp.longitude !== 'number')
       ) {
         return false;
@@ -365,7 +467,18 @@ export function ClockInPage() {
       }
       return true;
     });
-  }, [assignedWorkplaceIds, geofenceRequired, workplaces]);
+  }, [assignedWorkplaceIds, geofenceRequired, isImpersonating, simulationMode, workplaces]);
+
+  useEffect(() => {
+    if (candidateWorkplaces.length === 1) {
+      setSelectedMainWorkplaceId(candidateWorkplaces[0].id);
+    } else if (
+      selectedMainWorkplaceId &&
+      !candidateWorkplaces.some((wp) => wp.id === selectedMainWorkplaceId)
+    ) {
+      setSelectedMainWorkplaceId('');
+    }
+  }, [candidateWorkplaces, selectedMainWorkplaceId]);
 
   const transferDestinationOptions = useMemo(
     () => candidateWorkplaces.filter((wp) => wp.id !== currentActiveWorkplace.workplaceId),
@@ -373,13 +486,20 @@ export function ClockInPage() {
   );
 
   const allowedNextTypes = useMemo(() => {
-    if (loadingToday || !company) return [];
+    if ((loadingToday && !(isImpersonating && simulationMode)) || !company) return [];
     const baseAllowed = getAllowedNextEntryTypes(lastTodayEntry?.type ?? null);
     if (transferDestinationOptions.length === 0) {
       return baseAllowed.filter((t) => t !== 'TRANSFERENCIA_OBRA');
     }
     return baseAllowed;
-  }, [company, lastTodayEntry?.type, loadingToday, transferDestinationOptions.length]);
+  }, [
+    company,
+    isImpersonating,
+    lastTodayEntry?.type,
+    loadingToday,
+    simulationMode,
+    transferDestinationOptions.length,
+  ]);
 
   const previewGeofenceEval = useMemo(() => {
     if (!previewGps) return null;
@@ -442,6 +562,28 @@ export function ClockInPage() {
       setCheckingPreviewGps(false);
     }
   }, [maxAccuracyMeters]);
+
+  // Se o utilizador já autorizou a localização anteriormente, pré-carregar GPS silenciosamente uma vez sem novos pedidos de permissão
+  useEffect(() => {
+    if (
+      permissionState === 'granted' &&
+      geolocationSupported &&
+      secureContext &&
+      !autoWarmedGpsRef.current &&
+      !previewGps &&
+      !checkingPreviewGps
+    ) {
+      autoWarmedGpsRef.current = true;
+      void handleCheckPreviewGps();
+    }
+  }, [
+    checkingPreviewGps,
+    geolocationSupported,
+    handleCheckPreviewGps,
+    permissionState,
+    previewGps,
+    secureContext,
+  ]);
 
   const triggerGpsCapture = useCallback(async () => {
     setCapturingGps(true);
@@ -523,18 +665,186 @@ export function ClockInPage() {
     }
   }, [maxAccuracyMeters]);
 
-  const handleSelectPunchAction = (type: TimeEntryType) => {
-    if (!company || !allowedNextTypes.includes(type) || confirmingSubmit || pendingType !== null) {
+  const appendSimulatedPunch = useCallback(
+    (type: TimeEntryType, explicitWorkplaceId?: string) => {
+      if (!company) return;
+
+      let chosenWorkplace: WorkplaceRecord | null = null;
+      if (type === 'ENTRADA') {
+        const targetId = explicitWorkplaceId || selectedMainWorkplaceId;
+        if (candidateWorkplaces.length > 1 && !targetId) {
+          setErrorMessage(
+            'Selecione uma obra autorizada antes de simular a Entrada em modo TESTE.'
+          );
+          return;
+        }
+        chosenWorkplace =
+          candidateWorkplaces.find((w) => w.id === targetId) ?? candidateWorkplaces[0] ?? null;
+      } else if (type === 'TRANSFERENCIA_OBRA') {
+        const targetId = explicitWorkplaceId || transferDestinationOptions[0]?.id || '';
+        chosenWorkplace = transferDestinationOptions.find((w) => w.id === targetId) ?? null;
+        if (!chosenWorkplace) {
+          setErrorMessage('Selecione outra obra de destino para simular a transferência.');
+          return;
+        }
+      } else if (currentActiveWorkplace.workplaceId) {
+        chosenWorkplace =
+          workplaces.find((w) => w.id === currentActiveWorkplace.workplaceId) ?? null;
+      }
+
+      const nowIso = new Date().toISOString();
+      const simEntry: TimeEntryRecord = {
+        id: `sim_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        companyId: company.id,
+        employeeUid: effectiveEmployeeUid || 'simulacao',
+        employeeName: effectiveEmployeeName || 'Funcionário',
+        type,
+        recordedAtIso: nowIso,
+        timezone: 'Europe/Lisbon',
+        source: 'PWA',
+        gpsStatus: 'DISPENSA_GPS',
+        workplaceId: chosenWorkplace?.id ?? currentActiveWorkplace.workplaceId ?? null,
+        workplaceName: chosenWorkplace?.name ?? currentActiveWorkplace.workplaceName ?? null,
+        previousWorkplaceId:
+          type === 'TRANSFERENCIA_OBRA' ? currentActiveWorkplace.workplaceId : null,
+        previousWorkplaceName:
+          type === 'TRANSFERENCIA_OBRA' ? currentActiveWorkplace.workplaceName : null,
+        verificationMethod: 'SESSAO_PADRAO',
+        integrityHash: 'SIMULACAO_TESTE_LOCAL',
+        adminUids: [],
+      };
+
+      setSimulatedEntries((prev) => [...prev, simEntry]);
+      setTransferSelectorOpen(false);
+      setErrorMessage(null);
+      setLastSuccess({
+        label: `${formatTimeEntryLabel(type)} [TESTE]`,
+        recordedAtIso: nowIso,
+        gpsCapturedAtIso: null,
+        hash: 'SIMULACAO_TESTE_LOCAL',
+        gpsStatus: 'DISPENSA_GPS',
+        workplaceName: simEntry.workplaceName ?? null,
+        previousWorkplaceName: simEntry.previousWorkplaceName ?? null,
+        distanceMeters: null,
+        latitude: null,
+        longitude: null,
+        accuracyMeters: null,
+        isSimulation: true,
+      });
+    },
+    [
+      candidateWorkplaces,
+      company,
+      currentActiveWorkplace.workplaceId,
+      currentActiveWorkplace.workplaceName,
+      effectiveEmployeeName,
+      effectiveEmployeeUid,
+      selectedMainWorkplaceId,
+      transferDestinationOptions,
+      workplaces,
+    ]
+  );
+
+  const proceedWithPunchAction = useCallback(
+    (type: TimeEntryType, explicitWorkplaceId?: string) => {
+      if (!company) return;
+
+      if (isImpersonating) {
+        if (!simulationMode) {
+          setErrorMessage(
+            isRealMutationAllowed(true).reason ??
+              'Marcações reais bloqueadas durante acesso administrativo.'
+          );
+          return;
+        }
+        appendSimulatedPunch(type, explicitWorkplaceId);
+        return;
+      }
+
+      setPendingType(type);
+      if (type === 'TRANSFERENCIA_OBRA') {
+        setSelectedTargetWorkplaceId(
+          explicitWorkplaceId || transferDestinationOptions[0]?.id || ''
+        );
+      } else if (type === 'ENTRADA') {
+        if (candidateWorkplaces.length === 1) {
+          setSelectedTargetWorkplaceId(candidateWorkplaces[0].id);
+        } else {
+          setSelectedTargetWorkplaceId(explicitWorkplaceId || selectedMainWorkplaceId || '');
+        }
+      } else if (currentActiveWorkplace.workplaceId) {
+        setSelectedTargetWorkplaceId(currentActiveWorkplace.workplaceId);
+      } else {
+        setSelectedTargetWorkplaceId('');
+      }
+
+      if (
+        permissionState === 'granted' &&
+        previewGps &&
+        isRecentGpsReadingReusable(previewGps, RECENT_GPS_REUSE_WINDOW_MS, maxAccuracyMeters)
+      ) {
+        setGpsError(null);
+        setGpsErrorCode(null);
+        setCapturedGps(previewGps);
+        setGpsUiState('LOCATION_OBTAINED');
+        return;
+      }
+
+      void triggerGpsCapture();
+    },
+    [
+      appendSimulatedPunch,
+      candidateWorkplaces,
+      company,
+      currentActiveWorkplace.workplaceId,
+      isImpersonating,
+      maxAccuracyMeters,
+      permissionState,
+      previewGps,
+      selectedMainWorkplaceId,
+      simulationMode,
+      transferDestinationOptions,
+      triggerGpsCapture,
+    ]
+  );
+
+  const handleSelectPunchAction = (type: TimeEntryType, explicitWorkplaceId?: string) => {
+    if (
+      !company ||
+      !allowedNextTypes.includes(type) ||
+      confirmingSubmit ||
+      pendingType !== null ||
+      outOfScheduleConfirm !== null
+    ) {
       return;
     }
+
     setErrorMessage(null);
-    setPendingType(type);
-    if (type === 'TRANSFERENCIA_OBRA') {
-      setSelectedTargetWorkplaceId(transferDestinationOptions[0]?.id ?? '');
-    } else {
-      setSelectedTargetWorkplaceId('');
+
+    if (isImpersonating && !simulationMode) {
+      setErrorMessage(
+        isRealMutationAllowed(true).reason ??
+          'Marcações reais bloqueadas durante acesso administrativo.'
+      );
+      return;
     }
-    void triggerGpsCapture();
+
+    const scheduleCheck = evaluatePunchAgainstSchedule({
+      type,
+      schedule: employeeSchedule,
+      now: new Date(nowMs),
+    });
+
+    if (scheduleCheck.isOutsideSchedule) {
+      setOutOfScheduleConfirm({
+        type,
+        explicitWorkplaceId,
+        check: scheduleCheck,
+      });
+      return;
+    }
+
+    proceedWithPunchAction(type, explicitWorkplaceId);
   };
 
   // Auto-selecionar obra de destino mais próxima após capturar GPS numa transferência
@@ -574,6 +884,9 @@ export function ClockInPage() {
   const isLowAccuracy =
     capturedGps !== null && !isGpsAccuracyAcceptable(capturedGps.accuracyMeters, maxAccuracyMeters);
 
+  const isEntryMissingWorkplace =
+    pendingType === 'ENTRADA' && candidateWorkplaces.length > 1 && !selectedTargetWorkplaceId;
+
   const isTransferMissingTarget =
     pendingType === 'TRANSFERENCIA_OBRA' &&
     (!selectedTargetWorkplaceId ||
@@ -588,11 +901,13 @@ export function ClockInPage() {
     !localGeofenceEval.authorized;
 
   const canConfirmAndSend =
+    !isImpersonating &&
     pendingType !== null &&
     capturedGps !== null &&
     !capturingGps &&
     !gpsError &&
     !isLowAccuracy &&
+    !isEntryMissingWorkplace &&
     !isTransferMissingTarget &&
     !isBlockedOutsideGeofence &&
     !confirmingSubmit;
@@ -603,6 +918,12 @@ export function ClockInPage() {
   );
 
   const handleConfirmSend = async () => {
+    const mutationCheck = isRealMutationAllowed(isImpersonating);
+    if (!mutationCheck.allowed) {
+      setErrorMessage(mutationCheck.reason);
+      return;
+    }
+
     if (!profile?.companyId || !company || !pendingType || !capturedGps || !canConfirmAndSend) {
       return;
     }
@@ -804,61 +1125,95 @@ export function ClockInPage() {
   const previewIsAcceptable =
     previewGps !== null && isGpsAccuracyAcceptable(previewGps.accuracyMeters, maxAccuracyMeters);
 
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Bater ponto"
-        subtitle={`Selecione a próxima ação válida da sua jornada, valide a localização GPS (precisão inferior a ${maxAccuracyMeters} m) e confirme o registo.`}
-      />
+  const currentWorkplaceDisplay =
+    currentActiveWorkplace.workplaceName ??
+    (candidateWorkplaces.length === 1
+      ? candidateWorkplaces[0].name
+      : (candidateWorkplaces.find((w) => w.id === selectedMainWorkplaceId)?.name ?? null));
 
+  return (
+    <div className="space-y-5">
       {!company && (
         <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs font-medium text-amber-950">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
           <span>
-            Nenhuma empresa selecionada no momento. Selecione uma empresa no cabeçalho ou no painel
-            de Empresas antes de registar marcações.
+            Nenhuma empresa selecionada no momento. Selecione uma empresa antes de visualizar ou
+            registar marcações.
           </span>
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600">
-        <div className="flex flex-wrap items-center gap-2">
-          <MapPin className="h-4 w-4 shrink-0 text-indigo-600" />
-          <span>
-            {assignedWorkplacesList.length === 1 ? (
-              <>
-                Obra atribuída:{' '}
-                <strong className="text-slate-900">{assignedWorkplacesList[0].name}</strong> (raio{' '}
-                {assignedWorkplacesList[0].radiusMeters} m)
-              </>
-            ) : assignedWorkplacesList.length > 1 ? (
-              <>
-                Obras autorizadas ({assignedWorkplacesList.length}):{' '}
-                <strong className="text-slate-900">
-                  {assignedWorkplacesList.map((w) => w.name).join(', ')}
-                </strong>
-              </>
-            ) : (
-              <>
-                Regime: <strong className="text-slate-900">Sem obra fixa</strong> · autorizado em{' '}
-                {activeWorkplacesCount} obra(s) ativa(s) de{' '}
-                <strong className="text-slate-900">{company?.name ?? 'empresa'}</strong>
-              </>
-            )}
-          </span>
-          {currentActiveWorkplace.workplaceName && (
-            <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
-              <HardHat className="h-3 w-3" />
-              Em curso: {currentActiveWorkplace.workplaceName}
-            </span>
-          )}
-        </div>
-        {profile?.role === 'SUPERADMIN' && (
-          <span className="font-semibold text-indigo-700">Modo de teste Superadmin</span>
-        )}
-      </div>
+      {isImpersonating && (
+        <section className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              {simulationMode ? (
+                <FlaskConical className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              ) : (
+                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              )}
+              <div>
+                <p className="font-bold text-amber-950">
+                  {simulationMode
+                    ? 'Modo Simulação ativo [TESTE — Não gravado]'
+                    : 'Marcações reais bloqueadas em acesso administrativo'}
+                </p>
+                <p className="mt-0.5 text-amber-900">
+                  {simulationMode
+                    ? 'As marcações testadas ficam apenas nesta sessão local para validar a sequência e o cronómetro, sem alterar a base de dados do funcionário.'
+                    : 'Por segurança, o Superadministrador não pode gravar marcações reais na conta do funcionário.'}
+                </p>
+              </div>
+            </div>
 
-      {pushReminderStatus?.overdueType && (
+            <div className="flex flex-wrap items-center gap-2">
+              {simulationMode && simulatedEntries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSimulatedEntries([]);
+                    setLastSuccess(null);
+                    setErrorMessage(null);
+                  }}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Reiniciar teste</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSimulationMode((prev) => !prev);
+                  setErrorMessage(null);
+                  setLastSuccess(null);
+                }}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 font-bold transition ${
+                  simulationMode
+                    ? 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                    : 'bg-slate-900 text-white hover:bg-slate-800'
+                }`}
+              >
+                <FlaskConical className="h-3.5 w-3.5" />
+                <span>{simulationMode ? 'Voltar a só leitura' : 'Ativar simulação [TESTE]'}</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {isPendingAccount && (
+        <div className="flex items-start gap-2.5 rounded-2xl border border-indigo-200 bg-indigo-50 p-4 text-xs text-indigo-950">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
+          <span>
+            Este funcionário ainda está com <strong>acesso pendente de ativação</strong> pelo
+            administrador. O histórico real será preenchido assim que iniciar sessão com a sua
+            conta.
+          </span>
+        </div>
+      )}
+
+      {!isImpersonating && pushReminderStatus?.overdueType && (
         <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
           <BellRing className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
           <div>
@@ -875,12 +1230,160 @@ export function ClockInPage() {
         </div>
       )}
 
-      {/* Painel Principal: Relógio Europe/Lisbon + Botões Circulares 3D */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
-        <LisbonClock large />
+      {/* Ecrã Principal Simplificado Mobile-First */}
+      <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs sm:p-8">
+        {/* Identificação da marca, colaborador, empresa e obra */}
+        <div className="flex flex-col gap-4 border-b border-slate-100 pb-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-2">
+            <Logo />
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
+                <User className="h-3.5 w-3.5 text-indigo-600" />
+                {effectiveEmployeeName || profile?.fullName || 'Colaborador'}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Building2 className="h-3.5 w-3.5 text-slate-400" />
+                {company?.name ?? 'Sem empresa'}
+              </span>
+            </div>
+          </div>
 
-        <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3 text-center text-xs font-medium text-slate-700">
-          {loadingToday ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold ${getLiveStatusBadgeClass(liveWorkdayState.status)}`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  liveWorkdayState.status === 'EM_TRABALHO'
+                    ? 'animate-pulse bg-emerald-500'
+                    : liveWorkdayState.status === 'EM_PAUSA'
+                      ? 'bg-amber-500'
+                      : liveWorkdayState.status === 'ENCERRADA'
+                        ? 'bg-slate-500'
+                        : 'bg-slate-400'
+                }`}
+              />
+              <span>{liveWorkdayState.statusLabel}</span>
+            </span>
+          </div>
+        </div>
+
+        {/* Cartão de obra atual / seleção explícita de obra quando há múltiplas obras */}
+        <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2 text-slate-700">
+              <HardHat className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
+              <div>
+                <p className="font-semibold text-slate-900">
+                  {currentActiveWorkplace.workplaceName
+                    ? `Obra em curso: ${currentActiveWorkplace.workplaceName}`
+                    : currentWorkplaceDisplay
+                      ? `Obra: ${currentWorkplaceDisplay}`
+                      : activeWorkplacesCount > 1
+                        ? `Selecione a obra (${activeWorkplacesCount} autorizadas)`
+                        : `Regime sem obra fixa (${activeWorkplacesCount} obra(s) ativa(s))`}
+                </p>
+                {assignedWorkplacesList.length === 1 && (
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    Perímetro GPS autorizado: raio {assignedWorkplacesList[0].radiusMeters} m
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {candidateWorkplaces.length > 1 && !currentActiveWorkplace.workplaceId && (
+              <div className="w-full sm:w-64">
+                <label htmlFor="main-workplace-select" className="sr-only">
+                  Selecionar obra autorizada
+                </label>
+                <select
+                  id="main-workplace-select"
+                  value={selectedMainWorkplaceId}
+                  onChange={(e) => setSelectedMainWorkplaceId(e.target.value)}
+                  className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500"
+                >
+                  <option value="">Escolher obra...</option>
+                  {candidateWorkplaces.map((wp) => (
+                    <option key={wp.id} value={wp.id}>
+                      {wp.name}
+                      {wp.city ? ` (${wp.city})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {allowedNextTypes.includes('TRANSFERENCIA_OBRA') && (
+              <button
+                type="button"
+                disabled={loadingToday || pendingType !== null}
+                onClick={() => {
+                  if (isImpersonating && simulationMode) {
+                    setTransferSelectorOpen((prev) => !prev);
+                  } else {
+                    handleSelectPunchAction('TRANSFERENCIA_OBRA');
+                  }
+                }}
+                className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-60"
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5" />
+                <span>Mudar de obra</span>
+              </button>
+            )}
+          </div>
+
+          {transferSelectorOpen &&
+            isImpersonating &&
+            simulationMode &&
+            transferDestinationOptions.length > 0 && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-200/80 pt-3">
+                <span className="text-[11px] font-semibold text-slate-600">
+                  Simular transferência para:
+                </span>
+                {transferDestinationOptions.map((wp) => (
+                  <button
+                    key={wp.id}
+                    type="button"
+                    onClick={() => handleSelectPunchAction('TRANSFERENCIA_OBRA', wp.id)}
+                    className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+                  >
+                    {wp.name}
+                  </button>
+                ))}
+              </div>
+            )}
+        </div>
+
+        {/* Relógio atual + Cronómetro de horas trabalhadas hoje */}
+        <div className="mt-6 grid gap-4 sm:grid-cols-2">
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-100 bg-slate-50/70 p-4">
+            <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Data e hora atuais
+            </p>
+            <LisbonClock large />
+          </div>
+
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-indigo-100 bg-indigo-50/50 p-4 text-center">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-indigo-700">
+              <Timer className="h-3.5 w-3.5" />
+              <span>Tempo trabalhado hoje</span>
+            </div>
+            <p
+              data-testid="live-worked-stopwatch"
+              className="mt-1 font-mono text-4xl font-bold tracking-tight text-slate-900 tabular-nums sm:text-5xl"
+            >
+              {liveWorkdayState.formattedWorkedHHMMSS}
+            </p>
+            <p className="mt-1.5 text-xs font-medium text-slate-600 tabular-nums">
+              {liveWorkdayState.pausedSeconds > 0
+                ? `Pausas hoje: ${liveWorkdayState.formattedPausedHHMMSS}`
+                : 'Jornada contínua sem pausas'}
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-2.5 text-center text-xs font-medium text-slate-700">
+          {loadingToday && !(isImpersonating && simulationMode) ? (
             <span className="inline-flex items-center gap-2 text-slate-500">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />A verificar sequência
               de marcações de hoje...
@@ -890,159 +1393,171 @@ export function ClockInPage() {
           )}
         </div>
 
+        {/* 4 Botões Circulares 3D: ENTRADA, PAUSA, RETORNO, SAÍDA */}
         <div className="mt-6">
           <Circular3DPunchButtons
             allowedTypes={allowedNextTypes}
             busyType={pendingType && confirmingSubmit ? pendingType : null}
-            disabled={loadingToday || !company || pendingType !== null}
-            onSelect={handleSelectPunchAction}
+            disabled={
+              (loadingToday && !(isImpersonating && simulationMode)) ||
+              !company ||
+              pendingType !== null ||
+              (isImpersonating && !simulationMode)
+            }
+            onSelect={(type) => handleSelectPunchAction(type)}
           />
         </div>
 
         {/* Cartão de verificação pontual da geolocalização antes ou entre marcações */}
-        <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <Crosshair className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                    Geolocalização do dispositivo (precisão &lt; {maxAccuracyMeters} m)
-                  </h2>
-                  <span
-                    className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${getGpsStateBadgeClass(gpsUiState)}`}
-                  >
-                    {formatGpsUiStateLabel(gpsUiState)}
-                  </span>
+        {!isImpersonating && (
+          <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <Crosshair className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                      Geolocalização do dispositivo (precisão &lt; {maxAccuracyMeters} m)
+                    </h2>
+                    <span
+                      className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${getGpsStateBadgeClass(gpsUiState)}`}
+                    >
+                      {formatGpsUiStateLabel(gpsUiState)}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    Permissão navegador:{' '}
+                    <strong className="text-slate-700">
+                      {permissionState === 'granted'
+                        ? 'Permitida (solicitada apenas uma vez)'
+                        : permissionState === 'denied'
+                          ? 'Recusada / bloqueada'
+                          : permissionState === 'prompt'
+                            ? 'A aguardar autorização (será pedida uma única vez)'
+                            : 'Não disponível via API de permissões'}
+                    </strong>
+                    {' · '}Após autorizar uma vez, as marcações seguintes usam a permissão já
+                    concedida.
+                  </p>
                 </div>
-                <p className="mt-0.5 text-[11px] text-slate-500">
-                  Permissão navegador:{' '}
-                  <strong className="text-slate-700">
-                    {permissionState === 'granted'
-                      ? 'Permitida'
-                      : permissionState === 'denied'
-                        ? 'Recusada / bloqueada'
-                        : permissionState === 'prompt'
-                          ? 'A aguardar autorização'
-                          : 'Não disponível via API de permissões'}
-                  </strong>
-                  {' · '}Ao tocar num botão 3D é capturada uma nova leitura GPS real de alta
-                  precisão.
-                </p>
               </div>
-            </div>
 
-            <button
-              type="button"
-              disabled={checkingPreviewGps}
-              onClick={() => void handleCheckPreviewGps()}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-60"
-            >
-              {checkingPreviewGps ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
-              ) : (
-                <Crosshair className="h-3.5 w-3.5 text-indigo-600" />
-              )}
-              <span>
-                {checkingPreviewGps
-                  ? formatGpsUiStateLabel(gpsUiState)
-                  : gpsUiState === 'PERMISSION_DENIED'
-                    ? 'Tentar novamente'
-                    : 'Verificar GPS atual'}
-              </span>
-            </button>
-          </div>
-
-          {!secureContext && (
-            <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-              <span>
-                Contexto não seguro detetado. Os navegadores exigem ligação HTTPS oficial para
-                aceder ao GPS do dispositivo.
-              </span>
-            </div>
-          )}
-
-          {isIframeContext && (gpsUiState === 'PERMISSION_DENIED' || previewGpsError) && (
-            <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
-              <p className="font-semibold">Atenção: janela incorporada detetada</p>
-              <p className="mt-0.5">{recoveryInstructions.iframeNote}</p>
-            </div>
-          )}
-
-          {previewGpsError && (
-            <div className="mt-3 space-y-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-900">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-                <span>{previewGpsError}</span>
-              </div>
-              {(gpsErrorCode === 'PERMISSION_DENIED' || gpsUiState === 'PERMISSION_DENIED') && (
-                <div className="rounded-lg border border-rose-200 bg-white p-3 text-slate-800">
-                  <p className="font-bold text-slate-900">{recoveryInstructions.title}</p>
-                  <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[11px] text-slate-700">
-                    {recoveryInstructions.steps.map((step, index) => (
-                      <li key={index}>{step}</li>
-                    ))}
-                  </ol>
-                </div>
-              )}
-            </div>
-          )}
-
-          {previewGps && (
-            <div className="mt-3 grid gap-2.5 sm:grid-cols-4">
-              <div className="rounded-xl border border-slate-200 bg-white px-3 py-2">
-                <p className="text-[10px] font-semibold uppercase text-slate-400">Latitude</p>
-                <p className="font-mono text-xs font-bold text-slate-900 tabular-nums">
-                  {previewGps.latitude.toFixed(6)}°
-                </p>
-              </div>
-              <div className="rounded-xl border border-slate-200 bg-white px-3 py-2">
-                <p className="text-[10px] font-semibold uppercase text-slate-400">Longitude</p>
-                <p className="font-mono text-xs font-bold text-slate-900 tabular-nums">
-                  {previewGps.longitude.toFixed(6)}°
-                </p>
-              </div>
-              <div
-                className={`rounded-xl border px-3 py-2 ${
-                  previewIsAcceptable
-                    ? 'border-emerald-200 bg-emerald-50'
-                    : 'border-amber-300 bg-amber-50'
-                }`}
+              <button
+                type="button"
+                disabled={checkingPreviewGps}
+                onClick={() => void handleCheckPreviewGps()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-60"
               >
-                <p className="text-[10px] font-semibold uppercase text-slate-500">Margem de erro</p>
-                <p
-                  className={`font-mono text-xs font-bold tabular-nums ${
-                    previewIsAcceptable ? 'text-emerald-800' : 'text-amber-900'
+                {checkingPreviewGps ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+                ) : (
+                  <Crosshair className="h-3.5 w-3.5 text-indigo-600" />
+                )}
+                <span>
+                  {checkingPreviewGps
+                    ? formatGpsUiStateLabel(gpsUiState)
+                    : gpsUiState === 'PERMISSION_DENIED'
+                      ? 'Tentar novamente'
+                      : permissionState === 'granted'
+                        ? 'Atualizar GPS atual'
+                        : 'Permitir localização'}
+                </span>
+              </button>
+            </div>
+
+            {!secureContext && (
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                <span>
+                  Contexto não seguro detetado. Os navegadores exigem ligação HTTPS oficial para
+                  aceder ao GPS do dispositivo.
+                </span>
+              </div>
+            )}
+
+            {isIframeContext && (gpsUiState === 'PERMISSION_DENIED' || previewGpsError) && (
+              <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                <p className="font-semibold">Atenção: janela incorporada detetada</p>
+                <p className="mt-0.5">{recoveryInstructions.iframeNote}</p>
+              </div>
+            )}
+
+            {previewGpsError && (
+              <div className="mt-3 space-y-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-900">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  <span>{previewGpsError}</span>
+                </div>
+                {(gpsErrorCode === 'PERMISSION_DENIED' || gpsUiState === 'PERMISSION_DENIED') && (
+                  <div className="rounded-lg border border-rose-200 bg-white p-3 text-slate-800">
+                    <p className="font-bold text-slate-900">{recoveryInstructions.title}</p>
+                    <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[11px] text-slate-700">
+                      {recoveryInstructions.steps.map((step, index) => (
+                        <li key={index}>{step}</li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {previewGps && (
+              <div className="mt-3 grid gap-2.5 sm:grid-cols-4">
+                <div className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+                  <p className="text-[10px] font-semibold uppercase text-slate-400">Latitude</p>
+                  <p className="font-mono text-xs font-bold text-slate-900 tabular-nums">
+                    {previewGps.latitude.toFixed(6)}°
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+                  <p className="text-[10px] font-semibold uppercase text-slate-400">Longitude</p>
+                  <p className="font-mono text-xs font-bold text-slate-900 tabular-nums">
+                    {previewGps.longitude.toFixed(6)}°
+                  </p>
+                </div>
+                <div
+                  className={`rounded-xl border px-3 py-2 ${
+                    previewIsAcceptable
+                      ? 'border-emerald-200 bg-emerald-50'
+                      : 'border-amber-300 bg-amber-50'
                   }`}
                 >
-                  ±{previewGps.accuracyMeters} m{' '}
-                  {previewIsAcceptable
-                    ? `(< ${maxAccuracyMeters} m)`
-                    : `(≥ ${maxAccuracyMeters} m)`}
-                </p>
-              </div>
-              <div className="rounded-xl border border-slate-200 bg-white px-3 py-2">
-                <p className="text-[10px] font-semibold uppercase text-slate-400">
-                  Perímetro / Obra
-                </p>
-                <p className="truncate text-xs font-semibold text-slate-800">
-                  {!previewIsAcceptable
-                    ? 'Precisão insuficiente'
-                    : previewGeofenceEval?.reason === 'INSIDE' &&
-                        previewGeofenceEval.nearestWorkplace
-                      ? `${previewGeofenceEval.nearestWorkplace.name} (${previewGeofenceEval.distanceMeters} m)`
-                      : previewGeofenceEval?.reason === 'OUTSIDE' &&
+                  <p className="text-[10px] font-semibold uppercase text-slate-500">
+                    Margem de erro
+                  </p>
+                  <p
+                    className={`font-mono text-xs font-bold tabular-nums ${
+                      previewIsAcceptable ? 'text-emerald-800' : 'text-amber-900'
+                    }`}
+                  >
+                    ±{previewGps.accuracyMeters} m{' '}
+                    {previewIsAcceptable
+                      ? `(< ${maxAccuracyMeters} m)`
+                      : `(≥ ${maxAccuracyMeters} m)`}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+                  <p className="text-[10px] font-semibold uppercase text-slate-400">
+                    Perímetro / Obra
+                  </p>
+                  <p className="truncate text-xs font-semibold text-slate-800">
+                    {!previewIsAcceptable
+                      ? 'Precisão insuficiente'
+                      : previewGeofenceEval?.reason === 'INSIDE' &&
                           previewGeofenceEval.nearestWorkplace
-                        ? `Fora (${previewGeofenceEval.distanceMeters} m)`
-                        : geofenceRequired
-                          ? 'Sem obra com GPS'
-                          : 'Localização obtida'}
-                </p>
+                        ? `${previewGeofenceEval.nearestWorkplace.name} (${previewGeofenceEval.distanceMeters} m)`
+                        : previewGeofenceEval?.reason === 'OUTSIDE' &&
+                            previewGeofenceEval.nearestWorkplace
+                          ? `Fora (${previewGeofenceEval.distanceMeters} m)`
+                          : geofenceRequired
+                            ? 'Sem obra com GPS'
+                            : 'Localização obtida'}
+                  </p>
+                </div>
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
         {errorMessage && !pendingType && (
           <div className="mt-6 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
@@ -1065,25 +1580,29 @@ export function ClockInPage() {
                     {lastSuccess.workplaceName}
                   </p>
                 )}
-                <p className="text-xs font-medium text-emerald-900 tabular-nums">
-                  Localização:{' '}
-                  {formatGpsStatusLabel(
-                    lastSuccess.gpsStatus,
-                    lastSuccess.workplaceName,
-                    lastSuccess.distanceMeters
-                  )}
-                  {typeof lastSuccess.latitude === 'number' &&
-                  typeof lastSuccess.longitude === 'number'
-                    ? ` · ${formatCoordinatesPT(lastSuccess.latitude, lastSuccess.longitude)} (±${lastSuccess.accuracyMeters ?? '—'} m)`
-                    : ''}
-                </p>
+                {!lastSuccess.isSimulation && (
+                  <p className="text-xs font-medium text-emerald-900 tabular-nums">
+                    Localização:{' '}
+                    {formatGpsStatusLabel(
+                      lastSuccess.gpsStatus,
+                      lastSuccess.workplaceName,
+                      lastSuccess.distanceMeters
+                    )}
+                    {typeof lastSuccess.latitude === 'number' &&
+                    typeof lastSuccess.longitude === 'number'
+                      ? ` · ${formatCoordinatesPT(lastSuccess.latitude, lastSuccess.longitude)} (±${lastSuccess.accuracyMeters ?? '—'} m)`
+                      : ''}
+                  </p>
+                )}
                 {lastSuccess.gpsCapturedAtIso && (
                   <p className="text-xs text-emerald-800 tabular-nums">
                     GPS capturado às {formatDateTimePT(lastSuccess.gpsCapturedAtIso)}
                   </p>
                 )}
                 <p className="font-mono text-xs text-emerald-800 tabular-nums">
-                  Integridade SHA-256: {lastSuccess.hash.slice(0, 24)}…
+                  {lastSuccess.isSimulation
+                    ? 'Registo em memória local apenas para teste (não gravado)'
+                    : `Integridade SHA-256: ${lastSuccess.hash.slice(0, 24)}…`}
                 </p>
               </div>
             </div>
@@ -1113,32 +1632,38 @@ export function ClockInPage() {
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2">
             <Clock className="h-4 w-4 text-slate-500" />
-            <h2 className="text-sm font-bold text-slate-900">Marcações de hoje</h2>
+            <h2 className="text-sm font-bold text-slate-900">
+              {isImpersonating && simulationMode
+                ? 'Marcações simuladas [TESTE]'
+                : 'Marcações de hoje'}
+            </h2>
           </div>
-          <button
-            type="button"
-            disabled={loadingToday}
-            onClick={() => void loadTodayEntries()}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingToday ? 'animate-spin' : ''}`} />
-            <span>Atualizar</span>
-          </button>
+          {!(isImpersonating && simulationMode) && (
+            <button
+              type="button"
+              disabled={loadingToday}
+              onClick={() => void loadTodayEntries()}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingToday ? 'animate-spin' : ''}`} />
+              <span>Atualizar</span>
+            </button>
+          )}
         </div>
 
-        {loadingToday ? (
+        {loadingToday && !(isImpersonating && simulationMode) ? (
           <div className="flex items-center gap-2 pt-4 text-xs text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
             <span>A carregar marcações de hoje...</span>
           </div>
-        ) : todayEntries.length === 0 ? (
+        ) : displayedEntries.length === 0 ? (
           <p className="pt-4 text-xs text-slate-500">
-            Ainda não efetuou nenhuma marcação hoje. Clique no botão verde <strong>Entrada</strong>{' '}
+            Ainda não efetuou nenhuma marcação hoje. Clique no botão verde <strong>ENTRADA</strong>{' '}
             para iniciar a jornada.
           </p>
         ) : (
           <ul className="divide-y divide-slate-100 pt-2">
-            {todayEntries.map((entry) => (
+            {displayedEntries.map((entry) => (
               <li
                 key={entry.id}
                 className="flex flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between"
@@ -1146,6 +1671,11 @@ export function ClockInPage() {
                 <div>
                   <p className="text-sm font-semibold text-slate-900">
                     {formatTimeEntryLabel(entry.type)}
+                    {entry.integrityHash === 'SIMULACAO_TESTE_LOCAL' && (
+                      <span className="ml-2 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                        TESTE
+                      </span>
+                    )}
                     {entry.type === 'TRANSFERENCIA_OBRA' && entry.workplaceName ? (
                       <span className="ml-2 inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
                         <ArrowRightLeft className="h-3 w-3" />
@@ -1159,13 +1689,15 @@ export function ClockInPage() {
                     ) : null}
                   </p>
                   <p className="text-xs text-slate-500 tabular-nums">
-                    {typeof entry.latitude === 'number' && typeof entry.longitude === 'number'
-                      ? `${formatCoordinatesPT(entry.latitude, entry.longitude)} (±${entry.accuracyMeters ?? '—'} m)`
-                      : formatGpsStatusLabel(
-                          entry.gpsStatus,
-                          entry.workplaceName,
-                          entry.distanceMeters
-                        )}
+                    {entry.integrityHash === 'SIMULACAO_TESTE_LOCAL'
+                      ? 'Simulação local — não gravada na base de dados'
+                      : typeof entry.latitude === 'number' && typeof entry.longitude === 'number'
+                        ? `${formatCoordinatesPT(entry.latitude, entry.longitude)} (±${entry.accuracyMeters ?? '—'} m)`
+                        : formatGpsStatusLabel(
+                            entry.gpsStatus,
+                            entry.workplaceName,
+                            entry.distanceMeters
+                          )}
                   </p>
                 </div>
                 <span className="font-mono text-xs font-semibold text-slate-800 tabular-nums">
@@ -1177,8 +1709,8 @@ export function ClockInPage() {
         )}
       </section>
 
-      {/* Secção de notificações Push e lembretes de esquecimento */}
-      <PushNotificationsPanel onStatusChange={setPushReminderStatus} />
+      {/* Secção de notificações Push apenas para o próprio colaborador */}
+      {!isImpersonating && <PushNotificationsPanel onStatusChange={setPushReminderStatus} />}
 
       {/* Modal / Folha de Captura GPS e Confirmação Pré-Envio */}
       {pendingType && (
@@ -1245,24 +1777,24 @@ export function ClockInPage() {
               )}
 
               {pendingType === 'ENTRADA' && candidateWorkplaces.length > 1 && (
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5">
                   <label
                     htmlFor="entry-target-workplace"
-                    className="block text-xs font-semibold text-slate-700"
+                    className="block text-xs font-bold text-indigo-950"
                   >
-                    Obra de entrada (opcional)
+                    Obra de entrada <span className="text-rose-600">*</span>
                   </label>
                   <select
                     id="entry-target-workplace"
                     value={selectedTargetWorkplaceId}
                     onChange={(e) => setSelectedTargetWorkplaceId(e.target.value)}
-                    className="mt-1.5 min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 outline-none focus:border-indigo-500"
+                    className="mt-1.5 min-h-[38px] w-full rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500"
                   >
-                    <option value="">Deteção automática pela localização GPS</option>
+                    <option value="">Selecionar obra obrigatória...</option>
                     {candidateWorkplaces.map((wp) => (
                       <option key={wp.id} value={wp.id}>
                         {wp.name}
-                        {wp.city ? ` (${wp.city})` : ''}
+                        {wp.city ? ` (${wp.city})` : ''} · Raio {wp.radiusMeters} m
                       </option>
                     ))}
                   </select>
@@ -1520,6 +2052,85 @@ export function ClockInPage() {
                   </button>
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Caixa de confirmação quando a batida ocorre fora do horário padrão (±15 min de tolerância) */}
+      {outOfScheduleConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="out-of-schedule-title"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+        >
+          <div className="w-full max-w-md rounded-t-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:rounded-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-amber-700">
+                    Fora do horário padrão
+                  </p>
+                  <h2
+                    id="out-of-schedule-title"
+                    className="mt-0.5 text-base font-bold text-slate-900"
+                  >
+                    Confirmar {formatTimeEntryLabel(outOfScheduleConfirm.type)}?
+                  </h2>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Fechar aviso"
+                onClick={() => setOutOfScheduleConfirm(null)}
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-sm text-slate-700">
+              <p className="leading-relaxed">{outOfScheduleConfirm.check.message}</p>
+
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-950">
+                <p className="font-bold">{outOfScheduleConfirm.check.scheduleName}</p>
+                <p className="mt-1 tabular-nums">
+                  Hora da batida: <strong>{outOfScheduleConfirm.check.currentTimeHHMM}</strong>
+                  {outOfScheduleConfirm.check.windowStartHHMM &&
+                    outOfScheduleConfirm.check.windowEndHHMM && (
+                      <>
+                        {' · '}Janela padrão ({outOfScheduleConfirm.check.toleranceMinutes} min
+                        tolerância):{' '}
+                        <strong>
+                          {outOfScheduleConfirm.check.windowStartHHMM} —{' '}
+                          {outOfScheduleConfirm.check.windowEndHHMM}
+                        </strong>
+                      </>
+                    )}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={() => setOutOfScheduleConfirm(null)}
+                className="inline-flex min-h-[48px] items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Não, cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const pending = outOfScheduleConfirm;
+                  setOutOfScheduleConfirm(null);
+                  proceedWithPunchAction(pending.type, pending.explicitWorkplaceId);
+                }}
+                className="inline-flex min-h-[48px] items-center justify-center rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+              >
+                Sim, quero marcar
+              </button>
             </div>
           </div>
         </div>

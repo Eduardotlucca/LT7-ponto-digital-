@@ -20,6 +20,7 @@ interface AuditLogProps {
   loading?: boolean;
   error?: string | null;
   companyName?: string;
+  companyNamesById?: Record<string, string>;
   onRefresh?: () => void;
   initialPageSize?: number;
 }
@@ -57,6 +58,7 @@ export function AuditLog({
   loading = false,
   error = null,
   companyName,
+  companyNamesById,
   onRefresh,
   initialPageSize = 10,
 }: AuditLogProps) {
@@ -359,6 +361,9 @@ export function AuditLog({
                       <td className="px-4 py-3.5 align-top">
                         <div className="max-w-md text-slate-700">{log.summary}</div>
                         <div className="mt-0.5 font-mono text-[11px] text-slate-400">
+                          {log.companyId && companyNamesById?.[log.companyId]
+                            ? `${companyNamesById[log.companyId]} · `
+                            : ''}
                           {formatTargetCollectionLabel(log.targetCollection)} · ID {log.targetId}
                         </div>
                       </td>
@@ -463,6 +468,15 @@ export function AuditLog({
                 <dt className="font-semibold text-slate-500">UID do responsável</dt>
                 <dd className="text-right font-mono text-slate-700">{selectedLog.actorUid}</dd>
               </div>
+
+              {selectedLog.companyId && (
+                <div className="flex justify-between gap-4 border-b border-slate-100 pb-2">
+                  <dt className="font-semibold text-slate-500">Empresa</dt>
+                  <dd className="text-right text-slate-900">
+                    {companyNamesById?.[selectedLog.companyId] ?? selectedLog.companyId}
+                  </dd>
+                </div>
+              )}
 
               <div className="flex justify-between gap-4 border-b border-slate-100 pb-2">
                 <dt className="font-semibold text-slate-500">Entidade / Alvo</dt>

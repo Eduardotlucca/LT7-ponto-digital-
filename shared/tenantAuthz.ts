@@ -150,3 +150,45 @@ export function evaluateTenantEndpointAccess(params: {
     effectiveEmployeeUid: requestedEmployeeUid,
   };
 }
+
+export function evaluatePunchSubmissionAuthority(params: {
+  callerProfile: AuthzCallerProfile | null;
+  targetCompanyId: string;
+  company: AuthzCompanyState | null;
+  isImpersonating?: boolean;
+  impersonatedEmployeeUid?: string | null;
+}): TenantAccessDecision {
+  const {
+    callerProfile,
+    targetCompanyId,
+    company,
+    isImpersonating = false,
+    impersonatedEmployeeUid = null,
+  } = params;
+
+  const baseDecision = evaluateTenantEndpointAccess({
+    callerProfile,
+    targetCompanyId,
+    company,
+    requirement: 'ANY_ACTIVE_MEMBER',
+  });
+
+  if (!baseDecision.allowed) {
+    return baseDecision;
+  }
+
+  if (
+    isImpersonating ||
+    (impersonatedEmployeeUid && impersonatedEmployeeUid !== callerProfile?.uid)
+  ) {
+    return {
+      allowed: false,
+      statusCode: 403,
+      code: 'ROLE_FORBIDDEN',
+      error:
+        'O acesso administrativo permite apenas visualização e teste; marcações reais exigem autenticação do próprio funcionário.',
+    };
+  }
+
+  return baseDecision;
+}

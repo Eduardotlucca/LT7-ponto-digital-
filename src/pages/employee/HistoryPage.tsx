@@ -14,26 +14,34 @@ import {
 } from '../../utils/formatters';
 
 export function HistoryPage() {
-  const { profile } = useAuth();
+  const { company, effectiveEmployeeUid, effectiveEmployeeName } = useAuth();
   const [entries, setEntries] = useState<TimeEntryRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
+  const isPendingAccount = Boolean(effectiveEmployeeUid?.startsWith('pendente-'));
+
   const loadHistory = useCallback(async () => {
-    if (!profile?.uid) return;
+    if (!effectiveEmployeeUid || !company?.id || effectiveEmployeeUid.startsWith('pendente-')) {
+      setEntries([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const snap = await getDocs(
-        query(collection(db, 'timeEntries'), where('employeeUid', '==', profile.uid))
+        query(collection(db, 'timeEntries'), where('employeeUid', '==', effectiveEmployeeUid))
       );
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord);
-      list.sort((a, b) => b.recordedAtIso.localeCompare(a.recordedAtIso));
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord)
+        .filter((item) => item.companyId === company.id)
+        .sort((a, b) => b.recordedAtIso.localeCompare(a.recordedAtIso));
       setEntries(list);
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'timeEntries');
     } finally {
       setLoading(false);
     }
-  }, [profile?.uid]);
+  }, [company?.id, effectiveEmployeeUid]);
 
   useEffect(() => {
     void loadHistory();
@@ -42,13 +50,14 @@ export function HistoryPage() {
   return (
     <div>
       <PageHeader
-        title="Histórico"
-        subtitle="Consulta pessoal de todas as marcações imutáveis (formato DD/MM/AAAA · 24h)."
+        title="Meu histórico"
+        subtitle={`Registos imutáveis de ${effectiveEmployeeName || 'colaborador'} (formato DD/MM/AAAA · 24h).`}
         actions={
           <button
             type="button"
+            disabled={isPendingAccount}
             onClick={() => void loadHistory()}
-            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Atualizar</span>

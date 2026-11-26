@@ -2,6 +2,8 @@ import { TimeEntryType, WorkplaceRecord } from '../types/domain';
 
 export const MAX_ALLOWED_GPS_ACCURACY_METERS = 30;
 export const DEFAULT_GPS_TIMEOUT_MS = 30000;
+export const RECENT_GPS_REUSE_WINDOW_MS = 30000;
+const GPS_PERMISSION_GRANTED_STORAGE_KEY = 'lt7_gps_permission_granted_v1';
 
 export type GpsPermissionState = 'granted' | 'prompt' | 'denied' | 'unsupported';
 
@@ -66,6 +68,63 @@ export function isGpsAccuracyAcceptable(
   return Number.isFinite(accuracyMeters) && accuracyMeters >= 0 && accuracyMeters < maxMeters;
 }
 
+export function isRecentGpsReadingReusable(
+  gps: GpsCaptureResult | null | undefined,
+  maxAgeMs = RECENT_GPS_REUSE_WINDOW_MS,
+  maxAccuracyMeters = MAX_ALLOWED_GPS_ACCURACY_METERS
+): boolean {
+  if (!gps) return false;
+  if (!isGpsAccuracyAcceptable(gps.accuracyMeters, maxAccuracyMeters)) return false;
+  const capturedAtMs = new Date(gps.capturedAtIso).getTime();
+  if (!Number.isFinite(capturedAtMs)) return false;
+  const ageMs = Date.now() - capturedAtMs;
+  return ageMs >= 0 && ageMs <= maxAgeMs;
+}
+
+export function hasStoredGpsPermissionGrant(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage?.getItem(GPS_PERMISSION_GRANTED_STORAGE_KEY) === 'granted';
+  } catch {
+    return false;
+  }
+}
+
+export function markGpsPermissionGranted(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage?.setItem(GPS_PERMISSION_GRANTED_STORAGE_KEY, 'granted');
+  } catch {
+    // Ignorar ambientes sem acesso a localStorage (modo privado estrito / testes)
+  }
+}
+
+export function clearStoredGpsPermissionGrant(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage?.removeItem(GPS_PERMISSION_GRANTED_STORAGE_KEY);
+  } catch {
+    // Ignorar ambientes sem acesso a localStorage
+  }
+}
+
+export function resolveEffectiveGpsPermissionState(
+  browserState: GpsPermissionState
+): GpsPermissionState {
+  if (browserState === 'granted') {
+    markGpsPermissionGranted();
+    return 'granted';
+  }
+  if (browserState === 'denied') {
+    clearStoredGpsPermissionGrant();
+    return 'denied';
+  }
+  if (browserState === 'unsupported' && hasStoredGpsPermissionGrant()) {
+    return 'granted';
+  }
+  return browserState;
+}
+
 export function isGeolocationSupported(): boolean {
   return (
     typeof navigator !== 'undefined' && 'geolocation' in navigator && Boolean(navigator.geolocation)
@@ -119,6 +178,11 @@ export async function queryGpsPermissionState(): Promise<{
       name: 'geolocation' as PermissionName,
     });
     if (status.state === 'granted' || status.state === 'prompt' || status.state === 'denied') {
+      if (status.state === 'granted') {
+        markGpsPermissionGranted();
+      } else if (status.state === 'denied') {
+        clearStoredGpsPermissionGrant();
+      }
       return { state: status.state, status };
     }
     return { state: 'unsupported', status };
@@ -292,6 +356,15 @@ export function mapGeolocationPositionError(
   );
 }
 
+interface InFlightGpsCaptureEntry {
+  promise: Promise<GpsCaptureResult>;
+  subscribers: Set<CaptureGpsOptions>;
+  lastPermissionState: GpsPermissionState | null;
+  lastUiState: GpsUiState | null;
+}
+
+let inFlightGpsCapture: InFlightGpsCaptureEntry | null = null;
+
 export async function captureCurrentGpsPosition(
   optionsOrTimeout: number | CaptureGpsOptions = DEFAULT_GPS_TIMEOUT_MS
 ): Promise<GpsCaptureResult> {
@@ -318,50 +391,105 @@ export async function captureCurrentGpsPosition(
     );
   }
 
-  const { state: permState } = await queryGpsPermissionState();
-  options.onPermissionChecked?.(permState);
-
-  // Nunca presumimos que a permissão está concedida; solicitamos via API nativa e deixamos o utilizador tentar de novo após alterar definições
-  if (permState === 'granted') {
-    options.onStateChange?.('CAPTURING_GPS');
-  } else {
-    options.onStateChange?.('REQUESTING_PERMISSION');
+  // Coalescer pedidos concorrentes para nunca disparar dois pedidos simultâneos de permissão ao navegador
+  if (inFlightGpsCapture) {
+    inFlightGpsCapture.subscribers.add(options);
+    if (inFlightGpsCapture.lastPermissionState) {
+      options.onPermissionChecked?.(inFlightGpsCapture.lastPermissionState);
+    }
+    if (inFlightGpsCapture.lastUiState) {
+      options.onStateChange?.(inFlightGpsCapture.lastUiState);
+    }
+    return inFlightGpsCapture.promise;
   }
 
-  return new Promise((resolve, reject) => {
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        const result = validatePositionCoords(position);
-        if (!result) {
-          options.onStateChange?.('LOCATION_ERROR');
-          reject(
-            new GpsCaptureError(
-              'INVALID_COORDS',
-              'Coordenadas GPS inválidas recebidas do dispositivo. Tente novamente.',
-              { isIframeContext: isIframe, permissionState: permState }
-            )
+  const entry: InFlightGpsCaptureEntry = {
+    promise: Promise.resolve({} as GpsCaptureResult),
+    subscribers: new Set([options]),
+    lastPermissionState: null,
+    lastUiState: null,
+  };
+
+  const notifyPermission = (state: GpsPermissionState) => {
+    entry.lastPermissionState = state;
+    for (const sub of entry.subscribers) {
+      sub.onPermissionChecked?.(state);
+    }
+  };
+
+  const notifyUiState = (state: GpsUiState) => {
+    entry.lastUiState = state;
+    for (const sub of entry.subscribers) {
+      sub.onStateChange?.(state);
+    }
+  };
+
+  entry.promise = (async () => {
+    const { state: browserPermState } = await queryGpsPermissionState();
+    const permState = resolveEffectiveGpsPermissionState(browserPermState);
+    notifyPermission(permState);
+
+    // Só passa diretamente a CAPTURING_GPS se já existir permissão concedida; caso contrário pede uma única vez
+    if (permState === 'granted') {
+      notifyUiState('CAPTURING_GPS');
+    } else {
+      notifyUiState('REQUESTING_PERMISSION');
+    }
+
+    return new Promise<GpsCaptureResult>((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          inFlightGpsCapture = null;
+          const result = validatePositionCoords(position);
+          if (!result) {
+            notifyUiState('LOCATION_ERROR');
+            reject(
+              new GpsCaptureError(
+                'INVALID_COORDS',
+                'Coordenadas GPS inválidas recebidas do dispositivo. Tente novamente.',
+                { isIframeContext: isIframe, permissionState: permState }
+              )
+            );
+            return;
+          }
+          markGpsPermissionGranted();
+          notifyPermission('granted');
+          resolve(result);
+        },
+        (err) => {
+          inFlightGpsCapture = null;
+          if (err.code === 1) {
+            clearStoredGpsPermissionGrant();
+          }
+          const mapped = mapGeolocationPositionError(err, {
+            isIframe,
+            permissionState: permState,
+          });
+          if (mapped.code === 'PERMISSION_DENIED') {
+            notifyPermission('denied');
+          }
+          notifyUiState(
+            mapped.code === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'LOCATION_ERROR'
           );
-          return;
+          reject(mapped);
+        },
+        {
+          enableHighAccuracy: true,
+          timeout: timeoutMs,
+          maximumAge: 0,
         }
-        resolve(result);
-      },
-      (err) => {
-        const mapped = mapGeolocationPositionError(err, {
-          isIframe,
-          permissionState: permState,
-        });
-        options.onStateChange?.(
-          mapped.code === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'LOCATION_ERROR'
-        );
-        reject(mapped);
-      },
-      {
-        enableHighAccuracy: true,
-        timeout: timeoutMs,
-        maximumAge: 0,
-      }
-    );
-  });
+      );
+    });
+  })();
+
+  inFlightGpsCapture = entry;
+  try {
+    return await entry.promise;
+  } finally {
+    if (inFlightGpsCapture === entry) {
+      inFlightGpsCapture = null;
+    }
+  }
 }
 
 export async function captureRefinedGpsPosition(params: {
@@ -391,7 +519,8 @@ export async function captureRefinedGpsPosition(params: {
     });
   }
 
-  const { state: permState } = await queryGpsPermissionState();
+  const { state: browserPermState } = await queryGpsPermissionState();
+  const permState = resolveEffectiveGpsPermissionState(browserPermState);
   params.onStateChange?.(permState === 'granted' ? 'CAPTURING_GPS' : 'REQUESTING_PERMISSION');
 
   return new Promise((resolve, reject) => {
@@ -412,6 +541,7 @@ export async function captureRefinedGpsPosition(params: {
       settled = true;
       cleanup();
       if (bestReading) {
+        markGpsPermissionGranted();
         resolve(bestReading);
         return;
       }
@@ -431,6 +561,7 @@ export async function captureRefinedGpsPosition(params: {
         const parsed = validatePositionCoords(position);
         if (!parsed) return;
 
+        markGpsPermissionGranted();
         params.onStateChange?.('CAPTURING_GPS');
         if (!bestReading || parsed.accuracyMeters < bestReading.accuracyMeters) {
           bestReading = parsed;
@@ -448,6 +579,7 @@ export async function captureRefinedGpsPosition(params: {
         if (err.code === 1) {
           settled = true;
           cleanup();
+          clearStoredGpsPermissionGrant();
           params.onStateChange?.('PERMISSION_DENIED');
           reject(
             mapGeolocationPositionError(err, {
@@ -460,6 +592,7 @@ export async function captureRefinedGpsPosition(params: {
         if (bestReading) {
           settled = true;
           cleanup();
+          markGpsPermissionGranted();
           resolve(bestReading);
           return;
         }

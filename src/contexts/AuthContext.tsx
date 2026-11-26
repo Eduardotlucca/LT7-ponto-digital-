@@ -24,6 +24,14 @@ import { auth, db, googleProvider, handleFirestoreError } from '../config/fireba
 import { apiRequest } from '../services/api';
 import { recordAuditEntry } from '../services/audit';
 import {
+  ImpersonationSession,
+  auditImpersonationEnd,
+  auditImpersonationStart,
+  createImpersonationSessionPayload,
+  loadStoredImpersonationSession,
+  saveStoredImpersonationSession,
+} from '../services/impersonation';
+import {
   AdminUsernameRecord,
   AppUsernameRecord,
   CompanyRecord,
@@ -40,10 +48,21 @@ interface AuthContextValue {
   profile: UserProfileRecord | null;
   company: CompanyRecord | null;
   employeeRecord: EmployeeRecord | null;
+  effectiveEmployeeRecord: EmployeeRecord | null;
+  effectiveEmployeeUid: string | null;
+  effectiveEmployeeName: string;
+  impersonationSession: ImpersonationSession | null;
+  isImpersonating: boolean;
   isSuperadmin: boolean;
   availableCompanies: CompanyRecord[];
   selectedCompanyId: string | null;
   selectCompany: (companyId: string) => void;
+  startEmployeePreview: (
+    targetCompany: CompanyRecord,
+    targetEmployee: EmployeeRecord
+  ) => Promise<void>;
+  startCompanyAdminAccess: (targetCompany: CompanyRecord) => Promise<void>;
+  exitEnvironmentAccess: () => Promise<void>;
   reloadCompanies: () => Promise<void>;
   loading: boolean;
   authError: string | null;
@@ -147,6 +166,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     getStoredSuperadminCompanyId()
   );
   const [myEmployeeDocs, setMyEmployeeDocs] = useState<EmployeeRecord[]>([]);
+  const [impersonationSession, setImpersonationSession] = useState<ImpersonationSession | null>(
+    null
+  );
+  const [impersonatedEmployeeRecord, setImpersonatedEmployeeRecord] =
+    useState<EmployeeRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -174,6 +198,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setMemberCompany(null);
         setAvailableCompanies([]);
         setMyEmployeeDocs([]);
+        setImpersonationSession(null);
+        setImpersonatedEmployeeRecord(null);
+        saveStoredImpersonationSession(null);
         setAuthError(null);
         setLoading(false);
         return;
@@ -285,8 +312,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         if (loadedProfile.role === 'SUPERADMIN') {
           await seedDefaultPlatformData(user.uid);
-          await fetchAllCompaniesForSuperadmin();
+          const storedPreview = loadStoredImpersonationSession();
+          await fetchAllCompaniesForSuperadmin(storedPreview?.companyId);
           setMemberCompany(null);
+
+          if (storedPreview && storedPreview.startedByUid === user.uid) {
+            setImpersonationSession(storedPreview);
+            try {
+              const empSnap = await getDoc(doc(db, 'employees', storedPreview.employeeId));
+              setImpersonatedEmployeeRecord(
+                empSnap.exists() ? ({ id: empSnap.id, ...empSnap.data() } as EmployeeRecord) : null
+              );
+            } catch {
+              setImpersonatedEmployeeRecord(null);
+            }
+          } else {
+            setImpersonationSession(null);
+            setImpersonatedEmployeeRecord(null);
+            saveStoredImpersonationSession(null);
+          }
 
           try {
             const empSnap = await getDocs(
@@ -300,6 +344,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         } else {
           setAvailableCompanies([]);
+          setImpersonationSession(null);
+          setImpersonatedEmployeeRecord(null);
+          saveStoredImpersonationSession(null);
           if (loadedProfile.companyId) {
             const companyPath = `companies/${loadedProfile.companyId}`;
             let loadedCompany: CompanyRecord | null = null;
@@ -516,10 +563,106 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return myEmployeeDocs.find((e) => e.companyId === activeCompanyId) ?? myEmployeeDocs[0] ?? null;
   }, [company?.id, myEmployeeDocs]);
 
+  const activeImpersonation = isSuperadmin ? impersonationSession : null;
+  const isImpersonating = Boolean(activeImpersonation);
+
+  const effectiveEmployeeRecord = isImpersonating ? impersonatedEmployeeRecord : employeeRecord;
+  const effectiveEmployeeUid = isImpersonating
+    ? activeImpersonation!.employeeUid
+    : (profile?.uid ?? null);
+  const effectiveEmployeeName = isImpersonating
+    ? activeImpersonation!.employeeName
+    : (profile?.fullName ?? '');
+
   const selectCompany = useCallback((companyId: string) => {
     setSelectedCompanyId(companyId);
     setStoredSuperadminCompanyId(companyId);
   }, []);
+
+  const exitEnvironmentAccess = useCallback(async () => {
+    if (rawProfile?.role === 'SUPERADMIN' && impersonationSession) {
+      await auditImpersonationEnd({
+        actor: rawProfile,
+        session: impersonationSession,
+      }).catch(() => undefined);
+    }
+    setImpersonationSession(null);
+    setImpersonatedEmployeeRecord(null);
+    saveStoredImpersonationSession(null);
+  }, [impersonationSession, rawProfile]);
+
+  const startEmployeePreview = useCallback(
+    async (targetCompany: CompanyRecord, targetEmployee: EmployeeRecord) => {
+      if (!rawProfile || rawProfile.role !== 'SUPERADMIN') {
+        throw new Error('Apenas o Superadministrador pode aceder ao ambiente de funcionários.');
+      }
+
+      if (impersonationSession) {
+        await auditImpersonationEnd({
+          actor: rawProfile,
+          session: impersonationSession,
+        }).catch(() => undefined);
+      }
+
+      setSelectedCompanyId(targetCompany.id);
+      setStoredSuperadminCompanyId(targetCompany.id);
+
+      const nextSession = createImpersonationSessionPayload({
+        actor: rawProfile,
+        company: targetCompany,
+        employee: targetEmployee,
+      });
+
+      setImpersonationSession(nextSession);
+      setImpersonatedEmployeeRecord(targetEmployee);
+      saveStoredImpersonationSession(nextSession);
+
+      await auditImpersonationStart({
+        actor: rawProfile,
+        session: nextSession,
+      }).catch(() => undefined);
+    },
+    [impersonationSession, rawProfile]
+  );
+
+  const startCompanyAdminAccess = useCallback(
+    async (targetCompany: CompanyRecord) => {
+      if (!rawProfile || rawProfile.role !== 'SUPERADMIN') {
+        throw new Error('Apenas o Superadministrador pode alternar entre empresas.');
+      }
+
+      if (impersonationSession) {
+        await auditImpersonationEnd({
+          actor: rawProfile,
+          session: impersonationSession,
+        }).catch(() => undefined);
+        setImpersonationSession(null);
+        setImpersonatedEmployeeRecord(null);
+        saveStoredImpersonationSession(null);
+      }
+
+      setSelectedCompanyId(targetCompany.id);
+      setStoredSuperadminCompanyId(targetCompany.id);
+
+      await recordAuditEntry({
+        companyId: targetCompany.id,
+        actorUid: rawProfile.uid,
+        actorRole: 'SUPERADMIN',
+        actorName: rawProfile.fullName,
+        actorUsername: rawProfile.username,
+        action: 'SUPERADMIN_ACESSO_PAINEL_EMPRESA',
+        targetCollection: 'companies',
+        targetId: targetCompany.id,
+        summary:
+          `Acesso administrativo ao painel da empresa "${targetCompany.name}" iniciado por "${rawProfile.fullName}".`.slice(
+            0,
+            295
+          ),
+        adminUids: (targetCompany.adminUids ?? []).slice(0, 25),
+      }).catch(() => undefined);
+    },
+    [impersonationSession, rawProfile]
+  );
 
   const reloadCompanies = useCallback(async () => {
     if (!isSuperadmin) return;
@@ -586,6 +729,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => {
+    if (rawProfile?.role === 'SUPERADMIN' && impersonationSession) {
+      await auditImpersonationEnd({
+        actor: rawProfile,
+        session: impersonationSession,
+      }).catch(() => undefined);
+    }
+
     const uid = auth.currentUser?.uid;
     if (uid) {
       try {
@@ -595,6 +745,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // Ignorar
       }
     }
+    setImpersonationSession(null);
+    setImpersonatedEmployeeRecord(null);
+    saveStoredImpersonationSession(null);
+
     await signOut(auth);
     setRawProfile(null);
     setMemberCompany(null);
@@ -614,10 +768,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         profile,
         company,
         employeeRecord,
+        effectiveEmployeeRecord,
+        effectiveEmployeeUid,
+        effectiveEmployeeName,
+        impersonationSession: activeImpersonation,
+        isImpersonating,
         isSuperadmin,
         availableCompanies,
         selectedCompanyId: company?.id ?? null,
         selectCompany,
+        startEmployeePreview,
+        startCompanyAdminAccess,
+        exitEnvironmentAccess,
         reloadCompanies,
         loading,
         authError,
