@@ -553,10 +553,26 @@ export function ClockInPage() {
           outcome: 'success',
         });
 
+        const safeEmployeeName =
+          profile.fullName.trim().slice(0, 140).length >= 2
+            ? profile.fullName.trim().slice(0, 140)
+            : 'Colaborador';
+        const safeWorkplaceName = prepared.workplaceName?.trim()
+          ? prepared.workplaceName.trim().slice(0, 120)
+          : null;
+        const safePreviousWorkplaceName = prepared.previousWorkplaceName?.trim()
+          ? prepared.previousWorkplaceName.trim().slice(0, 120)
+          : null;
+        const safeAdminUids = (company.adminUids ?? [])
+          .filter(
+            (uid): uid is string => typeof uid === 'string' && uid.length > 0 && uid.length <= 128
+          )
+          .slice(0, 25);
+
         const newEntryPayload = {
           companyId: prepared.companyId,
           employeeUid: profile.uid,
-          employeeName: profile.fullName,
+          employeeName: safeEmployeeName,
           type: prepared.type,
           recordedAtIso: prepared.recordedAtIso,
           gpsCapturedAtIso: prepared.gpsCapturedAtIso ?? capturedGps?.capturedAtIso ?? null,
@@ -568,16 +584,16 @@ export function ClockInPage() {
           longitude: prepared.longitude,
           accuracyMeters: prepared.accuracyMeters,
           workplaceId: prepared.workplaceId,
-          workplaceName: prepared.workplaceName,
+          workplaceName: safeWorkplaceName,
           previousWorkplaceId: prepared.previousWorkplaceId ?? null,
-          previousWorkplaceName: prepared.previousWorkplaceName ?? null,
+          previousWorkplaceName: safePreviousWorkplaceName,
           distanceMeters: prepared.distanceMeters,
           geofenceRadiusMeters: prepared.geofenceRadiusMeters,
           verificationMethod: 'SESSAO_PADRAO' as const,
           biometricCredentialId: null,
           biometricVerifiedAtIso: null,
           integrityHash: prepared.integrityHash,
-          adminUids: company.adminUids.slice(0, 25),
+          adminUids: safeAdminUids,
         };
 
         let docId = '';
@@ -596,20 +612,20 @@ export function ClockInPage() {
             await addDoc(collection(db, 'workplaceTransfers'), {
               companyId: prepared.companyId,
               employeeUid: profile.uid,
-              employeeName: profile.fullName,
+              employeeName: safeEmployeeName,
               dateKey: prepared.dateKey || getLisbonDateKey(prepared.recordedAtIso),
               transferredAtIso: prepared.recordedAtIso,
               fromWorkplaceId: prepared.previousWorkplaceId ?? null,
-              fromWorkplaceName: prepared.previousWorkplaceName ?? null,
+              fromWorkplaceName: safePreviousWorkplaceName,
               toWorkplaceId: prepared.workplaceId,
-              toWorkplaceName: prepared.workplaceName || tx('Obra destino', 'Destination site'),
+              toWorkplaceName: safeWorkplaceName || tx('Obra destino', 'Destination site'),
               timeEntryId: docId || requestId,
               latitude: prepared.latitude,
               longitude: prepared.longitude,
               accuracyMeters: prepared.accuracyMeters,
               actorUid: profile.uid,
-              actorName: profile.fullName.slice(0, 140),
-              adminUids: company.adminUids.slice(0, 25),
+              actorName: safeEmployeeName,
+              adminUids: safeAdminUids,
               createdAt: serverTimestamp(),
             });
           } catch (err) {
