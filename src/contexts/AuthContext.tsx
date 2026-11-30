@@ -1,4 +1,12 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -21,7 +29,8 @@ import {
   where,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError } from '../config/firebase';
-import { apiRequest, isApiBackendUnavailableError } from '../services/api';
+import { normalizeLanguage, translate } from '../i18n/translations';
+import { ApiError, apiRequest, isApiBackendUnavailableError } from '../services/api';
 import { recordAuditEntry } from '../services/audit';
 import {
   ImpersonationSession,
@@ -39,6 +48,7 @@ import {
   OperationType,
   UserProfileRecord,
 } from '../types/domain';
+import { extractFirebaseAuthErrorCode } from '../utils/firebaseAuthErrors';
 
 const SUPERADMIN_EMAIL = 'lucas.torres9158@gmail.com';
 const SUPERADMIN_COMPANY_STORAGE_KEY = 'pd_superadmin_company_id';
@@ -157,6 +167,14 @@ function setStoredSuperadminCompanyId(companyId: string | null): void {
   }
 }
 
+function resolveGuestLanguage() {
+  try {
+    return normalizeLanguage(window.localStorage.getItem('lt7_lang_guest'));
+  } catch {
+    return 'pt' as const;
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [rawProfile, setRawProfile] = useState<UserProfileRecord | null>(null);
@@ -173,6 +191,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     useState<EmployeeRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const lastLoginIdentifierRef = useRef<string | null>(null);
 
   const fetchAllCompaniesForSuperadmin = useCallback(async (preferredId?: string | null) => {
     const snap = await getDocs(collection(db, 'companies'));
@@ -210,9 +229,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthError(null);
 
       try {
-        // Validação de token no backend Node.js (em hospedagem estática sem backend, continua via Firebase Auth + Firestore)
+        const loginIdentifier = lastLoginIdentifierRef.current;
+        lastLoginIdentifierRef.current = null;
+
+        // Validação de token e estado ativo no backend Node.js (em hospedagem estática sem backend, continua via Firebase Auth + Firestore)
         try {
-          await apiRequest('/api/auth/verify-session', { method: 'POST' });
+          await apiRequest('/api/auth/verify-session', {
+            method: 'POST',
+            body: JSON.stringify(loginIdentifier ? { identifier: loginIdentifier } : {}),
+          });
         } catch (verifyErr) {
           if (!isApiBackendUnavailableError(verifyErr)) {
             throw verifyErr;
@@ -292,28 +317,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
+        const guestLang = resolveGuestLanguage();
+
         if (!userSnap.exists()) {
           setRawProfile(null);
           setMemberCompany(null);
           setAvailableCompanies([]);
           setMyEmployeeDocs([]);
-          setAuthError(
-            'Esta conta ainda não tem convite ativo no Ponto Digital. Solicite acesso ao administrador da sua empresa.'
-          );
+          setAuthError(translate(guestLang, 'auth.login.noProfile'));
+          await signOut(auth).catch(() => undefined);
           return;
         }
 
         const loadedProfile = userSnap.data() as UserProfileRecord;
+        const userLang = loadedProfile.preferredLanguage
+          ? normalizeLanguage(loadedProfile.preferredLanguage)
+          : guestLang;
+
         if (!loadedProfile.active || loadedProfile.accessDeleted) {
           setRawProfile(null);
           setMemberCompany(null);
           setAvailableCompanies([]);
           setMyEmployeeDocs([]);
-          setAuthError(
-            loadedProfile.accessDeleted
-              ? 'O seu acesso ao aplicativo foi excluído pelo administrador da empresa.'
-              : 'O seu acesso encontra-se suspenso ou desativado. Contacte o administrador.'
-          );
+          setAuthError(translate(userLang, 'auth.login.accountDeactivated'));
+          await signOut(auth).catch(() => undefined);
           return;
         }
 
@@ -322,13 +349,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setMemberCompany(null);
           setAvailableCompanies([]);
           setMyEmployeeDocs([]);
-          setAuthError('Confirme o seu e-mail antes de aceder à plataforma.');
+          setAuthError(
+            userLang === 'en'
+              ? 'Please verify your email address before accessing the platform.'
+              : 'Confirme o seu e-mail antes de aceder à plataforma.'
+          );
+          await signOut(auth).catch(() => undefined);
           return;
         }
 
-        setRawProfile(loadedProfile);
-
         if (loadedProfile.role === 'SUPERADMIN') {
+          setRawProfile(loadedProfile);
           await seedDefaultPlatformData(user.uid);
           const storedPreview = loadStoredImpersonationSession();
           await fetchAllCompaniesForSuperadmin(storedPreview?.companyId);
@@ -365,6 +396,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setImpersonationSession(null);
           setImpersonatedEmployeeRecord(null);
           saveStoredImpersonationSession(null);
+
           if (loadedProfile.companyId) {
             const companyPath = `companies/${loadedProfile.companyId}`;
             let loadedCompany: CompanyRecord | null = null;
@@ -373,7 +405,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               loadedCompany = companySnap.exists()
                 ? ({ id: companySnap.id, ...companySnap.data() } as CompanyRecord)
                 : null;
-              setMemberCompany(loadedCompany);
             } catch (err) {
               handleFirestoreError(err, OperationType.GET, companyPath);
             }
@@ -383,7 +414,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               setMemberCompany(null);
               setAvailableCompanies([]);
               setMyEmployeeDocs([]);
-              setAuthError('A empresa associada a esta conta não foi encontrada.');
+              setAuthError(translate(userLang, 'auth.login.companySuspended'));
+              await signOut(auth).catch(() => undefined);
               return;
             }
 
@@ -392,11 +424,47 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               setMemberCompany(null);
               setAvailableCompanies([]);
               setMyEmployeeDocs([]);
-              setAuthError(
-                'A conta da sua empresa encontra-se temporariamente suspensa. Contacte a administração da plataforma.'
-              );
+              setAuthError(translate(userLang, 'auth.login.companySuspended'));
+              await signOut(auth).catch(() => undefined);
               return;
             }
+
+            let loadedEmpDocs: EmployeeRecord[] = [];
+            if (loadedProfile.role === 'FUNCIONARIO') {
+              try {
+                const empSnap = await getDocs(
+                  query(collection(db, 'employees'), where('uid', '==', user.uid))
+                );
+                loadedEmpDocs = empSnap.docs.map(
+                  (d) => ({ id: d.id, ...d.data() }) as EmployeeRecord
+                );
+              } catch (err) {
+                handleFirestoreError(err, OperationType.LIST, 'employees');
+              }
+
+              const targetEmpDoc =
+                loadedEmpDocs.find((e) => e.companyId === loadedCompany.id) ??
+                loadedEmpDocs[0] ??
+                null;
+
+              if (
+                targetEmpDoc &&
+                (targetEmpDoc.status !== 'ATIVO' || targetEmpDoc.accessActive === false)
+              ) {
+                setRawProfile(null);
+                setMemberCompany(null);
+                setAvailableCompanies([]);
+                setMyEmployeeDocs([]);
+                setAuthError(translate(userLang, 'auth.login.accountDeactivated'));
+                await signOut(auth).catch(() => undefined);
+                return;
+              }
+            }
+
+            // Apenas define o perfil ativo depois de validar utilizador, empresa e vínculo do colaborador
+            setRawProfile(loadedProfile);
+            setMemberCompany(loadedCompany);
+            setMyEmployeeDocs(loadedEmpDocs);
 
             if (loadedProfile.role === 'ADMINISTRADOR' && loadedCompany) {
               const accessKey = `lt7_admin_access_${user.uid}`;
@@ -436,70 +504,53 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               }
             }
 
-            if (loadedProfile.role === 'FUNCIONARIO') {
-              let loadedEmpDocs: EmployeeRecord[] = [];
+            if (loadedProfile.role === 'FUNCIONARIO' && loadedCompany) {
+              const empAccessKey = `lt7_emp_access_${user.uid}`;
+              let alreadyLoggedEmp = false;
               try {
-                const empSnap = await getDocs(
-                  query(collection(db, 'employees'), where('uid', '==', user.uid))
-                );
-                loadedEmpDocs = empSnap.docs.map(
-                  (d) => ({ id: d.id, ...d.data() }) as EmployeeRecord
-                );
-                setMyEmployeeDocs(loadedEmpDocs);
-              } catch (err) {
-                handleFirestoreError(err, OperationType.LIST, 'employees');
+                alreadyLoggedEmp = window.sessionStorage.getItem(empAccessKey) === '1';
+              } catch {
+                alreadyLoggedEmp = false;
               }
-
-              if (loadedCompany) {
-                const empAccessKey = `lt7_emp_access_${user.uid}`;
-                let alreadyLoggedEmp = false;
+              if (!alreadyLoggedEmp) {
                 try {
-                  alreadyLoggedEmp = window.sessionStorage.getItem(empAccessKey) === '1';
-                } catch {
-                  alreadyLoggedEmp = false;
-                }
-                if (!alreadyLoggedEmp) {
-                  try {
-                    const nowIso = new Date().toISOString();
-                    await updateDoc(doc(db, 'users', user.uid), {
+                  const nowIso = new Date().toISOString();
+                  await updateDoc(doc(db, 'users', user.uid), {
+                    lastLoginAtIso: nowIso,
+                    updatedAt: serverTimestamp(),
+                  });
+                  const targetEmpDoc =
+                    loadedEmpDocs.find((e) => e.companyId === loadedCompany.id) ?? loadedEmpDocs[0];
+                  if (targetEmpDoc) {
+                    await updateDoc(doc(db, 'employees', targetEmpDoc.id), {
                       lastLoginAtIso: nowIso,
                       updatedAt: serverTimestamp(),
-                    });
-                    const targetEmpDoc =
-                      loadedEmpDocs.find((e) => e.companyId === loadedCompany.id) ??
-                      loadedEmpDocs[0];
-                    if (targetEmpDoc) {
-                      await updateDoc(doc(db, 'employees', targetEmpDoc.id), {
-                        lastLoginAtIso: nowIso,
-                        updatedAt: serverTimestamp(),
-                      }).catch(() => undefined);
-                    }
-                    await recordAuditEntry({
-                      companyId: loadedCompany.id,
-                      actorUid: user.uid,
-                      actorRole: loadedProfile.role,
-                      actorName: loadedProfile.fullName,
-                      actorUsername: loadedProfile.username,
-                      action: 'FUNCIONARIO_ACESSO_APP',
-                      targetCollection: 'users',
-                      targetId: user.uid,
-                      summary: `Sessão iniciada na aplicação por "${loadedProfile.fullName}"${loadedProfile.username ? ` (@${loadedProfile.username})` : ''}.`,
-                      adminUids: loadedCompany.adminUids ?? [],
-                    });
-                    try {
-                      window.sessionStorage.setItem(empAccessKey, '1');
-                    } catch {
-                      // Ignorar erro de sessionStorage privado
-                    }
-                  } catch {
-                    // Não bloquear sessão se a atualização de último acesso falhar
+                    }).catch(() => undefined);
                   }
+                  await recordAuditEntry({
+                    companyId: loadedCompany.id,
+                    actorUid: user.uid,
+                    actorRole: loadedProfile.role,
+                    actorName: loadedProfile.fullName,
+                    actorUsername: loadedProfile.username,
+                    action: 'FUNCIONARIO_ACESSO_APP',
+                    targetCollection: 'users',
+                    targetId: user.uid,
+                    summary: `Sessão iniciada na aplicação por "${loadedProfile.fullName}"${loadedProfile.username ? ` (@${loadedProfile.username})` : ''}.`,
+                    adminUids: loadedCompany.adminUids ?? [],
+                  });
+                  try {
+                    window.sessionStorage.setItem(empAccessKey, '1');
+                  } catch {
+                    // Ignorar erro de sessionStorage privado
+                  }
+                } catch {
+                  // Não bloquear sessão se a atualização de último acesso falhar
                 }
               }
-            } else {
-              setMyEmployeeDocs([]);
             }
           } else {
+            setRawProfile(loadedProfile);
             setMemberCompany(null);
             setMyEmployeeDocs([]);
           }
@@ -509,7 +560,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setMemberCompany(null);
         setAvailableCompanies([]);
         setMyEmployeeDocs([]);
-        setAuthError(err instanceof Error ? err.message : 'Não foi possível validar a sessão.');
+        const fallbackLang = resolveGuestLanguage();
+        setAuthError(
+          err instanceof Error && err.message
+            ? err.message
+            : translate(fallbackLang, 'auth.login.sessionExpired')
+        );
+        await signOut(auth).catch(() => undefined);
       } finally {
         setLoading(false);
       }
@@ -525,32 +582,128 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => unsubscribe();
   }, [loadUserContext]);
 
+  const activeUserUid = firebaseUser?.uid ?? null;
+  const activeUserRole = rawProfile?.role ?? null;
+  const activeMemberCompanyId =
+    rawProfile && rawProfile.role !== 'SUPERADMIN' ? (rawProfile.companyId ?? null) : null;
+  const activeEmployeeDocId =
+    rawProfile?.role === 'FUNCIONARIO'
+      ? (myEmployeeDocs.find((e) => e.companyId === rawProfile.companyId)?.id ??
+        myEmployeeDocs[0]?.id ??
+        null)
+      : null;
+
   useEffect(() => {
-    if (!firebaseUser?.uid || !rawProfile) return;
+    if (!activeUserUid || !activeUserRole) return;
 
     const unsubscribe = onSnapshot(
-      doc(db, 'users', firebaseUser.uid),
+      doc(db, 'users', activeUserUid),
       (snap) => {
-        if (!snap.exists()) return;
+        if (!snap.exists()) {
+          setRawProfile(null);
+          setMemberCompany(null);
+          setAvailableCompanies([]);
+          setMyEmployeeDocs([]);
+          setAuthError(translate(resolveGuestLanguage(), 'auth.login.accountDeactivated'));
+          void signOut(auth);
+          return;
+        }
         const data = snap.data() as UserProfileRecord;
+        const lang = data.preferredLanguage
+          ? normalizeLanguage(data.preferredLanguage)
+          : resolveGuestLanguage();
+
         if (!data.active || data.accessDeleted) {
           setRawProfile(null);
           setMemberCompany(null);
           setAvailableCompanies([]);
           setMyEmployeeDocs([]);
-          setAuthError(
-            data.accessDeleted
-              ? 'O seu acesso ao aplicativo foi excluído pelo administrador da empresa.'
-              : 'O seu acesso ao aplicativo foi suspenso pelo administrador da empresa.'
-          );
+          setAuthError(translate(lang, 'auth.login.accountDeactivated'));
           void signOut(auth);
+          return;
         }
+
+        setRawProfile((prev) => {
+          if (!prev) return data;
+          if (
+            prev.preferredLanguage === data.preferredLanguage &&
+            prev.forcePasswordChange === data.forcePasswordChange &&
+            prev.fullName === data.fullName &&
+            prev.photoUrl === data.photoUrl &&
+            prev.revokedAtIso === data.revokedAtIso
+          ) {
+            return prev;
+          }
+          return { ...prev, ...data };
+        });
       },
       () => undefined
     );
 
     return () => unsubscribe();
-  }, [firebaseUser?.uid, rawProfile]);
+  }, [activeUserRole, activeUserUid]);
+
+  useEffect(() => {
+    if (!activeUserUid || !activeMemberCompanyId) return;
+
+    const unsubscribe = onSnapshot(
+      doc(db, 'companies', activeMemberCompanyId),
+      (snap) => {
+        if (!snap.exists()) {
+          setRawProfile(null);
+          setMemberCompany(null);
+          setMyEmployeeDocs([]);
+          setAuthError(translate(resolveGuestLanguage(), 'auth.login.companySuspended'));
+          void signOut(auth);
+          return;
+        }
+        const comp = { id: snap.id, ...snap.data() } as CompanyRecord;
+        if (comp.status === 'SUSPENSA') {
+          setRawProfile(null);
+          setMemberCompany(null);
+          setMyEmployeeDocs([]);
+          setAuthError(translate(resolveGuestLanguage(), 'auth.login.companySuspended'));
+          void signOut(auth);
+          return;
+        }
+        setMemberCompany(comp);
+      },
+      () => undefined
+    );
+
+    return () => unsubscribe();
+  }, [activeMemberCompanyId, activeUserUid]);
+
+  useEffect(() => {
+    if (!activeUserUid || activeUserRole !== 'FUNCIONARIO' || !activeEmployeeDocId) return;
+
+    const unsubscribe = onSnapshot(
+      doc(db, 'employees', activeEmployeeDocId),
+      (snap) => {
+        if (!snap.exists()) {
+          setRawProfile(null);
+          setMemberCompany(null);
+          setMyEmployeeDocs([]);
+          setAuthError(translate(resolveGuestLanguage(), 'auth.login.accountDeactivated'));
+          void signOut(auth);
+          return;
+        }
+        const emp = { id: snap.id, ...snap.data() } as EmployeeRecord;
+        if (emp.status !== 'ATIVO' || emp.accessActive === false) {
+          setRawProfile(null);
+          setMemberCompany(null);
+          setMyEmployeeDocs([]);
+          setAuthError(translate(resolveGuestLanguage(), 'auth.login.accountDeactivated'));
+          void signOut(auth);
+          return;
+        }
+        setMyEmployeeDocs((prev) => prev.map((item) => (item.id === emp.id ? emp : item)));
+      },
+      () => undefined
+    );
+
+    return () => unsubscribe();
+  }, [activeEmployeeDocId, activeUserRole, activeUserUid]);
 
   const isSuperadmin = rawProfile?.role === 'SUPERADMIN';
 
@@ -695,47 +848,88 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loginWithIdentifier = async (identifier: string, password: string) => {
     setAuthError(null);
     const cleaned = identifier.trim();
-    if (!cleaned) {
-      throw new Error('Introduza o seu nome de utilizador ou e-mail.');
+    const guestLang = resolveGuestLanguage();
+
+    if (!cleaned || !password) {
+      throw new Error(translate(guestLang, 'auth.login.identifierRequired'));
     }
 
+    // 1. Verificar bloqueio temporário (máximo 3 tentativas falhadas seguidas)
+    try {
+      await apiRequest('/api/auth/login-precheck', {
+        method: 'POST',
+        body: JSON.stringify({ identifier: cleaned }),
+      });
+    } catch (precheckErr) {
+      if (!isApiBackendUnavailableError(precheckErr)) {
+        throw precheckErr;
+      }
+    }
+
+    const recordFailedAttempt = async () => {
+      try {
+        await apiRequest('/api/auth/login-failed', {
+          method: 'POST',
+          body: JSON.stringify({ identifier: cleaned }),
+        });
+      } catch (failErr) {
+        if (
+          failErr instanceof ApiError &&
+          (failErr.status === 429 || failErr.code === 'LOGIN_TEMPORARILY_BLOCKED')
+        ) {
+          throw failErr;
+        }
+      }
+    };
+
+    let targetAuthEmail = '';
     if (cleaned.includes('@')) {
-      await signInWithEmailAndPassword(auth, cleaned.toLowerCase(), password);
-      return;
+      targetAuthEmail = cleaned.toLowerCase();
+    } else {
+      const normalizedUsername = cleaned.toLowerCase();
+      if (!/^[a-z0-9._\-]{3,40}$/.test(normalizedUsername)) {
+        await recordFailedAttempt();
+        throw Object.assign(new Error(translate(guestLang, 'auth.login.invalidCredentials')), {
+          code: 'auth/invalid-credential',
+        });
+      }
+
+      const [appUsernameSnap, adminUsernameSnap] = await Promise.all([
+        getDoc(doc(db, 'appUsernames', normalizedUsername)),
+        getDoc(doc(db, 'adminUsernames', normalizedUsername)),
+      ]);
+
+      const resolvedRecord = appUsernameSnap.exists()
+        ? (appUsernameSnap.data() as AppUsernameRecord)
+        : adminUsernameSnap.exists()
+          ? {
+              ...(adminUsernameSnap.data() as AdminUsernameRecord),
+              role: 'ADMINISTRADOR' as const,
+            }
+          : null;
+
+      if (!resolvedRecord?.authEmail) {
+        // Resposta idêntica a palavra-passe errada (anti-enumeração)
+        await recordFailedAttempt();
+        throw Object.assign(new Error(translate(guestLang, 'auth.login.invalidCredentials')), {
+          code: 'auth/invalid-credential',
+        });
+      }
+
+      targetAuthEmail = resolvedRecord.authEmail;
     }
 
-    const normalizedUsername = cleaned.toLowerCase();
-    if (!/^[a-z0-9._\-]{3,40}$/.test(normalizedUsername)) {
-      throw new Error('Nome de utilizador inválido.');
+    try {
+      lastLoginIdentifierRef.current = cleaned;
+      await signInWithEmailAndPassword(auth, targetAuthEmail, password);
+    } catch (err) {
+      lastLoginIdentifierRef.current = null;
+      const code = extractFirebaseAuthErrorCode(err);
+      if (code !== 'auth/too-many-requests') {
+        await recordFailedAttempt();
+      }
+      throw err;
     }
-
-    const [appUsernameSnap, adminUsernameSnap] = await Promise.all([
-      getDoc(doc(db, 'appUsernames', normalizedUsername)),
-      getDoc(doc(db, 'adminUsernames', normalizedUsername)),
-    ]);
-
-    const resolvedRecord = appUsernameSnap.exists()
-      ? (appUsernameSnap.data() as AppUsernameRecord)
-      : adminUsernameSnap.exists()
-        ? {
-            ...(adminUsernameSnap.data() as AdminUsernameRecord),
-            role: 'ADMINISTRADOR' as const,
-          }
-        : null;
-
-    if (!resolvedRecord) {
-      throw new Error('Nome de utilizador ou palavra-passe inválidos.');
-    }
-
-    if (!resolvedRecord.active) {
-      throw new Error(
-        resolvedRecord.role === 'ADMINISTRADOR'
-          ? 'Esta conta de administrador encontra-se suspensa. Contacte a administração da empresa.'
-          : 'O acesso deste colaborador encontra-se suspenso. Contacte o administrador da empresa.'
-      );
-    }
-
-    await signInWithEmailAndPassword(auth, resolvedRecord.authEmail, password);
   };
 
   const loginWithEmail = async (email: string, password: string) => {

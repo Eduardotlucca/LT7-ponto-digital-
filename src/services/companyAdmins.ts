@@ -12,6 +12,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, getProvisioningAuth } from '../config/firebase';
+import { apiRequest, isApiBackendUnavailableError } from './api';
 import { recordAuditEntry } from './audit';
 import { AdminUsernameRecord, UserProfileRecord, UserRole } from '../types/domain';
 import { mapFirebaseAuthError } from '../utils/firebaseAuthErrors';
@@ -243,8 +244,11 @@ export async function toggleCompanyAdminStatus(params: {
     ? Array.from(new Set([...currentAdminUids, targetProfile.uid])).slice(0, 25)
     : currentAdminUids.filter((u) => u !== targetProfile.uid);
 
+  const revokedAtIso = nextActive ? null : new Date().toISOString();
+
   await updateDoc(doc(db, 'users', targetProfile.uid), {
     active: nextActive,
+    revokedAtIso,
     updatedAt: serverTimestamp(),
   });
 
@@ -266,6 +270,21 @@ export async function toggleCompanyAdminStatus(params: {
     callerUid: actor.uid,
     isSuperadmin: actor.role === 'SUPERADMIN',
   });
+
+  try {
+    await apiRequest('/api/auth/revoke-user', {
+      method: 'POST',
+      body: JSON.stringify({
+        targetUid: targetProfile.uid,
+        companyId,
+        disabled: !nextActive,
+      }),
+    });
+  } catch (err) {
+    if (!isApiBackendUnavailableError(err)) {
+      console.warn('[LT7 Ponto] Falha ao sincronizar revogação de administrador:', err);
+    }
+  }
 
   await recordAuditEntry({
     companyId,

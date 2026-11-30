@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -24,49 +24,53 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
+import { TranslationKey } from '../../i18n/translations';
+import { clearWebExperienceOverride, hasWebExperienceOverride } from '../../utils/experienceMode';
 import { LisbonClock } from '../common/LisbonClock';
 import { BrandSymbolSvg, Logo } from '../common/Logo';
 import { SidebarAvatar } from '../common/SidebarAvatar';
+import { UserLanguageCorner } from '../common/UserLanguageCorner';
 import { OfflineIndicator } from '../pwa/OfflineIndicator';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
-import { clearWebExperienceOverride, hasWebExperienceOverride } from '../../utils/experienceMode';
 
 interface NavItem {
-  label: string;
+  labelKey: TranslationKey;
   to: string;
   icon: React.ComponentType<{ className?: string }>;
   end?: boolean;
 }
 
-const SUPERADMIN_NAV: NavItem[] = [
-  { label: 'Dashboard global', to: '/superadmin', icon: LayoutDashboard, end: true },
-  { label: 'Empresas', to: '/superadmin/empresas', icon: Building2 },
-  { label: 'Utilizadores', to: '/superadmin/utilizadores', icon: Users },
-  { label: 'Planos', to: '/superadmin/planos', icon: CreditCard },
-  { label: 'Configurações', to: '/superadmin/configuracoes', icon: Settings },
+const SUPERADMIN_NAV_CONFIG: NavItem[] = [
+  { labelKey: 'nav.superadmin.dashboard', to: '/superadmin', icon: LayoutDashboard, end: true },
+  { labelKey: 'nav.superadmin.companies', to: '/superadmin/empresas', icon: Building2 },
+  { labelKey: 'nav.superadmin.users', to: '/superadmin/utilizadores', icon: Users },
+  { labelKey: 'nav.superadmin.plans', to: '/superadmin/planos', icon: CreditCard },
+  { labelKey: 'nav.superadmin.reports', to: '/superadmin/relatorios', icon: BarChart3 },
+  { labelKey: 'nav.superadmin.settings', to: '/superadmin/configuracoes', icon: Settings },
 ];
 
-const ADMIN_NAV: NavItem[] = [
-  { label: 'Dashboard', to: '/admin', icon: LayoutDashboard, end: true },
-  { label: 'Funcionários', to: '/admin/funcionarios', icon: Users },
-  { label: 'Remunerações', to: '/admin/remuneracoes', icon: Euro },
-  { label: 'Jornadas e horários', to: '/admin/jornadas', icon: CalendarClock },
-  { label: 'Obras e locais', to: '/admin/locais', icon: HardHat },
-  { label: 'Registos de ponto', to: '/admin/registos', icon: Clock },
-  { label: 'Ocorrências', to: '/admin/ocorrencias', icon: AlertTriangle },
-  { label: 'Espelhos de ponto', to: '/admin/espelhos', icon: FileSpreadsheet },
-  { label: 'Assinaturas', to: '/admin/assinaturas', icon: PenTool },
-  { label: 'Relatórios', to: '/admin/relatorios', icon: BarChart3 },
-  { label: 'Administradores', to: '/admin/administradores', icon: UserCog },
-  { label: 'Configurações da empresa', to: '/admin/configuracoes', icon: Settings },
+const ADMIN_NAV_CONFIG: NavItem[] = [
+  { labelKey: 'nav.admin.dashboard', to: '/admin', icon: LayoutDashboard, end: true },
+  { labelKey: 'nav.admin.employees', to: '/admin/funcionarios', icon: Users },
+  { labelKey: 'nav.admin.compensation', to: '/admin/remuneracoes', icon: Euro },
+  { labelKey: 'nav.admin.schedules', to: '/admin/jornadas', icon: CalendarClock },
+  { labelKey: 'nav.admin.workplaces', to: '/admin/locais', icon: HardHat },
+  { labelKey: 'nav.admin.entries', to: '/admin/registos', icon: Clock },
+  { labelKey: 'nav.admin.occurrences', to: '/admin/ocorrencias', icon: AlertTriangle },
+  { labelKey: 'nav.admin.timesheets', to: '/admin/espelhos', icon: FileSpreadsheet },
+  { labelKey: 'nav.admin.signatures', to: '/admin/assinaturas', icon: PenTool },
+  { labelKey: 'nav.admin.reports', to: '/admin/relatorios', icon: BarChart3 },
+  { labelKey: 'nav.admin.admins', to: '/admin/administradores', icon: UserCog },
+  { labelKey: 'nav.admin.settings', to: '/admin/configuracoes', icon: Settings },
 ];
 
-const COMPANY_RAIL_QUICK_ITEMS: NavItem[] = [
-  { label: 'Dashboard', to: '/admin', icon: LayoutDashboard, end: true },
-  { label: 'Funcionários', to: '/admin/funcionarios', icon: Users },
-  { label: 'Registos de ponto', to: '/admin/registos', icon: Clock },
-  { label: 'Obras e locais', to: '/admin/locais', icon: HardHat },
-  { label: 'Configurações da empresa', to: '/admin/configuracoes', icon: Settings },
+const COMPANY_RAIL_QUICK_CONFIG: NavItem[] = [
+  { labelKey: 'nav.admin.dashboard', to: '/admin', icon: LayoutDashboard, end: true },
+  { labelKey: 'nav.admin.employees', to: '/admin/funcionarios', icon: Users },
+  { labelKey: 'nav.admin.entries', to: '/admin/registos', icon: Clock },
+  { labelKey: 'nav.admin.workplaces', to: '/admin/locais', icon: HardHat },
+  { labelKey: 'nav.admin.settings', to: '/admin/configuracoes', icon: Settings },
 ];
 
 export function AdminLayout() {
@@ -80,6 +84,7 @@ export function AdminLayout() {
     selectCompany,
     logout,
   } = useAuth();
+  const { t, tx } = useLanguage();
   const navigate = useNavigate();
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
@@ -87,19 +92,36 @@ export function AdminLayout() {
 
   const isCompanyArea = location.pathname.startsWith('/admin');
   const isCompanyContext = !isSuperadmin || isCompanyArea;
-  const navItems = isCompanyContext ? ADMIN_NAV : SUPERADMIN_NAV;
 
-  // Regra solicitada:
-  // - Superadmin (ambiente global): foto do email/Google (firebaseUser?.photoURL)
-  // - Empresa (painel empresa): logo da empresa definida pelo Superadmin (company?.logoUrl)
+  const navItems = useMemo(
+    () =>
+      (isCompanyContext ? ADMIN_NAV_CONFIG : SUPERADMIN_NAV_CONFIG).map((item) => ({
+        ...item,
+        label: t(item.labelKey),
+      })),
+    [isCompanyContext, t]
+  );
+
+  const companyRailQuickItems = useMemo(
+    () =>
+      COMPANY_RAIL_QUICK_CONFIG.map((item) => ({
+        ...item,
+        label: t(item.labelKey),
+      })),
+    [t]
+  );
+
   const avatarSrc = isCompanyContext ? company?.logoUrl : firebaseUser?.photoURL;
   const avatarKind: 'company' | 'user' = isCompanyContext ? 'company' : 'user';
   const avatarLabel = isCompanyContext
-    ? (company?.name ?? 'Empresa')
+    ? (company?.name ?? tx('Empresa', 'Company'))
     : (profile?.fullName ?? profile?.email ?? 'Superadmin');
   const avatarAlt = isCompanyContext
-    ? `Logo de ${company?.name ?? 'Empresa'}`
-    : `Foto de ${profile?.fullName ?? profile?.email ?? 'Superadmin'}`;
+    ? tx(`Logo de ${company?.name ?? 'Empresa'}`, `${company?.name ?? 'Company'} logo`)
+    : tx(
+        `Foto de ${profile?.fullName ?? profile?.email ?? 'Superadmin'}`,
+        `Photo of ${profile?.fullName ?? profile?.email ?? 'Superadmin'}`
+      );
 
   const handleLogout = async () => {
     clearWebExperienceOverride();
@@ -184,19 +206,17 @@ export function AdminLayout() {
 
   return (
     <div className="flex min-h-dvh bg-slate-50">
-      {/* Barra lateral web no estilo rail índigo + painel branco limpo */}
       <aside
         className={`hidden shrink-0 transition-all duration-200 lg:sticky lg:top-0 lg:flex lg:h-dvh ${
           collapsed ? 'w-[68px]' : 'w-[308px]'
         }`}
       >
-        {/* Rail esquerdo índigo */}
         <div className="flex w-[68px] shrink-0 flex-col items-center justify-between bg-gradient-to-b from-indigo-600 via-indigo-600 to-indigo-700 py-3.5 text-white">
           <div className="flex w-full flex-col items-center">
             <button
               type="button"
               onClick={() => navigate(isSuperadmin ? '/superadmin' : '/admin')}
-              title="LT7 Ponto Digital"
+              title={t('app.name')}
               className="mb-4 flex h-10 w-10 items-center justify-center rounded-full bg-white p-1 shadow-sm transition hover:scale-105"
             >
               <BrandSymbolSvg className="h-8 w-8 rounded-full" />
@@ -210,16 +230,16 @@ export function AdminLayout() {
                   <>
                     <button
                       type="button"
-                      title="Administração Global"
-                      aria-label="Administração Global"
+                      title={tx('Administração Global', 'Global Administration')}
+                      aria-label={tx('Administração Global', 'Global Administration')}
                       onClick={() => navigate('/superadmin')}
                       className={`relative flex h-10 w-10 items-center justify-center rounded-xl transition ${
-                        !isCompanyArea
+                        !isCompanyArea && !location.pathname.startsWith('/superadmin/relatorios')
                           ? 'bg-white/20 text-white shadow-xs'
                           : 'text-indigo-100/80 hover:bg-white/12 hover:text-white'
                       }`}
                     >
-                      {!isCompanyArea && (
+                      {!isCompanyArea && !location.pathname.startsWith('/superadmin/relatorios') && (
                         <span
                           aria-hidden="true"
                           className="absolute -left-2 h-5 w-1 rounded-r-full bg-white"
@@ -230,8 +250,28 @@ export function AdminLayout() {
 
                     <button
                       type="button"
-                      title="Painel da Empresa"
-                      aria-label="Painel da Empresa"
+                      title={t('nav.superadmin.reports')}
+                      aria-label={t('nav.superadmin.reports')}
+                      onClick={() => navigate('/superadmin/relatorios')}
+                      className={`relative flex h-10 w-10 items-center justify-center rounded-xl transition ${
+                        location.pathname.startsWith('/superadmin/relatorios')
+                          ? 'bg-white/20 text-white shadow-xs'
+                          : 'text-indigo-100/80 hover:bg-white/12 hover:text-white'
+                      }`}
+                    >
+                      {location.pathname.startsWith('/superadmin/relatorios') && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute -left-2 h-5 w-1 rounded-r-full bg-white"
+                        />
+                      )}
+                      <BarChart3 className="h-4 w-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      title={tx('Painel da Empresa', 'Company Panel')}
+                      aria-label={tx('Painel da Empresa', 'Company Panel')}
                       onClick={() => navigate('/admin')}
                       className={`relative flex h-10 w-10 items-center justify-center rounded-xl transition ${
                         isCompanyArea
@@ -250,8 +290,8 @@ export function AdminLayout() {
 
                     <button
                       type="button"
-                      title="Testar Bater Ponto (PWA)"
-                      aria-label="Testar Bater Ponto (PWA)"
+                      title={t('nav.superadmin.testPwa')}
+                      aria-label={t('nav.superadmin.testPwa')}
                       onClick={() => navigate('/app/bater-ponto')}
                       className="flex h-10 w-10 items-center justify-center rounded-xl text-emerald-200 transition hover:bg-emerald-500/30 hover:text-white"
                     >
@@ -259,7 +299,7 @@ export function AdminLayout() {
                     </button>
                   </>
                 ) : (
-                  COMPANY_RAIL_QUICK_ITEMS.map((item) => {
+                  companyRailQuickItems.map((item) => {
                     const Icon = item.icon;
                     return (
                       <NavLink
@@ -300,8 +340,8 @@ export function AdminLayout() {
               <button
                 type="button"
                 onClick={() => setCollapsed(false)}
-                title="Expandir menu lateral"
-                aria-label="Expandir barra lateral"
+                title={tx('Expandir menu lateral', 'Expand sidebar')}
+                aria-label={tx('Expandir barra lateral', 'Expand sidebar')}
                 className="flex h-9 w-9 items-center justify-center rounded-xl text-indigo-100 transition hover:bg-white/15 hover:text-white"
               >
                 <ChevronRight className="h-4 w-4" />
@@ -321,8 +361,8 @@ export function AdminLayout() {
               <button
                 type="button"
                 onClick={() => void handleLogout()}
-                title="Terminar sessão"
-                aria-label="Terminar sessão"
+                title={t('app.logout')}
+                aria-label={t('app.logout')}
                 className="flex h-9 w-9 items-center justify-center rounded-xl text-indigo-100 transition hover:bg-rose-500/30 hover:text-white"
               >
                 <LogOut className="h-4 w-4" />
@@ -331,31 +371,27 @@ export function AdminLayout() {
           </div>
         </div>
 
-        {/* Painel branco de navegação */}
         {!collapsed && (
           <div className="flex min-w-0 flex-1 flex-col border-r border-slate-200/90 bg-white">
-            {/* Cabeçalho contextual limpo */}
             <div className="border-b border-slate-100 px-4 py-3.5">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-bold text-slate-900">
-                    {isCompanyContext
-                      ? (company?.name ?? 'Painel da Empresa')
-                      : 'LT7 Ponto Digital'}
+                    {isCompanyContext ? (company?.name ?? tx('Painel da Empresa', 'Company Panel')) : t('app.name')}
                   </p>
                   <p className="truncate text-xs text-slate-500">
                     {isCompanyContext
                       ? company?.nif
-                        ? `NIF ${company.nif} · Empresa`
-                        : 'Painel da Empresa'
-                      : 'Administração Global'}
+                        ? `NIF ${company.nif} · ${tx('Empresa', 'Company')}`
+                        : tx('Painel da Empresa', 'Company Panel')
+                      : tx('Administração Global', 'Global Administration')}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setCollapsed(true)}
-                  title="Recolher barra lateral"
-                  aria-label="Recolher barra lateral"
+                  title={tx('Recolher barra lateral', 'Collapse sidebar')}
+                  aria-label={tx('Recolher barra lateral', 'Collapse sidebar')}
                   className="shrink-0 rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
                 >
                   <ChevronLeft className="h-4 w-4" />
@@ -375,7 +411,7 @@ export function AdminLayout() {
                       }`}
                     >
                       <Shield className="h-3.5 w-3.5 shrink-0" />
-                      <span>Global</span>
+                      <span>{t('nav.superadmin.modeGlobal')}</span>
                     </button>
                     <button
                       type="button"
@@ -387,20 +423,20 @@ export function AdminLayout() {
                       }`}
                     >
                       <Building2 className="h-3.5 w-3.5 shrink-0" />
-                      <span>Empresa</span>
+                      <span>{t('nav.superadmin.modeCompany')}</span>
                     </button>
                   </div>
 
                   <select
                     id="desktop-superadmin-company"
-                    aria-label="Empresa ativa"
+                    aria-label={t('nav.superadmin.activeCompany')}
                     value={selectedCompanyId ?? ''}
                     onChange={(e) => selectCompany(e.target.value)}
                     disabled={availableCompanies.length === 0}
                     className="min-h-[34px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-800 outline-none focus:border-indigo-500 focus:bg-white disabled:opacity-50"
                   >
                     {availableCompanies.length === 0 ? (
-                      <option value="">Sem empresas registadas</option>
+                      <option value="">{tx('Sem empresas registadas', 'No companies registered')}</option>
                     ) : (
                       availableCompanies.map((c) => (
                         <option key={c.id} value={c.id}>
@@ -415,14 +451,13 @@ export function AdminLayout() {
 
             {renderLinks()}
 
-            {/* Rodapé limpo com conta/logo e ações */}
             <div className="shrink-0 space-y-2 border-t border-slate-100 p-3">
               {isSuperadmin && (
                 <Link
                   to="/app/bater-ponto"
                   className="flex min-h-[38px] w-full items-center justify-between rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700"
                 >
-                  <span>Testar Bater Ponto (PWA)</span>
+                  <span>{t('nav.superadmin.testPwa')}</span>
                   <Fingerprint className="h-4 w-4 shrink-0" />
                 </Link>
               )}
@@ -452,8 +487,8 @@ export function AdminLayout() {
                 <button
                   type="button"
                   onClick={() => void handleLogout()}
-                  title="Terminar sessão"
-                  aria-label="Terminar sessão"
+                  title={t('app.logout')}
+                  aria-label={t('app.logout')}
                   className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
                 >
                   <LogOut className="h-4 w-4" />
@@ -464,7 +499,6 @@ export function AdminLayout() {
         )}
       </aside>
 
-      {/* Menu móvel / tablet retrato */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div
@@ -477,7 +511,7 @@ export function AdminLayout() {
               <button
                 type="button"
                 onClick={() => setMobileOpen(false)}
-                aria-label="Fechar menu"
+                aria-label={t('employee.nav.closeMenu')}
                 className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900"
               >
                 <X className="h-5 w-5" />
@@ -500,7 +534,7 @@ export function AdminLayout() {
                     }`}
                   >
                     <Shield className="h-3.5 w-3.5 shrink-0" />
-                    <span>Global</span>
+                    <span>{t('nav.superadmin.modeGlobal')}</span>
                   </button>
                   <button
                     type="button"
@@ -515,20 +549,20 @@ export function AdminLayout() {
                     }`}
                   >
                     <Building2 className="h-3.5 w-3.5 shrink-0" />
-                    <span>Empresa</span>
+                    <span>{t('nav.superadmin.modeCompany')}</span>
                   </button>
                 </div>
 
                 <select
                   id="mobile-superadmin-company"
-                  aria-label="Empresa ativa"
+                  aria-label={t('nav.superadmin.activeCompany')}
                   value={selectedCompanyId ?? ''}
                   onChange={(e) => selectCompany(e.target.value)}
                   disabled={availableCompanies.length === 0}
                   className="min-h-[36px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-900 outline-none focus:border-indigo-500 disabled:opacity-50"
                 >
                   {availableCompanies.length === 0 ? (
-                    <option value="">Sem empresas registadas</option>
+                    <option value="">{tx('Sem empresas registadas', 'No companies registered')}</option>
                   ) : (
                     availableCompanies.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -544,7 +578,7 @@ export function AdminLayout() {
                   className="flex min-h-[38px] w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700"
                 >
                   <Fingerprint className="h-4 w-4 shrink-0" />
-                  <span>Testar Bater Ponto (PWA)</span>
+                  <span>{t('nav.superadmin.testPwa')}</span>
                 </Link>
               </div>
             )}
@@ -587,7 +621,9 @@ export function AdminLayout() {
                   }}
                   className="flex min-h-[40px] w-full items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
                 >
-                  <span>Voltar ao aviso da versão móvel</span>
+                  <span>
+                    {tx('Voltar ao aviso da versão móvel', 'Back to mobile notice')}
+                  </span>
                 </button>
               )}
               <button
@@ -596,22 +632,21 @@ export function AdminLayout() {
                 className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-rose-600 hover:bg-rose-50"
               >
                 <LogOut className="h-4 w-4" />
-                <span>Terminar sessão</span>
+                <span>{t('app.logout')}</span>
               </button>
             </div>
           </aside>
         </div>
       )}
 
-      {/* Área principal */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col pb-12">
         <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 pt-safe backdrop-blur-md">
           <div className="flex h-14 items-center justify-between gap-3 px-safe sm:h-16 sm:px-8">
             <div className="flex min-w-0 items-center gap-3">
               <button
                 type="button"
                 onClick={() => setMobileOpen(true)}
-                aria-label="Abrir navegação"
+                aria-label={t('employee.nav.openMenu')}
                 className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 lg:hidden"
               >
                 <Menu className="h-5 w-5" />
@@ -619,8 +654,8 @@ export function AdminLayout() {
               <div className="flex min-w-0 items-center gap-2 text-xs text-slate-500">
                 <span className="truncate font-semibold text-slate-900">
                   {isCompanyContext
-                    ? (company?.name ?? 'Painel da Empresa')
-                    : 'Administração Global'}
+                    ? (company?.name ?? tx('Painel da Empresa', 'Company Panel'))
+                    : tx('Administração Global', 'Global Administration')}
                 </span>
                 {company?.nif && isCompanyContext && (
                   <>
@@ -646,7 +681,7 @@ export function AdminLayout() {
                   className="hidden min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100 md:inline-flex"
                 >
                   <Fingerprint className="h-3.5 w-3.5" />
-                  <span>Testar ponto</span>
+                  <span>{tx('Testar ponto', 'Test clock-in')}</span>
                 </Link>
               )}
               <LisbonClock />
@@ -660,18 +695,20 @@ export function AdminLayout() {
             <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-10 text-center">
               <Building2 className="h-9 w-9 text-slate-300" />
               <h2 className="mt-3 text-base font-bold text-slate-900">
-                Nenhuma empresa selecionada ou registada
+                {tx('Nenhuma empresa selecionada ou registada', 'No company selected or registered')}
               </h2>
               <p className="mt-1 max-w-md text-xs text-slate-500">
-                Registe primeiro uma empresa no módulo de Empresas para gerir obras, funcionários e
-                testar marcações de ponto.
+                {tx(
+                  'Registe primeiro uma empresa no módulo de Empresas para gerir obras, funcionários e testar marcações de ponto.',
+                  'Register a company in the Companies module first to manage sites, employees, and test time clock entries.'
+                )}
               </p>
               <Link
                 to="/superadmin/empresas"
                 className="mt-5 inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
               >
                 <Building2 className="h-4 w-4" />
-                <span>Ir para Empresas</span>
+                <span>{tx('Ir para Empresas', 'Go to Companies')}</span>
               </Link>
             </div>
           ) : (
@@ -681,6 +718,7 @@ export function AdminLayout() {
       </div>
 
       <OfflineIndicator />
+      <UserLanguageCorner />
     </div>
   );
 }

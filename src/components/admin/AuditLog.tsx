@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
 import { Download, Eye, RefreshCw, Search, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { useLanguage } from '../../contexts/LanguageContext';
+import { SupportedLanguage } from '../../i18n/translations';
 import { AuditLogRecord } from '../../types/domain';
 import {
-  AUDIT_CATEGORY_LABELS,
   AuditCategory,
   AuditPeriodFilter,
   AuditSeverity,
@@ -11,6 +12,7 @@ import {
   formatActorRoleLabel,
   formatTargetCollectionLabel,
   getAuditActionMeta,
+  getAuditCategoryLabels,
   parseAuditTimestamp,
 } from '../../utils/auditLog';
 import { formatDateTimePT } from '../../utils/formatters';
@@ -34,21 +36,25 @@ const CATEGORY_ORDER: Array<'ALL' | AuditCategory> = [
   'COMPLIANCE',
 ];
 
-function getSeverityTextStyle(severity: AuditSeverity): { label: string; className: string } {
+function getSeverityTextStyle(
+  severity: AuditSeverity,
+  language: SupportedLanguage
+): { label: string; className: string } {
+  const en = language === 'en';
   if (severity === 'CRITICAL') {
     return {
-      label: 'Ação crítica',
+      label: en ? 'Critical action' : 'Ação crítica',
       className: 'text-rose-700 font-semibold',
     };
   }
   if (severity === 'CHANGE') {
     return {
-      label: 'Alteração',
+      label: en ? 'Change' : 'Alteração',
       className: 'text-amber-700 font-semibold',
     };
   }
   return {
-    label: 'Registo',
+    label: en ? 'Log' : 'Registo',
     className: 'text-slate-500 font-medium',
   };
 }
@@ -62,12 +68,15 @@ export function AuditLog({
   onRefresh,
   initialPageSize = 10,
 }: AuditLogProps) {
+  const { language, tx, t } = useLanguage();
   const [category, setCategory] = useState<'ALL' | AuditCategory>('ALL');
   const [sensitiveOnly, setSensitiveOnly] = useState(true);
   const [period, setPeriod] = useState<AuditPeriodFilter>('30D');
   const [searchTerm, setSearchTerm] = useState('');
   const [pageSize, setPageSize] = useState(initialPageSize);
   const [selectedLog, setSelectedLog] = useState<AuditLogRecord | null>(null);
+
+  const categoryLabels = useMemo(() => getAuditCategoryLabels(language), [language]);
 
   const sortedLogs = useMemo(() => {
     return [...logs].sort((a, b) => {
@@ -108,13 +117,13 @@ export function AuditLog({
 
   const handleExportCsv = () => {
     if (filteredLogs.length === 0) return;
-    const csv = buildAuditCsvContent(filteredLogs);
+    const csv = buildAuditCsvContent(filteredLogs, language);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const today = new Date().toISOString().slice(0, 10);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `auditoria-conformidade-${today}.csv`);
+    link.setAttribute('download', `audit-compliance-${today}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -126,20 +135,25 @@ export function AuditLog({
       aria-labelledby="audit-log-heading"
       className="rounded-2xl border border-slate-200 bg-white"
     >
-      {/* Cabeçalho principal do módulo de auditoria */}
       <div className="flex flex-col gap-3 border-b border-slate-100 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-slate-700" aria-hidden="true" />
             <h2 id="audit-log-heading" className="text-sm font-bold text-slate-900">
-              Registo de Auditoria e Conformidade
+              {tx('Registo de Auditoria e Conformidade', 'Audit & Compliance Log')}
             </h2>
           </div>
           <p className="mt-1 text-xs text-slate-500 tabular-nums">
             {companyName ? `${companyName} · ` : ''}
-            Histórico imutável append-only · {filteredLogs.length} de {sortedLogs.length} eventos
-            {' · '}
-            {sensitiveTotalCount} ações sensíveis
+            {tx(
+              'Histórico imutável append-only · {filtered} de {total} eventos · {sensitive} ações sensíveis',
+              'Immutable append-only history · {filtered} of {total} events · {sensitive} sensitive actions',
+              {
+                filtered: filteredLogs.length,
+                total: sortedLogs.length,
+                sensitive: sensitiveTotalCount,
+              }
+            )}
           </p>
         </div>
 
@@ -151,7 +165,7 @@ export function AuditLog({
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Exportar CSV</span>
+            <span>{tx('Exportar CSV', 'Export CSV')}</span>
           </button>
 
           {onRefresh && (
@@ -165,19 +179,17 @@ export function AuditLog({
                 className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
                 aria-hidden="true"
               />
-              <span>Atualizar</span>
+              <span>{t('app.refresh')}</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Barra de pesquisa e filtros */}
       <div className="space-y-3 border-b border-slate-100 bg-slate-50/50 px-6 py-3.5">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          {/* Segmentos de categoria */}
           <div
             role="tablist"
-            aria-label="Filtrar eventos por área"
+            aria-label={tx('Filtrar eventos por área', 'Filter events by area')}
             className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1"
           >
             {CATEGORY_ORDER.map((cat) => {
@@ -195,13 +207,12 @@ export function AuditLog({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {AUDIT_CATEGORY_LABELS[cat]}
+                  {categoryLabels[cat]}
                 </button>
               );
             })}
           </div>
 
-          {/* Filtro de sensibilidade e período */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -215,12 +226,14 @@ export function AuditLog({
             >
               <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
               <span>
-                {sensitiveOnly ? 'Apenas alterações sensíveis' : 'Incluir acessos de rotina'}
+                {sensitiveOnly
+                  ? tx('Apenas alterações sensíveis', 'Sensitive changes only')
+                  : tx('Incluir acessos de rotina', 'Include routine access')}
               </span>
             </button>
 
             <label className="sr-only" htmlFor="audit-period-select">
-              Período de auditoria
+              {tx('Período de auditoria', 'Audit period')}
             </label>
             <select
               id="audit-period-select"
@@ -228,15 +241,14 @@ export function AuditLog({
               onChange={(e) => setPeriod(e.target.value as AuditPeriodFilter)}
               className="min-h-[36px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 outline-none focus:border-indigo-500"
             >
-              <option value="TODAY">Hoje</option>
-              <option value="7D">Últimos 7 dias</option>
-              <option value="30D">Últimos 30 dias</option>
-              <option value="ALL">Todo o histórico</option>
+              <option value="TODAY">{tx('Hoje', 'Today')}</option>
+              <option value="7D">{tx('Últimos 7 dias', 'Last 7 days')}</option>
+              <option value="30D">{tx('Últimos 30 dias', 'Last 30 days')}</option>
+              <option value="ALL">{tx('Todo o histórico', 'All history')}</option>
             </select>
           </div>
         </div>
 
-        {/* Pesquisa livre */}
         <div className="relative">
           <Search
             className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400"
@@ -246,14 +258,17 @@ export function AuditLog({
             type="search"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Pesquisar por responsável, utilizador, alteração de perfil/horário ou ID alvo..."
+            placeholder={tx(
+              'Pesquisar por responsável, utilizador, alteração de perfil/horário ou ID alvo...',
+              'Search by actor, username, profile/schedule change or target ID...'
+            )}
             className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-white py-2 pr-9 pl-9 text-xs text-slate-800 placeholder:text-slate-400 outline-none focus:border-indigo-500"
           />
           {searchTerm.length > 0 && (
             <button
               type="button"
               onClick={() => setSearchTerm('')}
-              aria-label="Limpar pesquisa"
+              aria-label={tx('Limpar pesquisa', 'Clear search')}
               className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             >
               <X className="h-3.5 w-3.5" />
@@ -262,7 +277,6 @@ export function AuditLog({
         </div>
       </div>
 
-      {/* Estado de erro */}
       {error && (
         <div className="border-b border-rose-100 bg-rose-50/70 px-6 py-4 text-xs text-rose-800">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -273,14 +287,13 @@ export function AuditLog({
                 onClick={onRefresh}
                 className="rounded-lg border border-rose-200 bg-white px-3 py-1 font-semibold text-rose-700 hover:bg-rose-50"
               >
-                Tentar novamente
+                {tx('Tentar novamente', 'Try again')}
               </button>
             )}
           </div>
         </div>
       )}
 
-      {/* Estado de carregamento */}
       {loading ? (
         <div className="divide-y divide-slate-100 px-6 py-2" aria-busy="true">
           {Array.from({ length: 5 }).map((_, idx) => (
@@ -294,14 +307,18 @@ export function AuditLog({
           ))}
         </div>
       ) : filteredLogs.length === 0 ? (
-        /* Estado vazio */
         <div className="px-6 py-10 text-center">
           <p className="text-sm font-semibold text-slate-700">
-            Nenhum evento de auditoria encontrado para os filtros aplicados.
+            {tx(
+              'Nenhum evento de auditoria encontrado para os filtros aplicados.',
+              'No audit events found for the applied filters.'
+            )}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            Edições de perfil de funcionário, alterações de horário, remunerações e ações de
-            segurança são registadas automaticamente aqui.
+            {tx(
+              'Edições de perfil de funcionário, alterações de horário, remunerações e ações de segurança são registadas automaticamente aqui.',
+              'Employee profile edits, schedule changes, compensation updates, and security actions are automatically logged here.'
+            )}
           </p>
           {hasActiveFilters && (
             <button
@@ -309,34 +326,39 @@ export function AuditLog({
               onClick={handleResetFilters}
               className="mt-4 inline-flex min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
-              Limpar filtros e mostrar tudo
+              {tx('Limpar filtros e mostrar tudo', 'Clear filters and show all')}
             </button>
           )}
         </div>
       ) : (
-        /* Tabela densa com tipografia tabular */
         <>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-100 bg-slate-50/70 font-semibold text-slate-500">
                 <tr>
-                  <th className="px-6 py-3 whitespace-nowrap">Data / Hora (24h)</th>
-                  <th className="px-4 py-3 whitespace-nowrap">Responsável</th>
-                  <th className="px-4 py-3 whitespace-nowrap">Área · Ação</th>
-                  <th className="px-4 py-3">Detalhe da alteração</th>
-                  <th className="px-6 py-3 text-right whitespace-nowrap">Inspeção</th>
+                  <th className="px-6 py-3 whitespace-nowrap">
+                    {tx('Data / Hora (24h)', 'Date / Time (24h)')}
+                  </th>
+                  <th className="px-4 py-3 whitespace-nowrap">{tx('Responsável', 'Actor')}</th>
+                  <th className="px-4 py-3 whitespace-nowrap">
+                    {tx('Área · Ação', 'Area · Action')}
+                  </th>
+                  <th className="px-4 py-3">{tx('Detalhe da alteração', 'Change detail')}</th>
+                  <th className="px-6 py-3 text-right whitespace-nowrap">
+                    {tx('Inspeção', 'Inspect')}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {visibleLogs.map((log) => {
                   const dt = parseAuditTimestamp(log.createdAt);
-                  const meta = getAuditActionMeta(log.action, log.targetCollection);
-                  const sev = getSeverityTextStyle(meta.severity);
+                  const meta = getAuditActionMeta(log.action, log.targetCollection, language);
+                  const sev = getSeverityTextStyle(meta.severity, language);
 
                   return (
                     <tr key={log.id} className="transition-colors hover:bg-slate-50/70">
                       <td className="px-6 py-3.5 align-top font-mono text-slate-600 tabular-nums whitespace-nowrap">
-                        {dt ? formatDateTimePT(dt) : '—'}
+                        {dt ? formatDateTimePT(dt, language) : '—'}
                       </td>
 
                       <td className="px-4 py-3.5 align-top">
@@ -344,7 +366,7 @@ export function AuditLog({
                           {log.actorName || log.actorUid}
                         </div>
                         <div className="mt-0.5 text-[11px] text-slate-500">
-                          {formatActorRoleLabel(log.actorRole)}
+                          {formatActorRoleLabel(log.actorRole, language)}
                           {log.actorUsername ? ` · @${log.actorUsername}` : ''}
                         </div>
                       </td>
@@ -354,7 +376,7 @@ export function AuditLog({
                         <div className="mt-0.5 text-[11px] text-slate-500">
                           <span className={sev.className}>{sev.label}</span>
                           <span aria-hidden="true"> · </span>
-                          <span>{AUDIT_CATEGORY_LABELS[meta.category]}</span>
+                          <span>{categoryLabels[meta.category]}</span>
                         </div>
                       </td>
 
@@ -364,7 +386,8 @@ export function AuditLog({
                           {log.companyId && companyNamesById?.[log.companyId]
                             ? `${companyNamesById[log.companyId]} · `
                             : ''}
-                          {formatTargetCollectionLabel(log.targetCollection)} · ID {log.targetId}
+                          {formatTargetCollectionLabel(log.targetCollection, language)} · ID{' '}
+                          {log.targetId}
                         </div>
                       </td>
 
@@ -375,7 +398,7 @@ export function AuditLog({
                           className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                         >
                           <Eye className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                          <span>Inspecionar</span>
+                          <span>{tx('Inspecionar', 'Inspect')}</span>
                         </button>
                       </td>
                     </tr>
@@ -385,10 +408,12 @@ export function AuditLog({
             </table>
           </div>
 
-          {/* Rodapé de paginação */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-6 py-3 text-xs text-slate-500">
             <span className="tabular-nums">
-              A mostrar {visibleLogs.length} de {filteredLogs.length} eventos filtrados
+              {tx('A mostrar {visible} de {total} eventos filtrados', 'Showing {visible} of {total} filtered events', {
+                visible: visibleLogs.length,
+                total: filteredLogs.length,
+              })}
             </span>
             <div className="flex items-center gap-2">
               {filteredLogs.length > visibleLogs.length && (
@@ -397,7 +422,9 @@ export function AuditLog({
                   onClick={() => setPageSize((prev) => prev + 25)}
                   className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
                 >
-                  Carregar mais ({Math.min(25, filteredLogs.length - visibleLogs.length)})
+                  {tx('Carregar mais ({count})', 'Load more ({count})', {
+                    count: Math.min(25, filteredLogs.length - visibleLogs.length),
+                  })}
                 </button>
               )}
               {pageSize > initialPageSize && (
@@ -406,7 +433,7 @@ export function AuditLog({
                   onClick={() => setPageSize(initialPageSize)}
                   className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-600 hover:bg-slate-50"
                 >
-                  Recolher
+                  {tx('Recolher', 'Collapse')}
                 </button>
               )}
             </div>
@@ -414,7 +441,6 @@ export function AuditLog({
         </>
       )}
 
-      {/* Modal de inspeção de conformidade */}
       {selectedLog && (
         <div
           role="dialog"
@@ -426,14 +452,14 @@ export function AuditLog({
             <div className="flex items-start justify-between border-b border-slate-100 pb-4">
               <div>
                 <h3 id="audit-detail-title" className="text-base font-bold text-slate-900">
-                  {getAuditActionMeta(selectedLog.action, selectedLog.targetCollection).label}
+                  {getAuditActionMeta(selectedLog.action, selectedLog.targetCollection, language).label}
                 </h3>
                 <p className="mt-0.5 font-mono text-xs text-slate-500">{selectedLog.action}</p>
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedLog(null)}
-                aria-label="Fechar inspeção"
+                aria-label={t('app.close')}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               >
                 <X className="h-5 w-5" />
@@ -442,36 +468,40 @@ export function AuditLog({
 
             <dl className="mt-4 space-y-3 text-xs">
               <div className="flex justify-between gap-4 border-b border-slate-100 pb-2">
-                <dt className="font-semibold text-slate-500">Data e hora (Lisboa)</dt>
+                <dt className="font-semibold text-slate-500">
+                  {tx('Data e hora (Lisboa)', 'Date and time (Lisbon)')}
+                </dt>
                 <dd className="text-right font-mono text-slate-900 tabular-nums">
                   {(() => {
                     const dt = parseAuditTimestamp(selectedLog.createdAt);
-                    return dt ? formatDateTimePT(dt) : '—';
+                    return dt ? formatDateTimePT(dt, language) : '—';
                   })()}
                 </dd>
               </div>
 
               <div className="flex justify-between gap-4 border-b border-slate-100 pb-2">
-                <dt className="font-semibold text-slate-500">Responsável</dt>
+                <dt className="font-semibold text-slate-500">{tx('Responsável', 'Actor')}</dt>
                 <dd className="text-right text-slate-900">
                   <div className="font-semibold">
                     {selectedLog.actorName || selectedLog.actorUid}
                   </div>
                   <div className="text-slate-500">
-                    {formatActorRoleLabel(selectedLog.actorRole)}
+                    {formatActorRoleLabel(selectedLog.actorRole, language)}
                     {selectedLog.actorUsername ? ` · @${selectedLog.actorUsername}` : ''}
                   </div>
                 </dd>
               </div>
 
               <div className="flex justify-between gap-4 border-b border-slate-100 pb-2">
-                <dt className="font-semibold text-slate-500">UID do responsável</dt>
+                <dt className="font-semibold text-slate-500">
+                  {tx('UID do responsável', 'Actor UID')}
+                </dt>
                 <dd className="text-right font-mono text-slate-700">{selectedLog.actorUid}</dd>
               </div>
 
               {selectedLog.companyId && (
                 <div className="flex justify-between gap-4 border-b border-slate-100 pb-2">
-                  <dt className="font-semibold text-slate-500">Empresa</dt>
+                  <dt className="font-semibold text-slate-500">{tx('Empresa', 'Company')}</dt>
                   <dd className="text-right text-slate-900">
                     {companyNamesById?.[selectedLog.companyId] ?? selectedLog.companyId}
                   </dd>
@@ -479,28 +509,38 @@ export function AuditLog({
               )}
 
               <div className="flex justify-between gap-4 border-b border-slate-100 pb-2">
-                <dt className="font-semibold text-slate-500">Entidade / Alvo</dt>
+                <dt className="font-semibold text-slate-500">
+                  {tx('Entidade / Alvo', 'Entity / Target')}
+                </dt>
                 <dd className="text-right text-slate-900">
-                  {formatTargetCollectionLabel(selectedLog.targetCollection)} ·{' '}
+                  {formatTargetCollectionLabel(selectedLog.targetCollection, language)} ·{' '}
                   <span className="font-mono text-slate-600">{selectedLog.targetId}</span>
                 </dd>
               </div>
 
               <div className="flex justify-between gap-4 border-b border-slate-100 pb-2">
-                <dt className="font-semibold text-slate-500">ID do registo de auditoria</dt>
+                <dt className="font-semibold text-slate-500">
+                  {tx('ID do registo de auditoria', 'Audit record ID')}
+                </dt>
                 <dd className="text-right font-mono text-slate-700">{selectedLog.id}</dd>
               </div>
 
               <div className="border-b border-slate-100 pb-3">
-                <dt className="font-semibold text-slate-500">Resumo registado</dt>
+                <dt className="font-semibold text-slate-500">
+                  {tx('Resumo registado', 'Recorded summary')}
+                </dt>
                 <dd className="mt-1 text-slate-800">{selectedLog.summary}</dd>
               </div>
 
               <div>
-                <dt className="font-semibold text-slate-500">Imutabilidade e controlo</dt>
+                <dt className="font-semibold text-slate-500">
+                  {tx('Imutabilidade e controlo', 'Immutability and control')}
+                </dt>
                 <dd className="mt-1 text-slate-600">
-                  Registo protegido contra alteração ou eliminação nas regras de segurança
-                  (append-only).
+                  {tx(
+                    'Registo protegido contra alteração ou eliminação nas regras de segurança (append-only).',
+                    'Record protected against modification or deletion in security rules (append-only).'
+                  )}
                 </dd>
               </div>
             </dl>
@@ -511,7 +551,7 @@ export function AuditLog({
                 onClick={() => setSelectedLog(null)}
                 className="min-h-[40px] rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
               >
-                Fechar
+                {t('app.close')}
               </button>
             </div>
           </div>

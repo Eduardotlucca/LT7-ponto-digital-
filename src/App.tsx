@@ -6,6 +6,7 @@ import { SplashScreen } from './components/common/SplashScreen';
 import { AdminWebAccessGate } from './components/routing/AdminWebAccessGate';
 import { ProtectedRoute, getHomePathForRole } from './components/routing/ProtectedRoute';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
 import { LoginPage } from './pages/public/LoginPage';
 
 // Carregamento sob demanda (Code Splitting entre Experiência Web de Gestão e Experiência Mobile de Funcionários)
@@ -37,6 +38,11 @@ const PlansPage = lazy(() =>
 );
 const GlobalSettingsPage = lazy(() =>
   import('./pages/superadmin/GlobalSettingsPage').then((m) => ({ default: m.GlobalSettingsPage }))
+);
+const SuperadminReportsPage = lazy(() =>
+  import('./pages/superadmin/SuperadminReportsPage').then((m) => ({
+    default: m.SuperadminReportsPage,
+  }))
 );
 
 // Módulos Web — Administração Empresarial
@@ -101,9 +107,10 @@ const MyProfilePage = lazy(() =>
 
 function HomeRedirect() {
   const { firebaseUser, profile, loading } = useAuth();
+  const { t } = useLanguage();
 
   if (loading) {
-    return <SplashScreen message="A carregar..." />;
+    return <SplashScreen message={t('app.loading')} />;
   }
 
   if (!firebaseUser || !profile) {
@@ -113,7 +120,8 @@ function HomeRedirect() {
   return <Navigate to={getHomePathForRole(profile.role)} replace />;
 }
 
-export default function App() {
+function AppShell() {
+  const { t } = useLanguage();
   const [showSplash, setShowSplash] = useState(true);
   const [splashFading, setSplashFading] = useState(false);
 
@@ -134,26 +142,25 @@ export default function App() {
   }, []);
 
   return (
-    <ErrorBoundary>
-      <AuthProvider>
-        <BrowserRouter>
-          {showSplash && <SplashScreen overlay fadingOut={splashFading} message="A carregar..." />}
-          <Suspense fallback={<RouteLoadingFallback />}>
-            <Routes>
-              {/* Rotas públicas */}
-              <Route path="/login" element={<LoginPage />} />
-              <Route path="/recuperar-palavra-passe" element={<ForgotPasswordPage />} />
+    <BrowserRouter>
+      {showSplash && <SplashScreen overlay fadingOut={splashFading} message={t('app.loading')} />}
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <Routes>
+          {/* Rotas públicas */}
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/recuperar-palavra-passe" element={<ForgotPasswordPage />} />
 
-              {/* Experiência Web — Superadministrador */}
-              <Route element={<ProtectedRoute allowedRoles={['SUPERADMIN']} />}>
-                <Route element={<AdminLayout />}>
-                  <Route path="/superadmin" element={<SuperadminDashboardPage />} />
-                  <Route path="/superadmin/empresas" element={<CompaniesPage />} />
-                  <Route path="/superadmin/utilizadores" element={<UsersPage />} />
-                  <Route path="/superadmin/planos" element={<PlansPage />} />
-                  <Route path="/superadmin/configuracoes" element={<GlobalSettingsPage />} />
-                </Route>
-              </Route>
+          {/* Experiência Web — Superadministrador */}
+          <Route element={<ProtectedRoute allowedRoles={['SUPERADMIN']} />}>
+            <Route element={<AdminLayout />}>
+              <Route path="/superadmin" element={<SuperadminDashboardPage />} />
+              <Route path="/superadmin/empresas" element={<CompaniesPage />} />
+              <Route path="/superadmin/utilizadores" element={<UsersPage />} />
+              <Route path="/superadmin/planos" element={<PlansPage />} />
+              <Route path="/superadmin/relatorios" element={<SuperadminReportsPage />} />
+              <Route path="/superadmin/configuracoes" element={<GlobalSettingsPage />} />
+            </Route>
+          </Route>
 
               {/* Experiência Web — Administração Empresarial (com aviso no acesso móvel) */}
               <Route element={<ProtectedRoute allowedRoles={['ADMINISTRADOR', 'SUPERADMIN']} />}>
@@ -191,11 +198,21 @@ export default function App() {
                 </Route>
               </Route>
 
-              <Route path="/" element={<HomeRedirect />} />
-              <Route path="*" element={<HomeRedirect />} />
-            </Routes>
-          </Suspense>
-        </BrowserRouter>
+          <Route path="/" element={<HomeRedirect />} />
+          <Route path="*" element={<HomeRedirect />} />
+        </Routes>
+      </Suspense>
+    </BrowserRouter>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AuthProvider>
+        <LanguageProvider>
+          <AppShell />
+        </LanguageProvider>
       </AuthProvider>
     </ErrorBoundary>
   );

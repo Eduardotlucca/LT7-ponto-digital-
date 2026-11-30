@@ -29,6 +29,47 @@ import {
 } from './shared/tenantAuthz.ts';
 import { buildAllowedCorsOrigins, isOriginAllowed } from './shared/corsConfig.ts';
 import { validateSubmittedPunchGps, type PreviousGpsUsage } from './shared/gpsValidation.ts';
+import {
+  LoginBruteForceGuard,
+  type SecurityAuditEventRecord,
+  evaluateAccountActiveAccess,
+  normalizeLoginIdentifierKey,
+} from './shared/authSecurity.ts';
+
+const PUSH_REMINDERS_FEATURE_ENABLED = false;
+const loginBruteForceGuard = new LoginBruteForceGuard();
+const serverSecurityAuditEvents: SecurityAuditEventRecord[] = [];
+
+function recordServerSecurityEvent(
+  event: Omit<SecurityAuditEventRecord, 'id' | 'createdAtIso'>
+): void {
+  serverSecurityAuditEvents.unshift({
+    ...event,
+    id: crypto.randomUUID(),
+    createdAtIso: new Date().toISOString(),
+  });
+  if (serverSecurityAuditEvents.length > 500) {
+    serverSecurityAuditEvents.length = 500;
+  }
+}
+
+function getClientIpAddress(req: Request): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  const firstForwarded = Array.isArray(forwarded)
+    ? forwarded[0]
+    : typeof forwarded === 'string'
+      ? forwarded.split(',')[0]
+      : '';
+  return (firstForwarded || req.ip || req.socket.remoteAddress || 'unknown').trim();
+}
+
+function hashAuditIdentifier(rawIdentifier: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(rawIdentifier.trim().toLowerCase())
+    .digest('hex')
+    .slice(0, 16);
+}
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -353,6 +394,27 @@ async function fetchVerifiedBiometricCredential(
   };
 }
 
+async function verifyIdTokenWithRevocationFallback(token: string): Promise<DecodedIdToken> {
+  try {
+    return await adminAuth.verifyIdToken(token, true);
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (
+      code === 'auth/id-token-revoked' ||
+      code === 'auth/user-disabled' ||
+      code === 'auth/id-token-expired' ||
+      code === 'auth/argument-error' ||
+      code === 'auth/invalid-id-token'
+    ) {
+      throw err;
+    }
+    return await adminAuth.verifyIdToken(token);
+  }
+}
+
 async function requireFirebaseAuth(
   req: AuthenticatedRequest,
   res: Response,
@@ -371,43 +433,88 @@ async function requireFirebaseAuth(
   }
 
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    const decoded = await verifyIdTokenWithRevocationFallback(token);
+    const existingProfile = await fetchUserProfileRest(decoded.uid, token);
+    const signInProvider = decoded.firebase?.sign_in_provider;
+
     if (!decoded.email_verified) {
-      const signInProvider = decoded.firebase?.sign_in_provider;
-      const profile =
-        signInProvider === 'password' ? await fetchUserProfileRest(decoded.uid, token) : null;
       const isAuthorizedUsernameAccount = Boolean(
-        profile &&
-        profile.active &&
-        !profile.accessDeleted &&
-        (profile.role === 'ADMINISTRADOR' || profile.role === 'FUNCIONARIO') &&
-        profile.authMode === 'USERNAME_PASSWORD'
+        signInProvider === 'password' &&
+        existingProfile &&
+        (existingProfile.role === 'ADMINISTRADOR' || existingProfile.role === 'FUNCIONARIO') &&
+        existingProfile.authMode === 'USERNAME_PASSWORD'
       );
       if (!isAuthorizedUsernameAccount) {
         res.status(403).json({
-          error: profile?.accessDeleted
+          error: existingProfile?.accessDeleted
             ? 'O seu acesso ao aplicativo foi excluído pelo administrador.'
-            : profile && !profile.active
+            : existingProfile && !existingProfile.active
               ? 'O seu acesso ao aplicativo encontra-se suspenso.'
               : 'O endereço de e-mail da conta precisa de estar verificado.',
-        });
-        return;
-      }
-    } else {
-      const existingProfile = await fetchUserProfileRest(decoded.uid, token);
-      if (existingProfile && (!existingProfile.active || existingProfile.accessDeleted)) {
-        res.status(403).json({
-          error: existingProfile.accessDeleted
-            ? 'O seu acesso foi excluído pelo administrador.'
-            : 'A sua conta encontra-se suspensa ou desativada.',
+          code: 'EMAIL_NOT_VERIFIED',
         });
         return;
       }
     }
+
+    if (existingProfile) {
+      const [employeeCtx, companyDoc] = await Promise.all([
+        existingProfile.role === 'FUNCIONARIO' && existingProfile.companyId
+          ? fetchEmployeeForGeofence(existingProfile.companyId, decoded.uid, token).catch(() => null)
+          : Promise.resolve(null),
+        existingProfile.role !== 'SUPERADMIN' && existingProfile.companyId
+          ? fetchCompanyForGeofence(existingProfile.companyId, token).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      const accessDecision = evaluateAccountActiveAccess({
+        profile: { uid: decoded.uid, ...existingProfile },
+        employee: employeeCtx
+          ? { status: employeeCtx.status, accessActive: employeeCtx.accessActive }
+          : null,
+        companyStatus: companyDoc?.status ?? null,
+        tokenAuthTimeSeconds: typeof decoded.auth_time === 'number' ? decoded.auth_time : undefined,
+      });
+
+      if (!accessDecision.allowed) {
+        recordServerSecurityEvent({
+          eventType: 'ACESSO_CONTA_DESATIVADA',
+          identifierHash: hashAuditIdentifier(decoded.email || decoded.uid),
+          uid: decoded.uid,
+          companyId: existingProfile.companyId ?? null,
+          ip: getClientIpAddress(req),
+          reason: accessDecision.code,
+        });
+        res.status(accessDecision.statusCode).json({
+          error: accessDecision.error,
+          code: accessDecision.code,
+        });
+        return;
+      }
+    }
+
     req.decodedToken = decoded;
     req.rawToken = token;
     next();
-  } catch {
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (code === 'auth/user-disabled') {
+      res.status(403).json({
+        error: 'A sua conta encontra-se desativada ou suspensa.',
+        code: 'ACCOUNT_DISABLED',
+      });
+      return;
+    }
+    if (code === 'auth/id-token-revoked') {
+      res.status(401).json({
+        error: 'A sua sessão foi revogada. Inicie sessão novamente.',
+        code: 'TOKEN_REVOKED',
+      });
+      return;
+    }
     res.status(401).json({ error: 'Sessão expirada ou token inválido.' });
   }
 }
@@ -422,17 +529,193 @@ app.get('/api/health', (_req: Request, res: Response) => {
   });
 });
 
+const loginAttemptSchema = z.object({
+  identifier: z.string().min(1).max(180),
+});
+
+app.post('/api/auth/login-precheck', (req: Request, res: Response) => {
+  const parsed = loginAttemptSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Identificador inválido.' });
+    return;
+  }
+
+  const key = normalizeLoginIdentifierKey(parsed.data.identifier, getClientIpAddress(req));
+  const decision = loginBruteForceGuard.checkAttempt(key);
+  if (!decision.allowed) {
+    res.status(429).json({
+      error: 'Demasiadas tentativas falhadas seguidas. Acesso temporariamente bloqueado.',
+      code: 'LOGIN_TEMPORARILY_BLOCKED',
+      blockedUntilMs: decision.blockedUntilMs,
+      retryAfterSeconds: decision.retryAfterSeconds,
+      remainingAttempts: 0,
+    });
+    return;
+  }
+
+  res.json({
+    allowed: true,
+    consecutiveFailures: decision.consecutiveFailures,
+    remainingAttempts: decision.remainingAttempts,
+  });
+});
+
+app.post('/api/auth/login-failed', (req: Request, res: Response) => {
+  const parsed = loginAttemptSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Identificador inválido.' });
+    return;
+  }
+
+  const clientIp = getClientIpAddress(req);
+  const key = normalizeLoginIdentifierKey(parsed.data.identifier, clientIp);
+  const decision = loginBruteForceGuard.recordFailure(key);
+  const idHash = hashAuditIdentifier(parsed.data.identifier);
+
+  recordServerSecurityEvent({
+    eventType: decision.allowed ? 'LOGIN_FALHADO' : 'LOGIN_BLOQUEADO_TENTATIVAS',
+    identifierHash: idHash,
+    ip: clientIp,
+    reason: decision.allowed
+      ? `FAILED_ATTEMPT_${decision.consecutiveFailures}`
+      : 'MAX_ATTEMPTS_EXCEEDED_BLOCKED',
+  });
+
+  if (!decision.allowed) {
+    res.status(429).json({
+      error: 'Demasiadas tentativas falhadas seguidas. Acesso temporariamente bloqueado.',
+      code: 'LOGIN_TEMPORARILY_BLOCKED',
+      blockedUntilMs: decision.blockedUntilMs,
+      retryAfterSeconds: decision.retryAfterSeconds,
+      remainingAttempts: 0,
+    });
+    return;
+  }
+
+  res.status(401).json({
+    error: 'Credenciais inválidas.',
+    code: 'INVALID_CREDENTIALS',
+    consecutiveFailures: decision.consecutiveFailures,
+    remainingAttempts: decision.remainingAttempts,
+  });
+});
+
 app.post(
   '/api/auth/verify-session',
   requireFirebaseAuth,
   (req: AuthenticatedRequest, res: Response) => {
     const decoded = req.decodedToken!;
+    const clientIp = getClientIpAddress(req);
+    const bodyIdentifier =
+      typeof (req.body as { identifier?: unknown } | undefined)?.identifier === 'string'
+        ? (req.body as { identifier: string }).identifier
+        : '';
+    if (bodyIdentifier) {
+      loginBruteForceGuard.clearSuccess(normalizeLoginIdentifierKey(bodyIdentifier, clientIp));
+    }
+    if (decoded.email) {
+      loginBruteForceGuard.clearSuccess(normalizeLoginIdentifierKey(decoded.email, clientIp));
+    }
+
     res.json({
       uid: decoded.uid,
       email: decoded.email ?? '',
       emailVerified: Boolean(decoded.email_verified),
       timezone: 'Europe/Lisbon',
     });
+  }
+);
+
+const revokeUserSchema = z.object({
+  targetUid: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/),
+  companyId: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/)
+    .nullable()
+    .optional(),
+  disabled: z.boolean(),
+});
+
+app.post(
+  '/api/auth/revoke-user',
+  requireFirebaseAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = revokeUserSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Parâmetros de revogação inválidos.' });
+      return;
+    }
+
+    const decoded = req.decodedToken!;
+    const callerProfile = await fetchUserProfileRest(decoded.uid, req.rawToken!);
+    const isSuperadminCaller = Boolean(callerProfile?.active && callerProfile.role === 'SUPERADMIN');
+    const isCompanyAdminCaller = Boolean(
+      callerProfile?.active &&
+      callerProfile.role === 'ADMINISTRADOR' &&
+      parsed.data.companyId &&
+      callerProfile.companyId === parsed.data.companyId
+    );
+
+    if (!isSuperadminCaller && !isCompanyAdminCaller) {
+      res.status(403).json({ error: 'Sem permissão para gerir o estado desta sessão.' });
+      return;
+    }
+
+    const targetProfile = await fetchUserProfileRest(parsed.data.targetUid, req.rawToken!);
+    if (!isSuperadminCaller && targetProfile?.companyId !== callerProfile?.companyId) {
+      res.status(403).json({ error: 'Não pode revogar utilizadores de outra empresa.' });
+      return;
+    }
+
+    let authUpdated = false;
+    let tokensRevoked = false;
+    try {
+      await adminAuth.updateUser(parsed.data.targetUid, { disabled: parsed.data.disabled });
+      authUpdated = true;
+      if (parsed.data.disabled) {
+        await adminAuth.revokeRefreshTokens(parsed.data.targetUid);
+        tokensRevoked = true;
+      }
+    } catch {
+      // Ambientes locais sem credenciais de serviço Admin mantêm validação via revokedAtIso no Firestore
+    }
+
+    recordServerSecurityEvent({
+      eventType: 'SESSAO_REVOGADA_ADMIN',
+      identifierHash: hashAuditIdentifier(parsed.data.targetUid),
+      uid: parsed.data.targetUid,
+      companyId: parsed.data.companyId ?? targetProfile?.companyId ?? null,
+      ip: getClientIpAddress(req),
+      reason: parsed.data.disabled ? 'USER_DISABLED_BY_ADMIN' : 'USER_REACTIVATED_BY_ADMIN',
+    });
+
+    res.json({
+      ok: true,
+      targetUid: parsed.data.targetUid,
+      disabled: parsed.data.disabled,
+      authUpdated,
+      tokensRevoked,
+    });
+  }
+);
+
+app.get(
+  '/api/auth/security-events',
+  requireFirebaseAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const decoded = req.decodedToken!;
+    const callerProfile = await fetchUserProfileRest(decoded.uid, req.rawToken!);
+    if (!callerProfile?.active || callerProfile.role !== 'SUPERADMIN') {
+      res.status(403).json({ error: 'Acesso exclusivo do Superadministrador.' });
+      return;
+    }
+    res.json({ events: serverSecurityAuditEvents.slice(0, 100) });
   }
 );
 
@@ -565,6 +848,7 @@ interface StoredCompanyDoc {
 
 interface StoredEmployeeContext {
   status: string;
+  accessActive?: boolean;
   workplaceId: string | null;
   workplaceIds: string[];
 }
@@ -703,6 +987,7 @@ async function fetchEmployeeForGeofence(
       fields?: {
         companyId?: { stringValue?: string };
         status?: { stringValue?: string };
+        accessActive?: { booleanValue?: boolean };
         workplaceId?: { stringValue?: string; nullValue?: unknown };
         workplaceIds?: { arrayValue?: { values?: { stringValue?: string }[] } };
       };
@@ -720,6 +1005,10 @@ async function fetchEmployeeForGeofence(
       const merged = Array.from(new Set([...rawIds, ...(validPrimary ? [validPrimary] : [])]));
       return {
         status: fields.status?.stringValue ?? 'ATIVO',
+        accessActive:
+          fields.accessActive?.booleanValue === undefined
+            ? true
+            : Boolean(fields.accessActive.booleanValue),
         workplaceId: validPrimary ?? merged[0] ?? null,
         workplaceIds: merged,
       };
@@ -1052,7 +1341,8 @@ app.post(
     }
 
     // Validação autoritativa de sequência diária, anti-duplicação, GPS (<= limite e fresco sem replay), múltiplas obras e geofencing
-    let gpsStatus: 'VALIDADO_PERIMETRO' | 'CAPTURADO' | 'DISPENSA_GPS' = 'DISPENSA_GPS';
+    let gpsStatus: 'VALIDADO_PERIMETRO' | 'CAPTURADO' | 'DISPENSA_GPS' | 'INDISPONIVEL' =
+      'DISPENSA_GPS';
     let geofenceStatus: 'DENTRO_PERIMETRO' | 'FORA_PERIMETRO' | 'SEM_PERIMETRO_ATIVO' =
       'SEM_PERIMETRO_ATIVO';
     let latitude: number | null = null;
@@ -1213,8 +1503,6 @@ app.post(
         );
       }
 
-      const enforceGeofence = companyDoc.requireGpsOnClock || assignedWorkplaceIds.length > 0;
-
       const previousUsages: PreviousGpsUsage[] = [
         ...(recentGpsUsagesByEmployee.get(punchDedupeKey) ?? []),
         ...(latestTodayEntry?.gpsCapturedAtIso
@@ -1228,10 +1516,10 @@ app.post(
           : []),
       ];
 
-      // Validar presença, timestamp fresco, precisão e proteção anti-replay do GPS submetido
+      // Validação não bloqueante: GPS é informativo; previne apenas payloads manipulados/reutilizados
       const gpsValidation = validateSubmittedPunchGps({
         source: parsed.data.source,
-        requireGps: enforceGeofence,
+        requireGps: false,
         gps: parsed.data.gps,
         maxAccuracyMeters: companyDoc.maxGpsAccuracyMeters,
         nowMs,
@@ -1282,68 +1570,7 @@ app.post(
           wp.latitude !== null && wp.longitude !== null
       );
 
-      if (enforceGeofence) {
-        if (
-          !parsed.data.gps ||
-          latitude === null ||
-          longitude === null ||
-          accuracyMeters === null
-        ) {
-          throw new GeofenceBlockedError(
-            403,
-            'GPS_REQUIRED',
-            'A localização GPS é obrigatória para registar o ponto. Ative a localização do dispositivo e tente novamente.'
-          );
-        }
-
-        if (activeGeofencedWorkplaces.length === 0) {
-          throw new GeofenceBlockedError(
-            403,
-            'NO_GEOFENCED_WORKPLACE',
-            assignedWorkplaceIds.length > 0 || requestedTargetId
-              ? 'A obra selecionada ou atribuída está inativa ou sem coordenadas GPS configuradas. Contacte o administrador.'
-              : 'Nenhum local de trabalho ativo possui coordenadas GPS configuradas para validação de perímetro. Contacte o administrador.'
-          );
-        }
-
-        let bestInside: { wp: StoredWorkplaceDoc; distance: number } | null = null;
-        let nearest: { wp: StoredWorkplaceDoc; distance: number } | null = null;
-
-        for (const wp of activeGeofencedWorkplaces) {
-          const dist = calculateHaversineMeters(latitude, longitude, wp.latitude, wp.longitude);
-          if (!nearest || dist < nearest.distance) {
-            nearest = { wp, distance: dist };
-          }
-          if (dist <= wp.radiusMeters && (!bestInside || dist < bestInside.distance)) {
-            bestInside = { wp, distance: dist };
-          }
-        }
-
-        if (!bestInside) {
-          const nearestDistRounded = nearest ? Math.round(nearest.distance) : null;
-          throw new GeofenceBlockedError(
-            403,
-            'OUT_OF_GEOFENCE',
-            nearest
-              ? `Marcação bloqueada: encontra-se a ${nearestDistRounded} m de "${nearest.wp.name}", fora do raio autorizado de ${nearest.wp.radiusMeters} m.`
-              : 'Marcação bloqueada: localização fora das obras autorizadas.',
-            nearest
-              ? {
-                  nearestWorkplaceName: nearest.wp.name,
-                  distanceMeters: nearestDistRounded,
-                  allowedRadiusMeters: nearest.wp.radiusMeters,
-                }
-              : undefined
-          );
-        }
-
-        gpsStatus = 'VALIDADO_PERIMETRO';
-        geofenceStatus = 'DENTRO_PERIMETRO';
-        workplaceId = bestInside.wp.id;
-        workplaceName = bestInside.wp.name;
-        distanceMeters = Math.round(bestInside.distance);
-        geofenceRadiusMeters = bestInside.wp.radiusMeters;
-      } else if (parsed.data.gps && latitude !== null && longitude !== null) {
+      if (gpsValidation.gps && latitude !== null && longitude !== null) {
         let bestInside: { wp: StoredWorkplaceDoc; distance: number } | null = null;
         for (const wp of activeGeofencedWorkplaces) {
           const dist = calculateHaversineMeters(latitude, longitude, wp.latitude, wp.longitude);
@@ -1366,11 +1593,21 @@ app.post(
           if (requestedTargetId && activeWorkplaces[0]) {
             workplaceId = activeWorkplaces[0].id;
             workplaceName = activeWorkplaces[0].name;
+          } else if (activeWorkplaces.length === 1) {
+            workplaceId = activeWorkplaces[0].id;
+            workplaceName = activeWorkplaces[0].name;
           }
         }
-      } else if (requestedTargetId && activeWorkplaces[0]) {
-        workplaceId = activeWorkplaces[0].id;
-        workplaceName = activeWorkplaces[0].name;
+      } else {
+        gpsStatus = parsed.data.source === 'PWA' ? 'INDISPONIVEL' : 'DISPENSA_GPS';
+        geofenceStatus = 'SEM_PERIMETRO_ATIVO';
+        if (requestedTargetId && activeWorkplaces[0]) {
+          workplaceId = activeWorkplaces[0].id;
+          workplaceName = activeWorkplaces[0].name;
+        } else if (activeWorkplaces.length === 1) {
+          workplaceId = activeWorkplaces[0].id;
+          workplaceName = activeWorkplaces[0].name;
+        }
       }
     } catch (err) {
       if (err instanceof GeofenceBlockedError) {
@@ -1423,7 +1660,9 @@ app.post(
       );
     }
 
-    markTrackedPunchCompleted(parsed.data.companyId, decoded.uid, parsed.data.type, recordedAtIso);
+    if (PUSH_REMINDERS_FEATURE_ENABLED) {
+      markTrackedPunchCompleted(parsed.data.companyId, decoded.uid, parsed.data.type, recordedAtIso);
+    }
 
     res.json({
       companyId: parsed.data.companyId,
@@ -1890,6 +2129,7 @@ async function fetchUserProfileRest(
   active: boolean;
   accessDeleted: boolean;
   authMode: string | null;
+  revokedAtIso: string | null;
 } | null> {
   const res = await fetch(`${getFirestoreBaseUrl()}/users/${encodeURIComponent(uid)}`, {
     method: 'GET',
@@ -1906,6 +2146,7 @@ async function fetchUserProfileRest(
     active: Boolean(fields.active?.booleanValue),
     accessDeleted: Boolean(fields.accessDeleted?.booleanValue),
     authMode: fields.authMode?.stringValue ?? null,
+    revokedAtIso: fields.revokedAtIso?.stringValue ?? null,
   };
 }
 
@@ -2250,6 +2491,7 @@ async function runTrackedReminderSweep(): Promise<void> {
 }
 
 setInterval(() => {
+  if (!PUSH_REMINDERS_FEATURE_ENABLED) return;
   void runTrackedReminderSweep();
 }, 60_000);
 
@@ -2391,6 +2633,28 @@ app.post(
   '/api/push/sync-reminder-state',
   requireFirebaseAuth,
   async (req: AuthenticatedRequest, res: Response) => {
+    if (!PUSH_REMINDERS_FEATURE_ENABLED) {
+      res.json({
+        enabled: false,
+        disabled: true,
+        vapidConfigured: false,
+        graceMinutes: 15,
+        dailyReminderEnabled: false,
+        reminderMode: 'SHIFT_SCHEDULE',
+        hasAssignedSchedule: false,
+        scheduleName: null,
+        startTime: null,
+        endTime: null,
+        workDays: [],
+        hasEntradaToday: false,
+        hasSaidaToday: false,
+        overdueType: null,
+        subscriptionCount: 0,
+        staleSubscriptionCount: 0,
+      });
+      return;
+    }
+
     const parsed = pushCompanySchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Identificador de empresa inválido.' });
@@ -2582,6 +2846,25 @@ app.post(
   '/api/push/dispatch-company-reminders',
   requireFirebaseAuth,
   async (req: AuthenticatedRequest, res: Response) => {
+    if (!PUSH_REMINDERS_FEATURE_ENABLED) {
+      res.json({
+        companyPushEnabled: false,
+        disabled: true,
+        vapidConfigured: false,
+        activeDeviceCount: 0,
+        graceMinutes: 15,
+        lisbonTimeHHMM: getLisbonDateContext().timeHHMM,
+        lisbonDatePT: getLisbonDateContext().dateDisplayPT,
+        items: [],
+        employeesNotified: 0,
+        sentCount: 0,
+        failedCount: 0,
+        notifiedSubDocIds: [],
+        expiredSubDocIds: [],
+      });
+      return;
+    }
+
     const parsed = dispatchCompanyRemindersSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Parâmetros de envio de lembretes inválidos.' });
@@ -3810,4 +4093,6 @@ async function startServer(): Promise<void> {
   });
 }
 
-void startServer();
+if (process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test') {
+  void startServer();
+}

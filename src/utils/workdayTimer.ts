@@ -1,3 +1,4 @@
+import { SupportedLanguage } from '../i18n/translations';
 import { TimeEntryRecord } from '../types/domain';
 
 export type WorkdayLiveStatus = 'NAO_INICIADA' | 'EM_TRABALHO' | 'EM_PAUSA' | 'ENCERRADA';
@@ -22,22 +23,27 @@ export function formatElapsedHHMMSS(totalSeconds: number): string {
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
-export function getWorkdayLiveStatusLabel(status: WorkdayLiveStatus): string {
+export function getWorkdayLiveStatusLabel(
+  status: WorkdayLiveStatus,
+  language: SupportedLanguage = 'pt'
+): string {
+  const en = language === 'en';
   switch (status) {
     case 'NAO_INICIADA':
-      return 'Jornada não iniciada';
+      return en ? 'Shift not started' : 'Jornada não iniciada';
     case 'EM_TRABALHO':
-      return 'Em trabalho';
+      return en ? 'Working' : 'Em trabalho';
     case 'EM_PAUSA':
-      return 'Em pausa';
+      return en ? 'On break' : 'Em pausa';
     case 'ENCERRADA':
-      return 'Jornada encerrada';
+      return en ? 'Shift completed' : 'Jornada encerrada';
   }
 }
 
 export function computeLiveWorkdayState(
   entries: Array<Pick<TimeEntryRecord, 'type' | 'recordedAtIso' | 'workplaceId' | 'workplaceName'>>,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  language: SupportedLanguage = 'pt'
 ): LiveWorkdayState {
   const sorted = [...entries].sort((a, b) => a.recordedAtIso.localeCompare(b.recordedAtIso));
 
@@ -119,7 +125,7 @@ export function computeLiveWorkdayState(
 
   return {
     status,
-    statusLabel: getWorkdayLiveStatusLabel(status),
+    statusLabel: getWorkdayLiveStatusLabel(status, language),
     workedSeconds,
     pausedSeconds,
     formattedWorkedHHMMSS: formatElapsedHHMMSS(workedSeconds),

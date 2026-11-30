@@ -10,10 +10,29 @@ import {
 import { collection, doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { auth, db, getProvisioningAuth } from '../config/firebase';
 import { EmployeeRecord, UserRole } from '../types/domain';
+import { apiRequest, isApiBackendUnavailableError } from './api';
 import { recordAuditEntry } from './audit';
 import { applyCompensationRateUpdate } from './compensation';
 import type { CompensationRateRecord } from '../types/domain';
 import { mapFirebaseAuthError } from '../utils/firebaseAuthErrors';
+
+async function notifyBackendRevokeUser(
+  targetUid: string,
+  companyId: string,
+  disabled: boolean
+): Promise<void> {
+  if (!targetUid || targetUid.startsWith('pendente-')) return;
+  try {
+    await apiRequest('/api/auth/revoke-user', {
+      method: 'POST',
+      body: JSON.stringify({ targetUid, companyId, disabled }),
+    });
+  } catch (err) {
+    if (!isApiBackendUnavailableError(err)) {
+      console.warn('[LT7 Ponto] Falha ao sincronizar revogação de sessão no backend:', err);
+    }
+  }
+}
 
 export function normalizeEmployeeUsername(raw: string): string {
   return raw.trim().toLowerCase();
@@ -613,6 +632,7 @@ export async function toggleEmployeeAppAccess(params: {
 
   batch.update(doc(db, 'users', employee.uid), {
     active: nextAccessActive,
+    revokedAtIso: accessSuspendedAtIso,
     updatedAt: serverTimestamp(),
   });
 
@@ -636,6 +656,8 @@ export async function toggleEmployeeAppAccess(params: {
   }
 
   await batch.commit();
+
+  await notifyBackendRevokeUser(employee.uid, companyId, !nextAccessActive);
 
   await recordAuditEntry({
     companyId,
@@ -718,6 +740,8 @@ export async function deleteEmployeeAppAccess(params: {
   });
 
   await batch.commit();
+
+  await notifyBackendRevokeUser(revokedUid, companyId, true);
 
   await recordAuditEntry({
     companyId,
@@ -1164,6 +1188,8 @@ export async function reissueEmployeeCredentials(params: {
     });
 
     await batch.commit();
+
+    await notifyBackendRevokeUser(oldUid, companyId, true);
 
     await recordAuditEntry({
       companyId,

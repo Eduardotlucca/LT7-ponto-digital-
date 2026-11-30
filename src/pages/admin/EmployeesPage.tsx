@@ -19,18 +19,21 @@ import {
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { getCurrentLisbonDateKey } from '../../../shared/workdayEngine';
 import { EmployeeAccessModal } from '../../components/admin/EmployeeAccessModal';
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { apiRequest, isApiBackendUnavailableError } from '../../services/api';
 import { recordAuditEntry } from '../../services/audit';
 import { applyCompensationRateUpdate } from '../../services/compensation';
 import {
@@ -507,11 +510,78 @@ export function EmployeesPage() {
   const toggleStatus = async (emp: EmployeeRecord) => {
     if (!profile?.companyId) return;
     const nextStatus = emp.status === 'ATIVO' ? 'INATIVO' : 'ATIVO';
+    const nextActive = nextStatus === 'ATIVO';
+    const nowIso = new Date().toISOString();
+    const hasLinkedUid = Boolean(emp.uid && !emp.uid.startsWith('pendente-'));
+
     try {
-      await updateDoc(doc(db, 'employees', emp.id), {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'employees', emp.id), {
         status: nextStatus,
+        ...(hasLinkedUid
+          ? {
+              accessActive: nextActive,
+              accessSuspendedAtIso: nextActive ? null : nowIso,
+            }
+          : {}),
         updatedAt: serverTimestamp(),
       });
+
+      if (hasLinkedUid) {
+        const userRef = doc(db, 'users', emp.uid);
+        const userSnap = await getDoc(userRef);
+        if (userSnap.exists()) {
+          batch.update(userRef, {
+            active: nextActive,
+            revokedAtIso: nextActive ? null : nowIso,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        if (emp.username) {
+          const usernameRef = doc(db, 'appUsernames', normalizeEmployeeUsername(emp.username));
+          const usernameSnap = await getDoc(usernameRef);
+          if (usernameSnap.exists()) {
+            batch.update(usernameRef, {
+              active: nextActive,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+
+      await batch.commit();
+
+      if (hasLinkedUid) {
+        try {
+          await apiRequest('/api/auth/revoke-user', {
+            method: 'POST',
+            body: JSON.stringify({
+              targetUid: emp.uid,
+              companyId: profile.companyId,
+              disabled: !nextActive,
+            }),
+          });
+        } catch (revokeErr) {
+          if (!isApiBackendUnavailableError(revokeErr)) {
+            console.warn('[LT7 Ponto] Falha ao revogar sessão do colaborador:', revokeErr);
+          }
+        }
+      }
+
+      await recordAuditEntry({
+        companyId: profile.companyId,
+        actorUid: profile.uid,
+        actorRole: profile.role,
+        actorName: profile.fullName,
+        actorUsername: profile.username,
+        action: nextActive ? 'FUNCIONARIO_ACESSO_ATIVADO' : 'FUNCIONARIO_ACESSO_DESATIVADO',
+        targetCollection: 'employees',
+        targetId: emp.id,
+        summary: `Colaborador ${emp.fullName}${emp.username ? ` (@${emp.username})` : ''} marcado como ${nextStatus}.`,
+        adminUids: getAdminUids(),
+      }).catch(() => undefined);
+
       await loadEmployees();
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `employees/${emp.id}`);

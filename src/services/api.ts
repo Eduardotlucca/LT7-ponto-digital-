@@ -4,12 +4,14 @@ import { loadStoredImpersonationSession } from './impersonation';
 export class ApiError extends Error {
   status: number;
   code?: string;
+  retryAfterSeconds?: number;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, retryAfterSeconds?: number) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -125,7 +127,8 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
         ? payload.error
         : `Erro na comunicação com o servidor (${response.status}).`,
       response.status,
-      typeof payload.code === 'string' ? payload.code : undefined
+      typeof payload.code === 'string' ? payload.code : undefined,
+      typeof payload.retryAfterSeconds === 'number' ? payload.retryAfterSeconds : undefined
     );
   }
 

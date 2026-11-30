@@ -1,3 +1,4 @@
+import { SupportedLanguage } from '../i18n/translations';
 import { TimeEntryType, WorkplaceRecord } from '../types/domain';
 
 export const MAX_ALLOWED_GPS_ACCURACY_METERS = 30;
@@ -270,71 +271,106 @@ export async function queryGpsPermissionState(): Promise<{
   }
 }
 
-export function formatGpsUiStateLabel(state: GpsUiState): string {
+export function formatGpsUiStateLabel(
+  state: GpsUiState,
+  language: SupportedLanguage = 'pt'
+): string {
+  const en = language === 'en';
   switch (state) {
     case 'AWAITING_PERMISSION':
-      return 'Aguardando permissão';
+      return en ? 'Awaiting permission' : 'Aguardando permissão';
     case 'REQUESTING_PERMISSION':
-      return 'Solicitando localização';
+      return en ? 'Requesting location' : 'Solicitando localização';
     case 'CAPTURING_GPS':
-      return 'Capturando GPS';
+      return en ? 'Capturing GPS' : 'Capturando GPS';
     case 'LOCATION_OBTAINED':
-      return 'Localização obtida';
+      return en ? 'Location obtained' : 'Localização obtida';
     case 'LOW_ACCURACY':
-      return 'Precisão insuficiente';
+      return en ? 'Low accuracy' : 'Precisão insuficiente';
     case 'PERMISSION_DENIED':
-      return 'Permissão recusada';
+      return en ? 'Permission denied' : 'Permissão recusada';
     case 'LOCATION_ERROR':
-      return 'Erro de localização';
+      return en ? 'Location unavailable' : 'Erro de localização';
   }
 }
 
 export function buildGpsRecoveryInstructions(
   platform: ClientPlatformKind,
-  isIframe: boolean
+  isIframe: boolean,
+  language: SupportedLanguage = 'pt'
 ): {
   title: string;
   steps: string[];
   iframeNote: string | null;
 } {
+  const en = language === 'en';
   const iframeNote = isIframe
-    ? 'A aplicação está aberta dentro de uma janela incorporada (pré-visualização). Alguns navegadores bloqueiam o GPS em iframes: abra o endereço HTTPS oficial diretamente no navegador ou na PWA instalada.'
+    ? en
+      ? 'The app is open inside an embedded frame (preview). Some browsers block GPS inside iframes: open the official HTTPS address directly in your browser or installed PWA.'
+      : 'A aplicação está aberta dentro de uma janela incorporada (pré-visualização). Alguns navegadores bloqueiam o GPS em iframes: abra o endereço HTTPS oficial diretamente no navegador ou na PWA instalada.'
     : null;
 
   if (platform === 'IOS_SAFARI') {
     return {
-      title: 'Como ativar a localização no iPhone / Safari',
-      steps: [
-        'Verifique em Definições → Privacidade e Segurança → Serviços de Localização se a localização global está ativa.',
-        'Em Definições → Privacidade e Segurança → Serviços de Localização → Sites do Safari (ou na app instalada), selecione "Durante a utilização da aplicação" e ative "Localização Precisa".',
-        'No Safari, toque no ícone "AA" ou cadeado junto à barra de endereço → Definições do Website → Localização → Permitir.',
-        'Regresse a este ecrã e toque em "Tentar novamente".',
-      ],
+      title: en
+        ? 'How to enable location on iPhone / Safari'
+        : 'Como ativar a localização no iPhone / Safari',
+      steps: en
+        ? [
+            'Check Settings → Privacy & Security → Location Services to ensure global Location Services are enabled.',
+            'Under Settings → Privacy & Security → Location Services → Safari Websites (or the installed app), choose "While Using the App" and enable "Precise Location".',
+            'In Safari, tap the "AA" or lock icon next to the address bar → Website Settings → Location → Allow.',
+            'Return to this screen and try again.',
+          ]
+        : [
+            'Verifique em Definições → Privacidade e Segurança → Serviços de Localização se a localização global está ativa.',
+            'Em Definições → Privacidade e Segurança → Serviços de Localização → Sites do Safari (ou na app instalada), selecione "Durante a utilização da aplicação" e ative "Localização Precisa".',
+            'No Safari, toque no ícone "AA" ou cadeado junto à barra de endereço → Definições do Website → Localização → Permitir.',
+            'Regresse a este ecrã e toque em "Tentar novamente".',
+          ],
       iframeNote,
     };
   }
 
   if (platform === 'ANDROID_CHROME') {
     return {
-      title: 'Como ativar a localização no Android / Chrome',
-      steps: [
-        'Confirme na barra rápida do telemóvel ou em Definições → Localização que o GPS do dispositivo está ligado (com Precisão de Localização Google ativada).',
-        'No Chrome, toque no ícone de cadeado/definições junto ao endereço HTTPS → Permissões → Localização → Permitir (e ative "Usar localização precisa").',
-        'Se estiver na PWA instalada, mantenha o dedo no ícone da app → Informações da app → Permissões → Localização → Permitir durante a utilização.',
-        'Regresse ao LT7 Ponto Digital e toque em "Tentar novamente".',
-      ],
+      title: en
+        ? 'How to enable location on Android / Chrome'
+        : 'Como ativar a localização no Android / Chrome',
+      steps: en
+        ? [
+            'Confirm in quick settings or Settings → Location that device GPS is enabled (with Google Location Accuracy turned on).',
+            'In Chrome, tap the lock/settings icon next to the HTTPS address → Permissions → Location → Allow (and enable "Use precise location").',
+            'If using the installed PWA, press and hold the app icon → App info → Permissions → Location → Allow only while using the app.',
+            'Return to LT7 Digital Timeclock and try again.',
+          ]
+        : [
+            'Confirme na barra rápida do telemóvel ou em Definições → Localização que o GPS do dispositivo está ligado (com Precisão de Localização Google ativada).',
+            'No Chrome, toque no ícone de cadeado/definições junto ao endereço HTTPS → Permissões → Localização → Permitir (e ative "Usar localização precisa").',
+            'Se estiver na PWA instalada, mantenha o dedo no ícone da app → Informações da app → Permissões → Localização → Permitir durante a utilização.',
+            'Regresse ao LT7 Ponto Digital e toque em "Tentar novamente".',
+          ],
       iframeNote,
     };
   }
 
   return {
-    title: 'Como autorizar a localização no navegador',
-    steps: [
-      'Clique no ícone de cadeado ou definições à esquerda do endereço HTTPS na barra do navegador.',
-      'Localize a permissão "Localização" e altere para "Permitir" (ativando localização precisa se disponível).',
-      'Confirme também que os serviços de localização do sistema operativo (Windows / macOS) estão ativos.',
-      'Clique em "Tentar novamente" abaixo sem precisar de recarregar os seus dados.',
-    ],
+    title: en
+      ? 'How to allow location in your browser'
+      : 'Como autorizar a localização no navegador',
+    steps: en
+      ? [
+          'Click the lock or settings icon to the left of the HTTPS address in your browser bar.',
+          'Find the "Location" permission and switch it to "Allow" (enabling precise location if available).',
+          'Also confirm that your operating system location services (Windows / macOS) are turned on.',
+          'Try again without needing to reload your data.',
+        ]
+      : [
+          'Clique no ícone de cadeado ou definições à esquerda do endereço HTTPS na barra do navegador.',
+          'Localize a permissão "Localização" e altere para "Permitir" (ativando localização precisa se disponível).',
+          'Confirme também que os serviços de localização do sistema operativo (Windows / macOS) estão ativos.',
+          'Clique em "Tentar novamente" abaixo sem precisar de recarregar os seus dados.',
+        ],
     iframeNote,
   };
 }
@@ -386,16 +422,21 @@ function validatePositionCoords(position: GeolocationPosition): GpsCaptureResult
 
 export function mapGeolocationPositionError(
   err: Pick<GeolocationPositionError, 'code' | 'message'>,
-  context: { isIframe: boolean; permissionState: GpsPermissionState }
+  context: { isIframe: boolean; permissionState: GpsPermissionState; language?: SupportedLanguage }
 ): GpsCaptureError {
+  const en = context.language === 'en';
   // Códigos padrão W3C: 1 = PERMISSION_DENIED, 2 = POSITION_UNAVAILABLE, 3 = TIMEOUT
   if (err.code === 1) {
     const iframeHint = context.isIframe
-      ? ' O navegador ou janela incorporada bloqueou o acesso à localização.'
+      ? en
+        ? ' The browser or embedded window blocked location access.'
+        : ' O navegador ou janela incorporada bloqueou o acesso à localização.'
       : '';
     return new GpsCaptureError(
       'PERMISSION_DENIED',
-      `Permissão de localização recusada ou bloqueada pelo navegador.${iframeHint} Autorize a localização precisa nas definições e tente novamente.`,
+      en
+        ? `Location permission was denied or blocked by the browser.${iframeHint} Allow precise location in settings and try again.`
+        : `Permissão de localização recusada ou bloqueada pelo navegador.${iframeHint} Autorize a localização precisa nas definições e tente novamente.`,
       {
         isIframeContext: context.isIframe,
         permissionState: 'denied',
@@ -406,7 +447,9 @@ export function mapGeolocationPositionError(
   if (err.code === 2) {
     return new GpsCaptureError(
       'POSITION_UNAVAILABLE',
-      'Não foi possível determinar a sua posição GPS. Verifique se a localização do dispositivo está ativada e tente novamente.',
+      en
+        ? 'Unable to determine your GPS position. Check that device location is enabled and try again.'
+        : 'Não foi possível determinar a sua posição GPS. Verifique se a localização do dispositivo está ativada e tente novamente.',
       {
         isIframeContext: context.isIframe,
         permissionState: context.permissionState,
@@ -417,7 +460,9 @@ export function mapGeolocationPositionError(
   if (err.code === 3) {
     return new GpsCaptureError(
       'TIMEOUT',
-      'Tempo esgotado (15 s) ao aguardar leitura GPS de alta precisão. Aproxime-se de uma janela ou zona aberta e tente novamente.',
+      en
+        ? 'Timed out (15 s) while waiting for a high-accuracy GPS reading. Move near a window or open area and try again.'
+        : 'Tempo esgotado (15 s) ao aguardar leitura GPS de alta precisão. Aproxime-se de uma janela ou zona aberta e tente novamente.',
       {
         isIframeContext: context.isIframe,
         permissionState: context.permissionState,
@@ -427,7 +472,9 @@ export function mapGeolocationPositionError(
 
   return new GpsCaptureError(
     'POSITION_UNAVAILABLE',
-    'Não foi possível obter a localização GPS do dispositivo.',
+    en
+      ? 'Could not retrieve the device GPS location.'
+      : 'Não foi possível obter a localização GPS do dispositivo.',
     {
       isIframeContext: context.isIframe,
       permissionState: context.permissionState,
@@ -571,6 +618,53 @@ export async function captureCurrentGpsPosition(
   }
 }
 
+export interface SilentGpsCaptureOutcome {
+  gps: GpsCaptureResult | null;
+  permissionState: GpsPermissionState;
+  errorCode: GpsErrorCode | null;
+}
+
+/**
+ * Captura pontual e não bloqueante para batidas de ponto:
+ * - Se permissão já estiver 'granted', captura silenciosamente sem diálogos adicionais.
+ * - Se estiver 'prompt', solicita uma única vez no momento da batida.
+ * - Se estiver 'denied', 'unsupported' ou insegura (ou se falhar/timeout), devolve gps: null sem bloquear o ponto.
+ * Nunca utiliza watchPosition().
+ */
+export async function tryCaptureGpsSilently(options?: {
+  timeoutMs?: number;
+}): Promise<SilentGpsCaptureOutcome> {
+  if (!isGeolocationSupported()) {
+    return { gps: null, permissionState: 'unsupported', errorCode: 'UNSUPPORTED' };
+  }
+  if (!isSecureGeolocationContext()) {
+    return { gps: null, permissionState: 'denied', errorCode: 'INSECURE_CONTEXT' };
+  }
+
+  const { state: browserState } = await queryGpsPermissionState();
+  const effectiveState = resolveEffectiveGpsPermissionState(browserState);
+
+  if (effectiveState === 'denied') {
+    return { gps: null, permissionState: 'denied', errorCode: 'PERMISSION_DENIED' };
+  }
+
+  try {
+    const gps = await captureCurrentGpsPosition({
+      timeoutMs: options?.timeoutMs ?? DEFAULT_GPS_TIMEOUT_MS,
+    });
+    return { gps, permissionState: 'granted', errorCode: null };
+  } catch (err) {
+    if (err instanceof GpsCaptureError) {
+      return {
+        gps: null,
+        permissionState: err.permissionState ?? (err.code === 'PERMISSION_DENIED' ? 'denied' : effectiveState),
+        errorCode: err.code,
+      };
+    }
+    return { gps: null, permissionState: effectiveState, errorCode: 'POSITION_UNAVAILABLE' };
+  }
+}
+
 export function evaluateGeofenceLocally(
   gps: GpsCaptureResult,
   workplaces: WorkplaceRecord[],
@@ -681,19 +775,35 @@ export function getAllowedNextEntryTypes(lastTodayType: TimeEntryType | null): T
   }
 }
 
-export function getSequenceGuidanceLabel(lastTodayType: TimeEntryType | null): string {
+export function getSequenceGuidanceLabel(
+  lastTodayType: TimeEntryType | null,
+  language: SupportedLanguage = 'pt'
+): string {
+  const en = language === 'en';
   switch (lastTodayType) {
     case null:
-      return 'Sem marcações hoje. Registe a Entrada para iniciar a jornada.';
+      return en
+        ? 'No entries today. Tap Clock In to start your shift.'
+        : 'Sem marcações hoje. Registe a Entrada para iniciar a jornada.';
     case 'ENTRADA':
-      return 'Jornada em curso. Pode iniciar intervalo, transferir de obra ou registar Saída.';
+      return en
+        ? 'Shift in progress. You can record a Break or Clock Out.'
+        : 'Jornada em curso. Pode iniciar intervalo ou registar Saída.';
     case 'PAUSA_INICIO':
-      return 'Em intervalo. Próxima ação válida: Fim do intervalo.';
+      return en
+        ? 'On break. Next valid action: Break Return.'
+        : 'Em intervalo. Próxima ação válida: Retorno.';
     case 'PAUSA_FIM':
-      return 'Intervalo concluído. Pode iniciar novo intervalo, transferir de obra ou registar Saída.';
+      return en
+        ? 'Break completed. You can start another break or Clock Out.'
+        : 'Intervalo concluído. Pode iniciar novo intervalo ou registar Saída.';
     case 'TRANSFERENCIA_OBRA':
-      return 'Transferência registada. Continua em jornada ativa na nova obra.';
+      return en
+        ? 'Transfer recorded. Active shift continues at the new site.'
+        : 'Transferência registada. Continua em jornada ativa na nova obra.';
     case 'SAIDA':
-      return 'Turno anterior concluído. Pode registar uma nova Entrada se iniciar outro turno.';
+      return en
+        ? 'Previous shift completed. You can tap Clock In to start another shift.'
+        : 'Turno anterior concluído. Pode registar uma nova Entrada se iniciar outro turno.';
   }
 }

@@ -13,6 +13,7 @@ import { collection, getDocs, onSnapshot, query, where } from 'firebase/firestor
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import {
   EmployeeRecord,
   OccurrenceRecord,
@@ -30,6 +31,7 @@ import {
 
 export function AdminDashboardPage() {
   const { profile, company } = useAuth();
+  const { language, t, tx } = useLanguage();
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
   const [entries, setEntries] = useState<TimeEntryRecord[]>([]);
@@ -104,9 +106,7 @@ export function AdminDashboardPage() {
           .sort((a, b) => b.recordedAtIso.localeCompare(a.recordedAtIso));
         setEntries(liveEntries);
       },
-      () => {
-        // O carregamento inicial por loadOverview mantém o fallback caso ocorra erro transitório
-      }
+      () => undefined
     );
 
     return () => unsubscribe();
@@ -118,8 +118,11 @@ export function AdminDashboardPage() {
   return (
     <div>
       <PageHeader
-        title="Dashboard"
-        subtitle={`${company?.name ?? 'Empresa'} · Ambiente isolado multiempresa (Europe/Lisbon)`}
+        title={t('admin.dashboard.title')}
+        subtitle={`${company?.name ?? tx('Empresa', 'Company')} · ${tx(
+          'Ambiente isolado multiempresa (Europe/Lisbon)',
+          'Isolated multi-company environment (Europe/Lisbon)'
+        )}`}
         actions={
           <>
             <button
@@ -128,13 +131,13 @@ export function AdminDashboardPage() {
               className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>Atualizar</span>
+              <span>{t('app.refresh')}</span>
             </button>
             <Link
               to="/admin/funcionarios"
               className="inline-flex min-h-[40px] items-center rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
             >
-              Gerir funcionários
+              {tx('Gerir funcionários', 'Manage employees')}
             </Link>
           </>
         }
@@ -143,73 +146,83 @@ export function AdminDashboardPage() {
       {loading ? (
         <div className="flex items-center gap-2 text-sm text-slate-500">
           <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-          <span>A carregar indicadores da empresa...</span>
+          <span>{tx('A carregar indicadores da empresa...', 'Loading company metrics...')}</span>
         </div>
       ) : (
         <div className="space-y-8">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-2xl border border-slate-200 bg-white p-5">
               <div className="flex items-center justify-between text-slate-500">
-                <span className="text-xs font-semibold">Funcionários ativos</span>
+                <span className="text-xs font-semibold">{t('admin.dashboard.employeesCard')}</span>
                 <Users className="h-4 w-4 text-indigo-600" />
               </div>
               <p className="mt-3 text-3xl font-bold text-slate-900 tabular-nums">
                 {activeEmployees}
               </p>
-              <p className="mt-1 text-xs text-slate-500">{employees.length} registados no total</p>
+              <p className="mt-1 text-xs text-slate-500">
+                {tx(`${employees.length} registados no total`, `${employees.length} registered total`)}
+              </p>
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-5">
               <div className="flex items-center justify-between text-slate-500">
-                <span className="text-xs font-semibold">Obras e locais</span>
+                <span className="text-xs font-semibold">{t('admin.dashboard.workplacesCard')}</span>
                 <MapPin className="h-4 w-4 text-indigo-600" />
               </div>
               <p className="mt-3 text-3xl font-bold text-slate-900 tabular-nums">
                 {workplaces.length}
               </p>
-              <p className="mt-1 text-xs text-slate-500">Perímetros GPS configuráveis</p>
+              <p className="mt-1 text-xs text-slate-500">
+                {tx('Perímetros GPS configuráveis', 'Configurable GPS perimeters')}
+              </p>
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-5">
               <div className="flex items-center justify-between text-slate-500">
-                <span className="text-xs font-semibold">Registos de ponto</span>
+                <span className="text-xs font-semibold">{t('admin.dashboard.entriesCard')}</span>
                 <Clock className="h-4 w-4 text-emerald-600" />
               </div>
               <p className="mt-3 text-3xl font-bold text-slate-900 tabular-nums">
                 {entries.length}
               </p>
-              <p className="mt-1 text-xs text-slate-500">Marcações imutáveis</p>
+              <p className="mt-1 text-xs text-slate-500">
+                {tx('Marcações imutáveis', 'Immutable records')}
+              </p>
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-5">
               <div className="flex items-center justify-between text-slate-500">
-                <span className="text-xs font-semibold">Ocorrências pendentes</span>
+                <span className="text-xs font-semibold">{t('admin.dashboard.occurrencesCard')}</span>
                 <AlertTriangle className="h-4 w-4 text-amber-600" />
               </div>
               <p className="mt-3 text-3xl font-bold text-slate-900 tabular-nums">
                 {pendingOccurrences}
               </p>
-              <p className="mt-1 text-xs text-slate-500">A aguardar validação</p>
+              <p className="mt-1 text-xs text-slate-500">
+                {tx('A aguardar validação', 'Awaiting review')}
+              </p>
             </div>
           </div>
 
           <section className="rounded-2xl border border-slate-200 bg-white">
             <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
-              <h2 className="text-sm font-bold text-slate-900">Últimos registos de ponto</h2>
+              <h2 className="text-sm font-bold text-slate-900">
+                {t('admin.dashboard.recentEntries')}
+              </h2>
               <Link
                 to="/admin/registos"
                 className="text-xs font-semibold text-indigo-600 hover:text-indigo-700"
               >
-                Ver histórico completo
+                {t('admin.dashboard.viewHistory')}
               </Link>
             </div>
             {entries.length === 0 ? (
               <div className="p-8 text-center">
                 <p className="text-sm font-medium text-slate-700">
-                  Ainda não existem marcações registadas nesta empresa.
+                  {t('admin.dashboard.noEntries')}
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  As marcações efetuadas pelos colaboradores na PWA aparecerão aqui em tempo real.
+                  {t('admin.dashboard.noEntriesHint')}
                 </p>
               </div>
             ) : (
@@ -217,11 +230,11 @@ export function AdminDashboardPage() {
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500">
                     <tr>
-                      <th className="px-6 py-3">Funcionário</th>
-                      <th className="px-6 py-3">Tipo</th>
-                      <th className="px-6 py-3">Data e Hora (24h)</th>
-                      <th className="px-6 py-3">Localização GPS</th>
-                      <th className="px-6 py-3 text-right">Mapa</th>
+                      <th className="px-6 py-3">{tx('Funcionário', 'Employee')}</th>
+                      <th className="px-6 py-3">{tx('Tipo', 'Type')}</th>
+                      <th className="px-6 py-3">{tx('Data e Hora (24h)', 'Date & Time (24h)')}</th>
+                      <th className="px-6 py-3">{tx('Localização GPS', 'GPS Location')}</th>
+                      <th className="px-6 py-3 text-right">{tx('Mapa', 'Map')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -235,23 +248,24 @@ export function AdminDashboardPage() {
                             {entry.employeeName}
                           </td>
                           <td className="px-6 py-3.5 text-slate-700">
-                            {formatTimeEntryLabel(entry.type)}
+                            {formatTimeEntryLabel(entry.type, language)}
                           </td>
                           <td className="px-6 py-3.5 font-mono text-xs text-slate-600 tabular-nums">
-                            {formatDateTimePT(entry.recordedAtIso)}
+                            {formatDateTimePT(entry.recordedAtIso, language)}
                           </td>
                           <td className="px-6 py-3.5 text-xs text-slate-600 tabular-nums">
                             <p className="font-medium text-slate-800">
                               {formatGpsStatusLabel(
                                 entry.gpsStatus,
                                 entry.workplaceName,
-                                entry.distanceMeters
+                                entry.distanceMeters,
+                                language
                               )}
                             </p>
                             <p className="mt-0.5 font-mono text-[11px] text-slate-500">
                               {hasCoords
                                 ? `${formatCoordinatesPT(entry.latitude, entry.longitude)}${typeof entry.accuracyMeters === 'number' ? ` · ±${entry.accuracyMeters} m` : ''}`
-                                : 'Sem coordenadas GPS'}
+                                : tx('Sem coordenadas GPS', 'No GPS coordinates')}
                             </p>
                           </td>
                           <td className="px-6 py-3.5 text-right">
@@ -262,7 +276,7 @@ export function AdminDashboardPage() {
                                   className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                                 >
                                   <MapPin className="h-3.5 w-3.5 text-indigo-600" />
-                                  <span>Ver no mapa</span>
+                                  <span>{tx('Ver no mapa', 'View on map')}</span>
                                 </Link>
                                 {googleMapsUrl && (
                                   <a
@@ -287,33 +301,6 @@ export function AdminDashboardPage() {
                 </table>
               </div>
             )}
-          </section>
-
-          <section className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-5 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">
-                Lembretes Push PWA por esquecimento de ponto
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-                {company?.pushRemindersEnabled === false
-                  ? 'Lembretes automáticos desativados nas configurações da empresa.'
-                  : `Lembretes automáticos ativos após ${company?.reminderGraceMinutes ?? 15} minutos de atraso (horário Europe/Lisbon).`}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Link
-                to="/admin/registos"
-                className="inline-flex min-h-[40px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                Verificar marcações em falta
-              </Link>
-              <Link
-                to="/admin/configuracoes"
-                className="inline-flex min-h-[40px] items-center rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-              >
-                Configurar lembretes
-              </Link>
-            </div>
           </section>
         </div>
       )}

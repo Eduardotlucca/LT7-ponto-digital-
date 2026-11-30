@@ -87,6 +87,7 @@ export interface UserProfileRecord {
   lastLoginAtIso?: string | null;
   accessDeleted?: boolean;
   revokedAtIso?: string | null;
+  preferredLanguage?: 'pt' | 'en';
   createdAt?: unknown;
   updatedAt?: unknown;
 }

@@ -61,18 +61,8 @@ export function validateSubmittedPunchGps(params: {
   previousUsages?: PreviousGpsUsage[];
 }): PunchGpsValidationResult {
   const nowMs = params.nowMs ?? Date.now();
-  const mustHaveGps = params.source === 'PWA' || params.requireGps;
 
   if (!params.gps) {
-    if (mustHaveGps) {
-      return {
-        ok: false,
-        statusCode: 403,
-        code: 'GPS_REQUIRED',
-        error:
-          'A localização GPS é obrigatória para registar o ponto. Ative a localização do dispositivo e tente novamente.',
-      };
-    }
     return { ok: true, gps: null };
   }
 
@@ -167,15 +157,6 @@ export function validateSubmittedPunchGps(params: {
         };
       }
     }
-  }
-
-  if (normalizedAcc > params.maxAccuracyMeters) {
-    return {
-      ok: false,
-      statusCode: 403,
-      code: 'GPS_LOW_ACCURACY',
-      error: `Precisão GPS insuficiente (±${normalizedAcc} m; limite máximo permitido: ±${params.maxAccuracyMeters} m). Solicite uma nova captura em zona aberta.`,
-    };
   }
 
   return {

@@ -5,12 +5,14 @@ import { PageHeader } from '../../components/common/PageHeader';
 import { SidebarAvatar } from '../../components/common/SidebarAvatar';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
 import { OperationType } from '../../types/domain';
 import { formatCurrencyEUR } from '../../utils/formatters';
 
 export function CompanySettingsPage() {
   const { profile, company, refreshSession } = useAuth();
+  const { tx } = useLanguage();
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
   const [postalCode, setPostalCode] = useState('');
@@ -20,8 +22,6 @@ export function CompanySettingsPage() {
   const [overtimeHourlyRateEur, setOvertimeHourlyRateEur] = useState('12.75');
   const [requireGpsOnClock, setRequireGpsOnClock] = useState(true);
   const [maxGpsAccuracyMeters, setMaxGpsAccuracyMeters] = useState('30');
-  const [pushRemindersEnabled, setPushRemindersEnabled] = useState(true);
-  const [reminderGraceMinutes, setReminderGraceMinutes] = useState('15');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,8 +47,6 @@ export function CompanySettingsPage() {
       );
       setRequireGpsOnClock(company.requireGpsOnClock);
       setMaxGpsAccuracyMeters(String(company.maxGpsAccuracyMeters ?? 30));
-      setPushRemindersEnabled(company.pushRemindersEnabled ?? true);
-      setReminderGraceMinutes(String(company.reminderGraceMinutes ?? 15));
     }
   }, [company]);
 
@@ -61,7 +59,12 @@ export function CompanySettingsPage() {
     const parsedNormalRate = Number(normalHourlyRateEur.replace(',', '.'));
     const parsedOvertimeRate = Number(overtimeHourlyRateEur.replace(',', '.'));
     if (!Number.isFinite(parsedNormalRate) || parsedNormalRate < 0 || parsedNormalRate > 5000) {
-      setError('O valor da hora normal deve situar-se entre 0,00 € e 5 000,00 €.');
+      setError(
+        tx(
+          'O valor da hora normal deve situar-se entre 0,00 € e 5 000,00 €.',
+          'The regular hourly rate must be between €0.00 and €5,000.00.'
+        )
+      );
       return;
     }
     if (
@@ -69,7 +72,12 @@ export function CompanySettingsPage() {
       parsedOvertimeRate < 0 ||
       parsedOvertimeRate > 5000
     ) {
-      setError('O valor da hora extra deve situar-se entre 0,00 € e 5 000,00 €.');
+      setError(
+        tx(
+          'O valor da hora extra deve situar-se entre 0,00 € e 5 000,00 €.',
+          'The overtime hourly rate must be between €0.00 and €5,000.00.'
+        )
+      );
       return;
     }
 
@@ -82,10 +90,6 @@ export function CompanySettingsPage() {
         2000,
         Math.max(5, Math.round(Number(maxGpsAccuracyMeters) || 30))
       );
-      const clampedReminderGrace = Math.min(
-        120,
-        Math.max(5, Math.round(Number(reminderGraceMinutes) || 15))
-      );
       await updateDoc(doc(db, 'companies', profile.companyId), {
         phone: phone.trim(),
         address: address.trim(),
@@ -96,8 +100,6 @@ export function CompanySettingsPage() {
         overtimeHourlyRateEur: roundedOvertimeRate,
         requireGpsOnClock,
         maxGpsAccuracyMeters: clampedAccuracy,
-        pushRemindersEnabled,
-        reminderGraceMinutes: clampedReminderGrace,
         updatedAt: serverTimestamp(),
       });
 
@@ -105,6 +107,8 @@ export function CompanySettingsPage() {
         companyId: profile.companyId,
         actorUid: profile.uid,
         actorRole: profile.role,
+        actorName: profile.fullName,
+        actorUsername: profile.username,
         action: 'EMPRESA_CONFIGURACAO_ATUALIZADA',
         targetCollection: 'companies',
         targetId: profile.companyId,
@@ -128,8 +132,11 @@ export function CompanySettingsPage() {
   return (
     <div>
       <PageHeader
-        title="Configurações da empresa"
-        subtitle="Dados fiscais, valorização de horas normais/extras em EUR e regras de geofencing da organização."
+        title={tx('Configurações da empresa', 'Company settings')}
+        subtitle={tx(
+          'Dados fiscais, valorização de horas normais/extras em EUR e regras informativas de geolocalização.',
+          'Fiscal details, regular/overtime hourly rates in EUR, and informational geolocation rules.'
+        )}
       />
 
       <form
@@ -145,23 +152,29 @@ export function CompanySettingsPage() {
         <div className="flex items-center gap-3.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
           <SidebarAvatar
             src={company?.logoUrl}
-            alt={company?.name ?? 'Logo da empresa'}
+            alt={company?.name ?? tx('Logo da empresa', 'Company logo')}
             fallbackLabel={company?.name}
             kind="company"
             size="lg"
           />
           <div className="min-w-0">
-            <p className="text-xs font-bold text-slate-900">{company?.name ?? 'Empresa'}</p>
+            <p className="text-xs font-bold text-slate-900">
+              {company?.name ?? tx('Empresa', 'Company')}
+            </p>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              Logótipo exibido na barra lateral da empresa (definido pelo Superadmin na gestão de
-              empresas).
+              {tx(
+                'Logótipo exibido na barra lateral da empresa (definido pelo Superadmin na gestão de empresas).',
+                'Logo displayed on the company sidebar (configured by Superadmin in company management).'
+              )}
             </p>
           </div>
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
-            <label className="text-xs font-semibold text-slate-600">Denominação social</label>
+            <label className="text-xs font-semibold text-slate-600">
+              {tx('Denominação social', 'Company legal name')}
+            </label>
             <input
               disabled
               value={company?.name ?? ''}
@@ -169,7 +182,7 @@ export function CompanySettingsPage() {
             />
           </div>
           <div>
-            <label className="text-xs font-semibold text-slate-600">NIF</label>
+            <label className="text-xs font-semibold text-slate-600">{tx('NIF', 'Tax ID')}</label>
             <input
               disabled
               value={company?.nif ?? ''}
@@ -180,7 +193,9 @@ export function CompanySettingsPage() {
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
-            <label className="text-xs font-semibold text-slate-700">Telefone / Telemóvel</label>
+            <label className="text-xs font-semibold text-slate-700">
+              {tx('Telefone / Telemóvel', 'Phone / Mobile')}
+            </label>
             <input
               required
               value={phone}
@@ -190,7 +205,7 @@ export function CompanySettingsPage() {
           </div>
           <div>
             <label className="text-xs font-semibold text-slate-700">
-              Tolerância de atraso (min)
+              {tx('Tolerância de atraso (min)', 'Late tolerance (min)')}
             </label>
             <input
               required
@@ -205,7 +220,9 @@ export function CompanySettingsPage() {
         </div>
 
         <div>
-          <label className="text-xs font-semibold text-slate-700">Morada</label>
+          <label className="text-xs font-semibold text-slate-700">
+            {tx('Morada', 'Address')}
+          </label>
           <input
             required
             value={address}
@@ -216,7 +233,9 @@ export function CompanySettingsPage() {
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
-            <label className="text-xs font-semibold text-slate-700">Código postal</label>
+            <label className="text-xs font-semibold text-slate-700">
+              {tx('Código postal', 'Postal code')}
+            </label>
             <input
               required
               value={postalCode}
@@ -225,7 +244,9 @@ export function CompanySettingsPage() {
             />
           </div>
           <div>
-            <label className="text-xs font-semibold text-slate-700">Localidade</label>
+            <label className="text-xs font-semibold text-slate-700">
+              {tx('Localidade', 'City')}
+            </label>
             <input
               required
               value={city}
@@ -239,17 +260,22 @@ export function CompanySettingsPage() {
           <div className="flex items-center gap-2">
             <Euro className="h-4 w-4 text-indigo-600" />
             <h2 className="text-sm font-bold text-slate-900">
-              Valor de horas normais e horas extras (EUR €)
+              {tx(
+                'Valor de horas normais e horas extras (EUR €)',
+                'Regular & overtime hourly rates (EUR €)'
+              )}
             </h2>
           </div>
           <p className="text-xs text-slate-600">
-            Estes valores por hora definidos pela empresa são utilizados no apuramento mensal e nos
-            relatórios em PDF.
+            {tx(
+              'Estes valores por hora definidos pela empresa são utilizados no apuramento mensal e nos relatórios em PDF.',
+              'These hourly rates set by the company are used in monthly payroll calculation and PDF reports.'
+            )}
           </p>
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <label className="text-xs font-semibold text-slate-700">
-                Valor hora normal (€ / hora)
+                {tx('Valor hora normal (€ / hora)', 'Regular hourly rate (€ / hour)')}
               </label>
               <input
                 required
@@ -264,7 +290,7 @@ export function CompanySettingsPage() {
             </div>
             <div>
               <label className="text-xs font-semibold text-slate-700">
-                Valor hora extra (€ / hora)
+                {tx('Valor hora extra (€ / hora)', 'Overtime hourly rate (€ / hour)')}
               </label>
               <input
                 required
@@ -290,18 +316,23 @@ export function CompanySettingsPage() {
             />
             <div>
               <p className="text-sm font-semibold text-slate-900">
-                Exigir validação GPS e perímetro (geofencing) ao bater ponto
+                {tx(
+                  'Registar referência GPS e perímetro ao bater ponto',
+                  'Record GPS reference and perimeter on clock-in'
+                )}
               </p>
               <p className="text-xs text-slate-500">
-                Bloqueia marcações fora dos locais de trabalho autorizados ou quando o sinal GPS
-                estiver indisponível.
+                {tx(
+                  'Quando autorizado no dispositivo, regista as coordenadas e calcula a distância informativa até ao local de trabalho, sem impedir a marcação de ponto.',
+                  'When authorized on the device, logs coordinates and computes informational distance to the workplace without blocking clock-ins.'
+                )}
               </p>
             </div>
           </label>
 
           <div className="border-t border-slate-100 pt-3">
             <label className="text-xs font-semibold text-slate-700">
-              Precisão máxima aceite do sinal GPS (metros)
+              {tx('Referência de precisão GPS (metros)', 'GPS accuracy reference (meters)')}
             </label>
             <input
               required
@@ -313,48 +344,10 @@ export function CompanySettingsPage() {
               className="mt-1 w-full max-w-[200px] rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums outline-none focus:border-indigo-500"
             />
             <p className="mt-1 text-[11px] text-slate-500">
-              Valor inicial recomendado: 30 m. Leituras com margem de erro superior ao limite
-              definido (5 m a 2000 m) são recusadas para garantir localização validada.
-            </p>
-          </div>
-        </div>
-
-        <div className="space-y-3 rounded-xl border border-slate-200 p-4">
-          <label className="flex cursor-pointer items-start gap-3">
-            <input
-              type="checkbox"
-              checked={pushRemindersEnabled}
-              onChange={(e) => setPushRemindersEnabled(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
-            />
-            <div>
-              <p className="text-sm font-semibold text-slate-900">
-                Enviar lembretes Push PWA por esquecimento de marcação
-              </p>
-              <p className="text-xs text-slate-500">
-                Notifica automaticamente os colaboradores no telemóvel ou computador se
-                ultrapassarem a hora de entrada ou saída sem registo.
-              </p>
-            </div>
-          </label>
-
-          <div className="border-t border-slate-100 pt-3">
-            <label className="text-xs font-semibold text-slate-700">
-              Tolerância após hora prevista antes do lembrete (minutos)
-            </label>
-            <input
-              required
-              type="number"
-              min={5}
-              max={120}
-              value={reminderGraceMinutes}
-              onChange={(e) => setReminderGraceMinutes(e.target.value)}
-              className="mt-1 w-full max-w-[200px] rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums outline-none focus:border-indigo-500"
-            />
-            <p className="mt-1 text-[11px] text-slate-500">
-              Intervalo de carência (5 a 120 minutos) em Europe/Lisbon antes de disparar o aviso de
-              ponto em falta. Colaboradores sem turno atribuído podem também definir lembretes
-              diários personalizados na PWA.
+              {tx(
+                'Valor de referência recomendado: 30 m (5 m a 2000 m) para classificação informativa nos registos.',
+                'Recommended reference: 30 m (5 m to 2000 m) for informational status classification on time entries.'
+              )}
             </p>
           </div>
         </div>
@@ -362,7 +355,9 @@ export function CompanySettingsPage() {
         {saved && (
           <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
             <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-            <span>Configurações da empresa atualizadas.</span>
+            <span>
+              {tx('Configurações da empresa atualizadas.', 'Company settings updated.')}
+            </span>
           </div>
         )}
 
@@ -372,7 +367,7 @@ export function CompanySettingsPage() {
           className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
         >
           {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-          <span>Guardar alterações</span>
+          <span>{tx('Guardar alterações', 'Save changes')}</span>
         </button>
       </form>
     </div>

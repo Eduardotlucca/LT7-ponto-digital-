@@ -180,7 +180,7 @@ service cloud.firestore {
 
     function isValidUser(data, targetUid) {
       return data.keys().hasAll(['uid', 'fullName', 'email', 'role', 'active', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'fullName', 'email', 'username', 'authEmail', 'authMode', 'phone', 'role', 'companyId', 'jobTitle', 'active', 'forcePasswordChange', 'createdByUid', 'lastLoginAtIso', 'accessDeleted', 'revokedAtIso', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'username', 'authEmail', 'authMode', 'phone', 'role', 'companyId', 'jobTitle', 'active', 'forcePasswordChange', 'createdByUid', 'lastLoginAtIso', 'accessDeleted', 'revokedAtIso', 'preferredLanguage', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid == targetUid && data.uid.size() <= 128
         && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 140
         && data.email is string && data.email.size() >= 5 && data.email.size() <= 180
@@ -197,6 +197,7 @@ service cloud.firestore {
         && (!('lastLoginAtIso' in data) || data.lastLoginAtIso == null || (data.lastLoginAtIso is string && data.lastLoginAtIso.size() >= 10 && data.lastLoginAtIso.size() <= 40))
         && (!('accessDeleted' in data) || data.accessDeleted is bool)
         && (!('revokedAtIso' in data) || data.revokedAtIso == null || (data.revokedAtIso is string && data.revokedAtIso.size() >= 10 && data.revokedAtIso.size() <= 40))
+        && (!('preferredLanguage' in data) || data.preferredLanguage in ['pt', 'en'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -372,16 +373,6 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    function isAccuracyWithinCompanyLimit(data, comp) {
-      return 'accuracyMeters' in data
-        && data.accuracyMeters is number
-        && data.accuracyMeters >= 0
-        && (
-          (('maxGpsAccuracyMeters' in comp && comp.maxGpsAccuracyMeters is number) && data.accuracyMeters <= comp.maxGpsAccuracyMeters)
-          || (!('maxGpsAccuracyMeters' in comp && comp.maxGpsAccuracyMeters is number) && data.accuracyMeters <= 30)
-        );
-    }
-
     function isWithinWorkplaceBounds(data, wp) {
       return wp.companyId == data.companyId
         && wp.active == true
@@ -400,19 +391,12 @@ service cloud.firestore {
     function isCompanyAcceptingTimeEntry(data, comp) {
       return comp.status != 'SUSPENSA'
         && (
-          (
-            !comp.requireGpsOnClock
-            && (
-              data.gpsStatus in ['DISPENSA_GPS', 'INDISPONIVEL']
-              || (data.gpsStatus in ['CAPTURADO', 'VALIDADO_PERIMETRO'] && isAccuracyWithinCompanyLimit(data, comp))
-            )
-          )
+          data.gpsStatus in ['DISPENSA_GPS', 'INDISPONIVEL', 'CAPTURADO']
           || (
             data.gpsStatus == 'VALIDADO_PERIMETRO'
             && ('geofenceStatus' in data && data.geofenceStatus == 'DENTRO_PERIMETRO')
             && ('latitude' in data && data.latitude is number)
             && ('longitude' in data && data.longitude is number)
-            && isAccuracyWithinCompanyLimit(data, comp)
             && ('workplaceId' in data && data.workplaceId is string && isValidId(data.workplaceId))
             && exists(/databases/$(database)/documents/workplaces/$(data.workplaceId))
             && isWithinWorkplaceBounds(data, get(/databases/$(database)/documents/workplaces/$(data.workplaceId)).data)
@@ -667,8 +651,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isSuperAdmin()
-          || (request.auth.uid == uid && incoming().role == existing().role && incoming().companyId == existing().companyId && incoming().active == existing().active && (!('forcePasswordChange' in incoming()) || incoming().forcePasswordChange == false || incoming().forcePasswordChange == existing().get('forcePasswordChange', false)) && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'lastLoginAtIso', 'forcePasswordChange', 'updatedAt']))
-          || (existing().companyId is string && isCompanyAdmin(existing().companyId) && incoming().companyId == existing().companyId && incoming().role == existing().role && incoming().role in ['ADMINISTRADOR', 'FUNCIONARIO'] && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'username', 'jobTitle', 'active', 'forcePasswordChange', 'accessDeleted', 'revokedAtIso', 'updatedAt']))
+          || (request.auth.uid == uid && incoming().role == existing().role && incoming().companyId == existing().companyId && incoming().active == existing().active && (!('forcePasswordChange' in incoming()) || incoming().forcePasswordChange == false || incoming().forcePasswordChange == existing().get('forcePasswordChange', false)) && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'lastLoginAtIso', 'forcePasswordChange', 'preferredLanguage', 'updatedAt']))
+          || (existing().companyId is string && isCompanyAdmin(existing().companyId) && incoming().companyId == existing().companyId && incoming().role == existing().role && incoming().role in ['ADMINISTRADOR', 'FUNCIONARIO'] && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'username', 'jobTitle', 'active', 'forcePasswordChange', 'accessDeleted', 'revokedAtIso', 'preferredLanguage', 'updatedAt']))
         );
       allow delete: if false;
     }
@@ -874,10 +858,10 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Trilha de auditoria (append-only, imutável)
+    // Trilha de auditoria (append-only, leitura exclusiva do Superadministrador)
     match /auditLogs/{logId} {
-      allow get: if isValidId(logId) && (isSuperAdmin() || (existing().companyId is string && isCompanyAdmin(existing().companyId)));
-      allow list: if isSuperAdminEmail() || (isSignedIn() && request.auth.uid in existing().adminUids);
+      allow get: if isValidId(logId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
       allow create: if isValidId(logId) && isAuthorizedPrincipal() && isValidAuditLog(incoming()) && incoming().createdAt == request.time;
       allow update, delete: if false;
     }

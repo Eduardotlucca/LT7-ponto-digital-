@@ -1,3 +1,4 @@
+import { SupportedLanguage } from '../i18n/translations';
 import { AuditLogRecord, UserRole } from '../types/domain';
 import { formatDateTimePT } from './formatters';
 
@@ -19,6 +20,70 @@ export const AUDIT_CATEGORY_LABELS: Record<'ALL' | AuditCategory, string> = {
   COMPENSATION: 'Remunerações',
   SECURITY: 'Segurança e Admins',
   COMPLIANCE: 'Ponto e Conformidade',
+};
+
+const AUDIT_CATEGORY_LABELS_EN: Record<'ALL' | AuditCategory, string> = {
+  ALL: 'All',
+  EMPLOYEES: 'Employees',
+  SCHEDULES: 'Schedules',
+  COMPENSATION: 'Compensation',
+  SECURITY: 'Security & Admins',
+  COMPLIANCE: 'Time & Compliance',
+};
+
+export function getAuditCategoryLabels(
+  language: SupportedLanguage = 'pt'
+): Record<'ALL' | AuditCategory, string> {
+  return language === 'en' ? AUDIT_CATEGORY_LABELS_EN : AUDIT_CATEGORY_LABELS;
+}
+
+const ACTION_EN_LABELS: Record<string, string> = {
+  FUNCIONARIO_REGISTADO: 'New employee registered',
+  FUNCIONARIO_ATUALIZADO: 'Employee profile edited',
+  FUNCIONARIO_LOCAL_ATUALIZADO: 'Employee workplaces updated',
+  FUNCIONARIO_HORARIO_ATUALIZADO: 'Employee schedule updated',
+  FUNCIONARIO_ACESSO_CRIADO: 'App access created',
+  FUNCIONARIO_ACESSO_ATIVADO: 'Employee access activated',
+  FUNCIONARIO_ACESSO_REATIVADO: 'Employee access reactivated',
+  FUNCIONARIO_ACESSO_DESATIVADO: 'Employee access deactivated',
+  FUNCIONARIO_ACESSO_SUSPENSO: 'Employee access suspended',
+  FUNCIONARIO_ACESSO_EXCLUIDO: 'Employee access deleted',
+  FUNCIONARIO_PASSWORD_REDEFINIDA: 'Employee password reset',
+  FUNCIONARIO_ALTERACAO_PASSWORD_FORCADA: 'Forced password change',
+  FUNCIONARIO_PASSWORD_ALTERADA: 'Password changed by employee',
+  FUNCIONARIO_ACESSO_APP: 'App sign-in',
+  EQUIPA_OBRA_ATUALIZADA: 'Site team updated',
+  HORARIO_CRIADO: 'New schedule created',
+  HORARIO_ATUALIZADO: 'Work schedule edited',
+  HORARIO_ESTADO_ALTERADO: 'Schedule status changed',
+  REMUNERACAO_ATUALIZADA: 'Hourly compensation updated',
+  REMUNERACAO_ATUALIZADA_LOTE: 'Bulk compensation update',
+  ADMIN_CRIADO: 'New administrator created',
+  ADMIN_ATIVADO: 'Administrator activated',
+  ADMIN_DESATIVADO: 'Administrator deactivated',
+  ADMIN_PASSWORD_ATUALIZADA: 'Password updated',
+  ADMIN_ACESSO_PAINEL: 'Admin panel access',
+  EMPRESA_CONFIGURACAO_ATUALIZADA: 'Company settings updated',
+  LOCAL_TRABALHO_CRIADO: 'New site/workplace created',
+  LOCAL_TRABALHO_ATUALIZADO: 'Site/workplace and perimeter edited',
+  CORRECAO_PONTO_REGISTADA: 'Manual time entry correction',
+  PONTO_BLOQUEADO_GPS: 'Entry blocked by GPS/perimeter',
+  ESPELHO_PONTO_FECHADO: 'Monthly timesheet closed',
+  ESPELHO_PONTO_ATUALIZADO: 'Monthly timesheet reopened/updated',
+  RELATORIO_PDF_GERADO: 'Official PDF report generated',
+  NOTIFICACOES_PUSH_ATIVADAS: 'Push reminders enabled',
+  NOTIFICACOES_PUSH_DESATIVADAS: 'Push reminders disabled',
+  LEMBRETES_PUSH_ENVIADOS: 'Bulk push reminders sent',
+  LEMBRETE_PUSH_INDIVIDUAL: 'Individual push reminder sent',
+  PONTO_ENTRADA: 'Clock-in recorded',
+  PONTO_PAUSA_INICIO: 'Break started',
+  PONTO_PAUSA_FIM: 'Break ended',
+  PONTO_TRANSFERENCIA_OBRA: 'Site transfer',
+  PONTO_SAIDA: 'Clock-out recorded',
+  SUPERADMIN_ACESSO_AMBIENTE_INICIO: 'Admin access to employee environment',
+  SUPERADMIN_ACESSO_AMBIENTE_FIM: 'Exited employee environment access',
+  SUPERADMIN_ACESSO_PAINEL_EMPRESA: 'Admin access to company panel',
+  JUSTIFICACAO_SUBMETIDA: 'Justification submitted by employee',
 };
 
 const ACTION_CATALOG: Record<string, AuditActionMeta> = {
@@ -321,14 +386,23 @@ export function parseAuditTimestamp(value: unknown): Date | null {
   return null;
 }
 
-export function getAuditActionMeta(action: string, targetCollection?: string): AuditActionMeta {
+export function getAuditActionMeta(
+  action: string,
+  targetCollection?: string,
+  language: SupportedLanguage = 'pt'
+): AuditActionMeta {
   const known = ACTION_CATALOG[action];
-  if (known) return known;
+  if (known) {
+    return {
+      ...known,
+      label: language === 'en' ? (ACTION_EN_LABELS[action] ?? known.label) : known.label,
+    };
+  }
 
   if (action.startsWith('OCORRENCIA_')) {
     const suffix = action.replace('OCORRENCIA_', '').toLowerCase();
     return {
-      label: `Ocorrência ${suffix}`,
+      label: language === 'en' ? `Occurrence ${suffix}` : `Ocorrência ${suffix}`,
       category: 'COMPLIANCE',
       severity: 'CHANGE',
       sensitive: true,
@@ -383,14 +457,18 @@ export function getAuditActionMeta(action: string, targetCollection?: string): A
   };
 }
 
-export function formatActorRoleLabel(role: UserRole): string {
-  if (role === 'SUPERADMIN') return 'Superadministrador';
-  if (role === 'ADMINISTRADOR') return 'Administrador';
-  return 'Funcionário';
+export function formatActorRoleLabel(role: UserRole, language: SupportedLanguage = 'pt'): string {
+  const en = language === 'en';
+  if (role === 'SUPERADMIN') return en ? 'Superadmin' : 'Superadministrador';
+  if (role === 'ADMINISTRADOR') return en ? 'Administrator' : 'Administrador';
+  return en ? 'Employee' : 'Funcionário';
 }
 
-export function formatTargetCollectionLabel(collectionName: string): string {
-  const labels: Record<string, string> = {
+export function formatTargetCollectionLabel(
+  collectionName: string,
+  language: SupportedLanguage = 'pt'
+): string {
+  const labelsPt: Record<string, string> = {
     employees: 'Funcionários',
     schedules: 'Jornadas e horários',
     workplaces: 'Obras e locais',
@@ -405,7 +483,23 @@ export function formatTargetCollectionLabel(collectionName: string): string {
     reports: 'Relatórios PDF',
     pushSubscriptions: 'Notificações Push',
   };
-  return labels[collectionName] ?? collectionName;
+  const labelsEn: Record<string, string> = {
+    employees: 'Employees',
+    schedules: 'Shifts & schedules',
+    workplaces: 'Sites & workplaces',
+    compensationRates: 'Compensation',
+    users: 'Users / Admins',
+    appUsernames: 'Usernames',
+    companies: 'Company',
+    timeEntries: 'Time entries',
+    workplaceTransfers: 'Site transfers',
+    timesheets: 'Timesheets',
+    occurrences: 'Occurrences',
+    reports: 'PDF reports',
+    pushSubscriptions: 'Push notifications',
+  };
+  const map = language === 'en' ? labelsEn : labelsPt;
+  return map[collectionName] ?? collectionName;
 }
 
 export type AuditPeriodFilter = 'ALL' | 'TODAY' | '7D' | '30D';
@@ -483,34 +577,53 @@ function escapeCsvCell(raw: string): string {
   return `"${safe.replaceAll('"', '""')}"`;
 }
 
-export function buildAuditCsvContent(logs: AuditLogRecord[]): string {
-  const headers = [
-    'Data/Hora (Lisboa)',
-    'Responsavel',
-    'Utilizador',
-    'Perfil',
-    'UID Responsavel',
-    'Categoria',
-    'Acao',
-    'Codigo Acao',
-    'Colecao Alvo',
-    'ID Alvo',
-    'Resumo',
-  ];
+export function buildAuditCsvContent(
+  logs: AuditLogRecord[],
+  language: SupportedLanguage = 'pt'
+): string {
+  const en = language === 'en';
+  const catLabels = getAuditCategoryLabels(language);
+  const headers = en
+    ? [
+        'Date/Time (Lisbon)',
+        'Actor',
+        'Username',
+        'Role',
+        'Actor UID',
+        'Category',
+        'Action',
+        'Action Code',
+        'Target Collection',
+        'Target ID',
+        'Summary',
+      ]
+    : [
+        'Data/Hora (Lisboa)',
+        'Responsavel',
+        'Utilizador',
+        'Perfil',
+        'UID Responsavel',
+        'Categoria',
+        'Acao',
+        'Codigo Acao',
+        'Colecao Alvo',
+        'ID Alvo',
+        'Resumo',
+      ];
 
   const rows = logs.map((log) => {
-    const meta = getAuditActionMeta(log.action, log.targetCollection);
+    const meta = getAuditActionMeta(log.action, log.targetCollection, language);
     const dt = parseAuditTimestamp(log.createdAt);
     return [
-      dt ? formatDateTimePT(dt) : '—',
+      dt ? formatDateTimePT(dt, language) : '—',
       log.actorName || log.actorUid,
       log.actorUsername ? `@${log.actorUsername}` : '—',
-      formatActorRoleLabel(log.actorRole),
+      formatActorRoleLabel(log.actorRole, language),
       log.actorUid,
-      AUDIT_CATEGORY_LABELS[meta.category],
+      catLabels[meta.category],
       meta.label,
       log.action,
-      formatTargetCollectionLabel(log.targetCollection),
+      formatTargetCollectionLabel(log.targetCollection, language),
       log.targetId,
       log.summary,
     ]

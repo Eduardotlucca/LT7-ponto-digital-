@@ -1,10 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   Eye,
   EyeOff,
-  History,
   KeyRound,
   Loader2,
   Plus,
@@ -14,36 +13,24 @@ import {
   UserX,
 } from 'lucide-react';
 import { updatePassword } from 'firebase/auth';
-import { collection, getDocs, query, where } from 'firebase/firestore';
 import { PageHeader } from '../../components/common/PageHeader';
-import { auth, db, handleFirestoreError } from '../../config/firebase';
+import { auth, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
 import {
   createCompanyAdminAccount,
   listCompanyAdmins,
   toggleCompanyAdminStatus,
 } from '../../services/companyAdmins';
-import { AuditLogRecord, OperationType, UserProfileRecord } from '../../types/domain';
+import { OperationType, UserProfileRecord } from '../../types/domain';
 import { mapFirebaseAuthError } from '../../utils/firebaseAuthErrors';
 import { formatDateTimePT } from '../../utils/formatters';
 
-function parseTimestampToDate(val: unknown): Date | null {
-  if (!val) return null;
-  if (typeof val === 'string') {
-    const d = new Date(val);
-    return Number.isNaN(d.getTime()) ? null : d;
-  }
-  if (typeof (val as { toDate?: () => Date }).toDate === 'function') {
-    return (val as { toDate: () => Date }).toDate();
-  }
-  return null;
-}
-
 export function AdminsPage() {
   const { profile, company, refreshSession } = useAuth();
+  const { language, tx } = useLanguage();
   const [admins, setAdmins] = useState<UserProfileRecord[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [fullName, setFullName] = useState('');
@@ -58,55 +45,33 @@ export function AdminsPage() {
 
   const [creating, setCreating] = useState(false);
   const [togglingUid, setTogglingUid] = useState<string | null>(null);
-  const [auditFilter, setAuditFilter] = useState<'ALL' | 'ACCESS' | 'ADMINS' | 'COMPENSATION'>(
-    'ALL'
-  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const loadAdminsAndHistory = useCallback(async () => {
+  const loadAdmins = useCallback(async () => {
     if (!profile?.companyId || !company || !profile.uid) {
       setLoading(false);
       return;
     }
     setLoading(true);
     try {
-      const scopeConstraint =
-        profile.role === 'SUPERADMIN'
-          ? where('companyId', '==', profile.companyId)
-          : where('adminUids', 'array-contains', profile.uid);
-
-      const [adminList, auditSnap] = await Promise.all([
-        listCompanyAdmins({
-          companyId: company.id,
-          companyAdminUids: company.adminUids ?? [],
-          callerUid: profile.uid,
-          isSuperadmin: profile.role === 'SUPERADMIN',
-        }),
-        getDocs(query(collection(db, 'auditLogs'), scopeConstraint)),
-      ]);
-
-      const logs = auditSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as AuditLogRecord)
-        .filter((l) => l.companyId === company.id)
-        .sort((a, b) => {
-          const da = parseTimestampToDate(a.createdAt)?.getTime() ?? 0;
-          const dbMs = parseTimestampToDate(b.createdAt)?.getTime() ?? 0;
-          return dbMs - da;
-        });
-
+      const adminList = await listCompanyAdmins({
+        companyId: company.id,
+        companyAdminUids: company.adminUids ?? [],
+        callerUid: profile.uid,
+        isSuperadmin: profile.role === 'SUPERADMIN',
+      });
       setAdmins(adminList);
-      setAuditLogs(logs);
     } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'auditLogs');
+      handleFirestoreError(err, OperationType.LIST, 'users');
     } finally {
       setLoading(false);
     }
   }, [company, profile?.companyId, profile?.role, profile?.uid]);
 
   useEffect(() => {
-    void loadAdminsAndHistory();
-  }, [loadAdminsAndHistory]);
+    void loadAdmins();
+  }, [loadAdmins]);
 
   const handleCreateAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -134,7 +99,10 @@ export function AdminsPage() {
       });
 
       setSuccessMsg(
-        `Administrador criado com sucesso (@${result.username}). Já pode iniciar sessão com nome de utilizador e palavra-passe.`
+        tx(
+          `Administrador criado com sucesso (@${result.username}). Já pode iniciar sessão com nome de utilizador e palavra-passe.`,
+          `Administrator created successfully (@${result.username}). They can now sign in with username and password.`
+        )
       );
       setFullName('');
       setUsername('');
@@ -142,9 +110,9 @@ export function AdminsPage() {
       setPhone('');
       setJobTitle('');
       await refreshSession();
-      await loadAdminsAndHistory();
+      await loadAdmins();
     } catch (err) {
-      setErrorMsg(mapFirebaseAuthError(err, 'PROVISION'));
+      setErrorMsg(mapFirebaseAuthError(err, 'PROVISION', language));
     } finally {
       setCreating(false);
     }
@@ -170,12 +138,24 @@ export function AdminsPage() {
         },
       });
       setSuccessMsg(
-        `Administrador "${target.fullName}" ${nextActive ? 'ativado' : 'desativado'} com sucesso.`
+        nextActive
+          ? tx(
+              `Administrador "${target.fullName}" ativado com sucesso.`,
+              `Administrator "${target.fullName}" activated successfully.`
+            )
+          : tx(
+              `Administrador "${target.fullName}" desativado com sucesso.`,
+              `Administrator "${target.fullName}" deactivated successfully.`
+            )
       );
       await refreshSession();
-      await loadAdminsAndHistory();
+      await loadAdmins();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao alterar estado do administrador.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : tx('Erro ao alterar estado do administrador.', 'Failed to update administrator status.')
+      );
     } finally {
       setTogglingUid(null);
     }
@@ -185,7 +165,12 @@ export function AdminsPage() {
     e.preventDefault();
     if (!auth.currentUser || !profile || !company) return;
     if (newOwnPassword.length < 6) {
-      setErrorMsg('A nova palavra-passe deve ter pelo menos 6 carateres.');
+      setErrorMsg(
+        tx(
+          'A nova palavra-passe deve ter pelo menos 6 carateres.',
+          'New password must be at least 6 characters.'
+        )
+      );
       return;
     }
     setErrorMsg(null);
@@ -206,23 +191,16 @@ export function AdminsPage() {
         adminUids: (company.adminUids ?? []).slice(0, 25),
       });
       setNewOwnPassword('');
-      setSuccessMsg('A sua palavra-passe foi atualizada com sucesso.');
-      await loadAdminsAndHistory();
+      setSuccessMsg(
+        tx('A sua palavra-passe foi atualizada com sucesso.', 'Your password has been updated.')
+      );
+      await loadAdmins();
     } catch (err) {
-      setErrorMsg(mapFirebaseAuthError(err, 'PASSWORD_UPDATE'));
+      setErrorMsg(mapFirebaseAuthError(err, 'PASSWORD_UPDATE', language));
     } finally {
       setUpdatingOwnPassword(false);
     }
   };
-
-  const filteredLogs = useMemo(() => {
-    return auditLogs.filter((log) => {
-      if (auditFilter === 'ACCESS') return log.action === 'ADMIN_ACESSO_PAINEL';
-      if (auditFilter === 'ADMINS') return log.action.startsWith('ADMIN_');
-      if (auditFilter === 'COMPENSATION') return log.action.startsWith('REMUNERACAO_');
-      return true;
-    });
-  }, [auditFilter, auditLogs]);
 
   const canChangeOwnPassword = Boolean(
     auth.currentUser?.providerData.some((p) => p.providerId === 'password')
@@ -231,18 +209,24 @@ export function AdminsPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Administradores da empresa"
-        subtitle={`Gestão de acessos administrativos restritos exclusivamente a ${company?.name ?? 'esta empresa'}.`}
+        title={tx('Administradores da empresa', 'Company administrators')}
+        subtitle={tx(
+          `Gestão de acessos administrativos restritos exclusivamente a ${company?.name ?? 'esta empresa'}.`,
+          `Management of administrative accounts restricted exclusively to ${company?.name ?? 'this company'}.`
+        )}
       />
 
       <div className="flex items-start gap-2.5 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-xs text-indigo-950">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
         <div>
-          <p className="font-bold">Isolamento multiempresa garantido</p>
+          <p className="font-bold">
+            {tx('Isolamento multiempresa garantido', 'Guaranteed multi-company isolation')}
+          </p>
           <p className="mt-0.5 text-indigo-900">
-            Todos os administradores criados nesta secção ficam obrigatoriamente vinculados a{' '}
-            <strong>{company?.name}</strong> e operam sem qualquer visibilidade sobre outras
-            empresas.
+            {tx(
+              `Todos os administradores criados nesta secção ficam obrigatoriamente vinculados a ${company?.name ?? ''} e operam sem qualquer visibilidade sobre outras empresas.`,
+              `All administrators created here are bound exclusively to ${company?.name ?? ''} with zero visibility across other companies.`
+            )}
           </p>
         </div>
       </div>
@@ -262,7 +246,6 @@ export function AdminsPage() {
       )}
 
       <div className="grid gap-6 lg:grid-cols-3">
-        {/* Formulário de novo administrador */}
         <form
           onSubmit={handleCreateAdmin}
           className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-2"
@@ -270,14 +253,17 @@ export function AdminsPage() {
           <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
             <UserPlus className="h-4 w-4 text-indigo-600" />
             <h2 className="text-sm font-bold text-slate-900">
-              Registar novo administrador ({admins.length}/25)
+              {tx(
+                `Registar novo administrador (${admins.length}/25)`,
+                `Register new administrator (${admins.length}/25)`
+              )}
             </h2>
           </div>
 
           <div className="grid gap-3.5 sm:grid-cols-2">
             <div>
               <label className="text-xs font-semibold text-slate-700">
-                Nome completo <span className="text-rose-600">*</span>
+                {tx('Nome completo', 'Full name')} <span className="text-rose-600">*</span>
               </label>
               <input
                 required
@@ -291,7 +277,8 @@ export function AdminsPage() {
 
             <div>
               <label className="text-xs font-semibold text-slate-700">
-                Nome de utilizador individual <span className="text-rose-600">*</span>
+                {tx('Nome de utilizador individual', 'Individual username')}{' '}
+                <span className="text-rose-600">*</span>
               </label>
               <input
                 required
@@ -303,13 +290,17 @@ export function AdminsPage() {
                 className="mt-1 min-h-[40px] w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm outline-none focus:border-indigo-500"
               />
               <p className="mt-1 text-[11px] text-slate-400">
-                Minúsculas, números, ponto, hífen ou underscore.
+                {tx(
+                  'Minúsculas, números, ponto, hífen ou underscore.',
+                  'Lowercase letters, numbers, dot, hyphen, or underscore.'
+                )}
               </p>
             </div>
 
             <div>
               <label className="text-xs font-semibold text-slate-700">
-                Palavra-passe individual <span className="text-rose-600">*</span>
+                {tx('Palavra-passe individual', 'Individual password')}{' '}
+                <span className="text-rose-600">*</span>
               </label>
               <div className="relative mt-1">
                 <input
@@ -318,13 +309,13 @@ export function AdminsPage() {
                   type={showPassword ? 'text' : 'password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Mínimo 6 carateres"
+                  placeholder={tx('Mínimo 6 carateres', 'Minimum 6 characters')}
                   className="min-h-[40px] w-full rounded-xl border border-slate-200 px-3 py-2 pr-10 text-sm outline-none focus:border-indigo-500"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label="Mostrar ou ocultar palavra-passe"
+                  aria-label={tx('Mostrar ou ocultar palavra-passe', 'Show or hide password')}
                   className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700"
                 >
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -334,19 +325,21 @@ export function AdminsPage() {
 
             <div>
               <label className="text-xs font-semibold text-slate-700">
-                Cargo / Função <span className="font-normal text-slate-400">(opcional)</span>
+                {tx('Cargo / Função', 'Role / Job title')}{' '}
+                <span className="font-normal text-slate-400">{tx('(opcional)', '(optional)')}</span>
               </label>
               <input
                 value={jobTitle}
                 onChange={(e) => setJobTitle(e.target.value)}
-                placeholder="Diretora de Recursos Humanos"
+                placeholder={tx('Diretora de Recursos Humanos', 'HR Manager')}
                 className="mt-1 min-h-[40px] w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
               />
             </div>
 
             <div className="sm:col-span-2">
               <label className="text-xs font-semibold text-slate-700">
-                Telemóvel <span className="font-normal text-slate-400">(opcional)</span>
+                {tx('Telemóvel', 'Mobile phone')}{' '}
+                <span className="font-normal text-slate-400">{tx('(opcional)', '(optional)')}</span>
               </label>
               <input
                 value={phone}
@@ -363,11 +356,14 @@ export function AdminsPage() {
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
           >
             {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-            <span>{creating ? 'A criar conta...' : 'Criar administrador'}</span>
+            <span>
+              {creating
+                ? tx('A criar conta...', 'Creating account...')
+                : tx('Criar administrador', 'Create administrator')}
+            </span>
           </button>
         </form>
 
-        {/* Alterar palavra-passe própria (se autenticado com palavra-passe) */}
         <form
           onSubmit={handleUpdateOwnPassword}
           className="flex flex-col justify-between space-y-4 rounded-2xl border border-slate-200 bg-white p-5"
@@ -375,7 +371,9 @@ export function AdminsPage() {
           <div className="space-y-3">
             <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
               <KeyRound className="h-4 w-4 text-slate-600" />
-              <h2 className="text-sm font-bold text-slate-900">A minha credencial</h2>
+              <h2 className="text-sm font-bold text-slate-900">
+                {tx('A minha credencial', 'My credentials')}
+              </h2>
             </div>
             <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
               <p className="font-semibold text-slate-900">{profile?.fullName}</p>
@@ -387,7 +385,7 @@ export function AdminsPage() {
             {canChangeOwnPassword ? (
               <div>
                 <label className="text-xs font-semibold text-slate-700">
-                  Nova palavra-passe pessoal
+                  {tx('Nova palavra-passe pessoal', 'New personal password')}
                 </label>
                 <input
                   required
@@ -395,14 +393,16 @@ export function AdminsPage() {
                   type="password"
                   value={newOwnPassword}
                   onChange={(e) => setNewOwnPassword(e.target.value)}
-                  placeholder="Nova palavra-passe (mín. 6)"
+                  placeholder={tx('Nova palavra-passe (mín. 6)', 'New password (min. 6)')}
                   className="mt-1 min-h-[40px] w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 />
               </div>
             ) : (
               <p className="text-xs text-slate-500">
-                Sessão autenticada via Google. A gestão de palavra-passe aplica-se a contas com
-                utilizador e palavra-passe individual.
+                {tx(
+                  'Sessão autenticada via Google. A gestão de palavra-passe aplica-se a contas com utilizador e palavra-passe individual.',
+                  'Signed in with Google. Password management applies to username/password accounts.'
+                )}
               </p>
             )}
           </div>
@@ -414,40 +414,45 @@ export function AdminsPage() {
               className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
             >
               {updatingOwnPassword && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>Atualizar palavra-passe</span>
+              <span>{tx('Atualizar palavra-passe', 'Update password')}</span>
             </button>
           )}
         </form>
       </div>
 
-      {/* Tabela de administradores da empresa */}
       <section className="rounded-2xl border border-slate-200 bg-white">
         <div className="border-b border-slate-100 px-5 py-4">
           <h2 className="text-sm font-bold text-slate-900">
-            Administradores vinculados a {company?.name} ({admins.length})
+            {tx(
+              `Administradores vinculados a ${company?.name ?? ''} (${admins.length})`,
+              `Administrators linked to ${company?.name ?? ''} (${admins.length})`
+            )}
           </h2>
         </div>
 
         {loading ? (
           <div className="flex items-center gap-2 p-6 text-sm text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-            <span>A carregar administradores...</span>
+            <span>{tx('A carregar administradores...', 'Loading administrators...')}</span>
           </div>
         ) : admins.length === 0 ? (
           <p className="p-6 text-xs text-slate-500">
-            Ainda não existem administradores registados nesta empresa.
+            {tx(
+              'Ainda não existem administradores registados nesta empresa.',
+              'No administrators registered in this company yet.'
+            )}
           </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-100 bg-slate-50/70 font-semibold text-slate-500">
                 <tr>
-                  <th className="px-5 py-3">Nome</th>
-                  <th className="px-5 py-3">Utilizador / Identificador</th>
-                  <th className="px-5 py-3">Cargo</th>
-                  <th className="px-5 py-3">Último acesso</th>
-                  <th className="px-5 py-3">Estado</th>
-                  <th className="px-5 py-3 text-right">Ações</th>
+                  <th className="px-5 py-3">{tx('Nome', 'Name')}</th>
+                  <th className="px-5 py-3">{tx('Utilizador / Identificador', 'Username / ID')}</th>
+                  <th className="px-5 py-3">{tx('Cargo', 'Role')}</th>
+                  <th className="px-5 py-3">{tx('Último acesso', 'Last access')}</th>
+                  <th className="px-5 py-3">{tx('Estado', 'Status')}</th>
+                  <th className="px-5 py-3 text-right">{tx('Ações', 'Actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -460,7 +465,7 @@ export function AdminsPage() {
                         {admin.fullName}{' '}
                         {isSelf && (
                           <span className="ml-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
-                            Sessão atual
+                            {tx('Sessão atual', 'Current session')}
                           </span>
                         )}
                       </td>
@@ -468,12 +473,12 @@ export function AdminsPage() {
                         {admin.username ? `@${admin.username}` : admin.email}
                       </td>
                       <td className="px-5 py-3.5 text-slate-600">
-                        {admin.jobTitle || 'Administrador'}
+                        {admin.jobTitle || tx('Administrador', 'Administrator')}
                       </td>
                       <td className="px-5 py-3.5 text-slate-500 tabular-nums">
                         {admin.lastLoginAtIso
-                          ? formatDateTimePT(admin.lastLoginAtIso)
-                          : 'Sem registo'}
+                          ? formatDateTimePT(admin.lastLoginAtIso, language)
+                          : tx('Sem registo', 'Never signed in')}
                       </td>
                       <td className="px-5 py-3.5">
                         <span
@@ -483,7 +488,7 @@ export function AdminsPage() {
                               : 'bg-slate-100 text-slate-500'
                           }`}
                         >
-                          {admin.active ? 'Ativo' : 'Desativado'}
+                          {admin.active ? tx('Ativo', 'Active') : tx('Desativado', 'Deactivated')}
                         </span>
                       </td>
                       <td className="px-5 py-3.5 text-right">
@@ -500,87 +505,11 @@ export function AdminsPage() {
                           ) : (
                             <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
                           )}
-                          <span>{admin.active ? 'Desativar' : 'Ativar'}</span>
+                          <span>
+                            {admin.active ? tx('Desativar', 'Deactivate') : tx('Ativar', 'Activate')}
+                          </span>
                         </button>
                       </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      {/* Histórico de acessos e operações administrativas */}
-      <section className="rounded-2xl border border-slate-200 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
-          <div className="flex items-center gap-2">
-            <History className="h-4 w-4 text-slate-500" />
-            <h2 className="text-sm font-bold text-slate-900">
-              Histórico de acessos e operações administrativas ({filteredLogs.length})
-            </h2>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                { id: 'ALL', label: 'Todas' },
-                { id: 'ACCESS', label: 'Acessos ao painel' },
-                { id: 'ADMINS', label: 'Gestão de admins' },
-                { id: 'COMPENSATION', label: 'Remunerações' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setAuditFilter(tab.id)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-                  auditFilter === tab.id
-                    ? 'bg-slate-900 text-white'
-                    : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {filteredLogs.length === 0 ? (
-          <p className="p-6 text-xs text-slate-500">
-            Sem registos de operações para o filtro selecionado.
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-100 bg-slate-50/70 font-semibold text-slate-500">
-                <tr>
-                  <th className="px-4 py-3">Data / Hora</th>
-                  <th className="px-4 py-3">Responsável</th>
-                  <th className="px-4 py-3">Operação</th>
-                  <th className="px-4 py-3">Detalhe</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredLogs.slice(0, 60).map((log) => {
-                  const dt = parseTimestampToDate(log.createdAt);
-                  return (
-                    <tr key={log.id}>
-                      <td className="px-4 py-3 font-mono text-slate-600 tabular-nums">
-                        {dt ? formatDateTimePT(dt) : '—'}
-                      </td>
-                      <td className="px-4 py-3 font-semibold text-slate-900">
-                        {log.actorName || log.actorUid}
-                        {log.actorUsername ? (
-                          <span className="ml-1 font-mono font-normal text-slate-500">
-                            (@{log.actorUsername})
-                          </span>
-                        ) : null}
-                      </td>
-                      <td className="px-4 py-3 font-mono text-[11px] font-semibold text-indigo-700">
-                        {log.action}
-                      </td>
-                      <td className="px-4 py-3 text-slate-700">{log.summary}</td>
                     </tr>
                   );
                 })}
