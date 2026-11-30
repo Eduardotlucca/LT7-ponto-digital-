@@ -54,6 +54,9 @@ function buildBackendUnavailableMessage(kind: 'unreachable' | 'invalid_json'): s
 }
 
 let lastServerClockOffsetMs: number | null = null;
+let lastServerClockSyncLocalMs = 0;
+let inFlightClockSync: Promise<number | null> | null = null;
+const SERVER_CLOCK_SYNC_TTL_MS = 5 * 60_000;
 
 export function getEstimatedServerNowMs(localNowMs: number = Date.now()): number {
   return localNowMs + (lastServerClockOffsetMs ?? 0);
@@ -61,6 +64,25 @@ export function getEstimatedServerNowMs(localNowMs: number = Date.now()): number
 
 export function hasServerClockSync(): boolean {
   return lastServerClockOffsetMs !== null;
+}
+
+export function resetServerClockSync(): void {
+  lastServerClockOffsetMs = null;
+  lastServerClockSyncLocalMs = 0;
+  inFlightClockSync = null;
+}
+
+function applyMeasuredServerTime(
+  serverMs: number,
+  requestStartMs: number,
+  requestEndMs: number
+): void {
+  if (!Number.isFinite(serverMs) || serverMs <= 1e11) {
+    return;
+  }
+  const clientMidpointMs = Math.round((requestStartMs + requestEndMs) / 2);
+  lastServerClockOffsetMs = serverMs - clientMidpointMs;
+  lastServerClockSyncLocalMs = requestEndMs;
 }
 
 function updateServerClockOffset(
@@ -80,12 +102,83 @@ function updateServerClockOffset(
         ? parsedDateMs
         : Number.NaN;
 
-  if (!Number.isFinite(serverMs)) {
-    return;
+  applyMeasuredServerTime(serverMs, requestStartMs, requestEndMs);
+}
+
+export async function syncServerClock(force = false): Promise<number | null> {
+  const now = Date.now();
+  if (
+    !force &&
+    lastServerClockOffsetMs !== null &&
+    now - lastServerClockSyncLocalMs < SERVER_CLOCK_SYNC_TTL_MS
+  ) {
+    return lastServerClockOffsetMs;
   }
 
-  const clientMidpointMs = Math.round((requestStartMs + requestEndMs) / 2);
-  lastServerClockOffsetMs = serverMs - clientMidpointMs;
+  if (inFlightClockSync) {
+    return inFlightClockSync;
+  }
+
+  inFlightClockSync = (async () => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId =
+      controller && typeof setTimeout === 'function'
+        ? setTimeout(() => controller.abort(), 4_000)
+        : null;
+    const requestStartMs = Date.now();
+
+    try {
+      const response = await fetch(resolveApiUrl('/api/health'), {
+        method: 'GET',
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      const requestEndMs = Date.now();
+      updateServerClockOffset(response, requestStartMs, requestEndMs);
+
+      const contentType = response.headers.get('content-type') ?? '';
+      if (response.ok && contentType.toLowerCase().includes('application/json')) {
+        const data = (await response.json().catch(() => null)) as { timestamp?: unknown } | null;
+        if (data && typeof data.timestamp === 'string') {
+          const bodyServerMs = Date.parse(data.timestamp);
+          if (Number.isFinite(bodyServerMs)) {
+            applyMeasuredServerTime(bodyServerMs, requestStartMs, requestEndMs);
+          }
+        }
+      }
+
+      return lastServerClockOffsetMs;
+    } catch {
+      return lastServerClockOffsetMs;
+    } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
+      inFlightClockSync = null;
+    }
+  })();
+
+  return inFlightClockSync;
+}
+
+export function getServerSynchronizedTimestampIso(
+  deviceCapturedAtIso: string,
+  deviceNowMs: number = Date.now()
+): {
+  capturedAtIso: string;
+  clientNowIso: string;
+  syncedWithServer: boolean;
+} {
+  const parsedGpsMs = Date.parse(deviceCapturedAtIso);
+  const safeDeviceCapturedMs =
+    Number.isFinite(parsedGpsMs) && parsedGpsMs <= deviceNowMs ? parsedGpsMs : deviceNowMs;
+  const offsetMs = lastServerClockOffsetMs ?? 0;
+
+  return {
+    capturedAtIso: new Date(safeDeviceCapturedMs + offsetMs).toISOString(),
+    clientNowIso: new Date(deviceNowMs + offsetMs).toISOString(),
+    syncedWithServer: lastServerClockOffsetMs !== null,
+  };
 }
 
 export function resolveApiUrl(

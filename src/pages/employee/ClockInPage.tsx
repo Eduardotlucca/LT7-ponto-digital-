@@ -30,7 +30,14 @@ import { Circular3DPunchButtons } from '../../components/punch/Circular3DPunchBu
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
-import { ApiError, apiRequest } from '../../services/api';
+import {
+  ApiError,
+  apiRequest,
+  getEstimatedServerNowMs,
+  getServerSynchronizedTimestampIso,
+  hasServerClockSync,
+  syncServerClock,
+} from '../../services/api';
 import { recordAuditEntry } from '../../services/audit';
 import { isRealMutationAllowed } from '../../services/impersonation';
 import {
@@ -121,7 +128,7 @@ export function ClockInPage() {
 
   const [todayEntries, setTodayEntries] = useState<TimeEntryRecord[]>([]);
   const [loadingToday, setLoadingToday] = useState(true);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState(() => getEstimatedServerNowMs());
 
   // Modo de simulação local (TESTE) exclusivo para visualização administrativa do Superadmin
   const [simulationMode, setSimulationMode] = useState(false);
@@ -163,8 +170,17 @@ export function ClockInPage() {
   );
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    let active = true;
+    void syncServerClock().then(() => {
+      if (active) {
+        setNowMs(getEstimatedServerNowMs());
+      }
+    });
+    const timer = window.setInterval(() => setNowMs(getEstimatedServerNowMs()), 1000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, []);
 
   useEffect(() => {
@@ -484,19 +500,15 @@ export function ClockInPage() {
       const requestId = generateClientRequestId();
 
       try {
-        // Captura GPS silenciosa e não bloqueante apenas no momento da batida (sem watchPosition)
-        const gpsOutcome = await tryCaptureGpsSilently({ timeoutMs: DEFAULT_GPS_TIMEOUT_MS });
+        // Captura GPS silenciosa em paralelo com sincronização do relógio do servidor (caso ainda não calibrado)
+        const [gpsOutcome] = await Promise.all([
+          tryCaptureGpsSilently({ timeoutMs: DEFAULT_GPS_TIMEOUT_MS }),
+          hasServerClockSync() ? Promise.resolve(null) : syncServerClock(),
+        ]);
         const capturedGps = gpsOutcome.gps;
-        const deviceNowMs = Date.now();
-        const clientNowIso = new Date(deviceNowMs).toISOString();
-        let safeCapturedAtIso = capturedGps?.capturedAtIso;
-        if (capturedGps) {
-          const parsedGpsMs = Date.parse(capturedGps.capturedAtIso);
-          safeCapturedAtIso =
-            Number.isFinite(parsedGpsMs) && parsedGpsMs <= deviceNowMs
-              ? new Date(parsedGpsMs).toISOString()
-              : clientNowIso;
-        }
+        const syncedGpsTimestamps = capturedGps
+          ? getServerSynchronizedTimestampIso(capturedGps.capturedAtIso, Date.now())
+          : null;
 
         const prepared = await apiRequest<PreparedTimeEntryResponse>('/api/time-entries/prepare', {
           method: 'POST',
@@ -506,14 +518,14 @@ export function ClockInPage() {
             source: 'PWA',
             clientRequestId: requestId,
             targetWorkplaceId: resolvedTargetWorkplaceId || undefined,
-            ...(capturedGps
+            ...(capturedGps && syncedGpsTimestamps
               ? {
                   gps: {
                     latitude: capturedGps.latitude,
                     longitude: capturedGps.longitude,
                     accuracyMeters: capturedGps.accuracyMeters,
-                    capturedAtIso: safeCapturedAtIso ?? clientNowIso,
-                    clientNowIso,
+                    capturedAtIso: syncedGpsTimestamps.capturedAtIso,
+                    clientNowIso: syncedGpsTimestamps.clientNowIso,
                   },
                 }
               : {}),

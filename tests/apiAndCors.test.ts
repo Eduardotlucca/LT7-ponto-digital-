@@ -8,13 +8,19 @@ import {
 import {
   ApiError,
   apiRequest,
+  getServerSynchronizedTimestampIso,
+  hasServerClockSync,
   isApiBackendUnavailableError,
+  resetServerClockSync,
   resolveApiUrl,
+  syncServerClock,
 } from '../src/services/api';
 
 describe('Configuração de API cliente e CORS externo', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    resetServerClockSync();
   });
 
   it('normaliza VITE_API_BASE_URL inclusive strings placeholder e domínios sem protocolo', () => {
@@ -169,5 +175,46 @@ describe('Configuração de API cliente e CORS externo', () => {
     expect(isOriginAllowed('https://app.lt7ponto.pt', origins)).toBe(true);
     expect(isOriginAllowed('https://evil.example.com', origins)).toBe(false);
     expect(isOriginAllowed('https://custom.lt7ponto.pt', origins, 'custom.lt7ponto.pt')).toBe(true);
+  });
+
+  it('sincroniza relógio local com /api/health e corrige timestamp GPS quando o dispositivo está adiantado', async () => {
+    const serverTimeMs = Date.parse('2026-11-30T10:00:00.000Z');
+    const skewedDeviceNowMs = serverTimeMs + 10 * 60_000; // telemóvel 10 min adiantado
+    vi.spyOn(Date, 'now').mockReturnValue(skewedDeviceNowMs);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ status: 'ok', timestamp: new Date(serverTimeMs).toISOString() }),
+            {
+              status: 200,
+              headers: {
+                'content-type': 'application/json',
+                'x-server-time-ms': String(serverTimeMs),
+              },
+            }
+          )
+      )
+    );
+
+    expect(hasServerClockSync()).toBe(false);
+    const offset = await syncServerClock(true);
+    expect(hasServerClockSync()).toBe(true);
+    expect(offset).toBe(-10 * 60_000);
+
+    // Mesmo se o sensor GPS devolver 30s no futuro face ao relógio local, fica limitado e alinhado ao servidor
+    const futureHalGpsIso = new Date(skewedDeviceNowMs + 30_000).toISOString();
+    const synced = getServerSynchronizedTimestampIso(futureHalGpsIso, skewedDeviceNowMs);
+    expect(synced.syncedWithServer).toBe(true);
+    expect(synced.capturedAtIso).toBe(new Date(serverTimeMs).toISOString());
+    expect(synced.clientNowIso).toBe(new Date(serverTimeMs).toISOString());
+
+    // Leitura capturada 5s antes no telemóvel traduz-se em -5s no servidor
+    const validDeviceGpsIso = new Date(skewedDeviceNowMs - 5_000).toISOString();
+    const syncedValid = getServerSynchronizedTimestampIso(validDeviceGpsIso, skewedDeviceNowMs);
+    expect(syncedValid.capturedAtIso).toBe(new Date(serverTimeMs - 5_000).toISOString());
+    expect(syncedValid.clientNowIso).toBe(new Date(serverTimeMs).toISOString());
   });
 });
