@@ -124,8 +124,9 @@ export function PdfPreviewModal({
                   {tx('{count} dia(s)', '{count} day(s)', { count: summary.totalDaysCount })})
                 </p>
                 <p className="text-[11px] text-slate-400 tabular-nums">
-                  {tx('Pausas:', 'Breaks:')} {formatMinutesAsHoursPT(summary.totalPausedMinutes ?? 0)}{' '}
-                  · {summary.employeeSummaries.length} {tx('colab.', 'emp.')} ·{' '}
+                  {tx('Pausas:', 'Breaks:')}{' '}
+                  {formatMinutesAsHoursPT(summary.totalPausedMinutes ?? 0)} ·{' '}
+                  {summary.employeeSummaries.length} {tx('colab.', 'emp.')} ·{' '}
                   {summary.workplaceSummaries.length} {tx('obra(s)', 'site(s)')}
                   {summary.totalTransfersCount > 0
                     ? ` · ${summary.totalTransfersCount} ${tx('transf.', 'xfer.')}`

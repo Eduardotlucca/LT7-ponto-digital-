@@ -76,18 +76,15 @@ const PT_DICTIONARY = {
   'auth.login.googleSubmit': 'Continuar com Google',
   'auth.login.googleDivider': 'ou entre com Google',
   'auth.login.identifierRequired': 'Indique o seu e-mail ou nome de utilizador e a palavra-passe.',
-  'auth.login.invalidCredentials':
-    'Credenciais inválidas ou conta sem acesso autorizado.',
+  'auth.login.invalidCredentials': 'Credenciais inválidas ou conta sem acesso autorizado.',
   'auth.login.temporarilyBlocked':
     'Demasiadas tentativas falhadas seguidas. Por segurança, o acesso foi temporariamente bloqueado. Aguarde {minutes} minuto(s) e tente novamente.',
   'auth.login.accountDeactivated':
     'Esta conta foi desativada ou suspensa. Contacte a administração da sua empresa.',
   'auth.login.companySuspended':
     'O acesso da empresa encontra-se suspenso. Contacte a administração.',
-  'auth.login.noProfile':
-    'Conta sem perfil ativo autorizado no LT7. Contacte o administrador.',
-  'auth.login.sessionExpired':
-    'A sua sessão foi terminada ou a sua conta foi desativada.',
+  'auth.login.noProfile': 'Conta sem perfil ativo autorizado no LT7. Contacte o administrador.',
+  'auth.login.sessionExpired': 'A sua sessão foi terminada ou a sua conta foi desativada.',
   'auth.login.attemptsRemaining':
     'Restam {remaining} tentativa(s) antes do bloqueio temporário por segurança.',
   'auth.forcePassword.title': 'Definir nova palavra-passe obrigatória',
@@ -368,18 +365,15 @@ const EN_DICTIONARY: Record<TranslationKey, string> = {
   'auth.login.googleSubmit': 'Continue with Google',
   'auth.login.googleDivider': 'or sign in with Google',
   'auth.login.identifierRequired': 'Please enter your email or username and password.',
-  'auth.login.invalidCredentials':
-    'Invalid credentials or account without authorized access.',
+  'auth.login.invalidCredentials': 'Invalid credentials or account without authorized access.',
   'auth.login.temporarilyBlocked':
     'Too many consecutive failed attempts. For security, access has been temporarily blocked. Please wait {minutes} minute(s) and try again.',
   'auth.login.accountDeactivated':
     'This account has been deactivated or suspended. Contact your company administrator.',
-  'auth.login.companySuspended':
-    'Company access is currently suspended. Contact administration.',
+  'auth.login.companySuspended': 'Company access is currently suspended. Contact administration.',
   'auth.login.noProfile':
     'Account has no active authorized profile in LT7. Contact your administrator.',
-  'auth.login.sessionExpired':
-    'Your session was ended or your account has been deactivated.',
+  'auth.login.sessionExpired': 'Your session was ended or your account has been deactivated.',
   'auth.login.attemptsRemaining':
     '{remaining} attempt(s) remaining before temporary security lockout.',
   'auth.forcePassword.title': 'Set mandatory new password',
@@ -393,8 +387,7 @@ const EN_DICTIONARY: Record<TranslationKey, string> = {
 
   // Forgot Password
   'auth.forgot.title': 'Reset password',
-  'auth.forgot.subtitle':
-    'Enter your email address to receive password reset instructions.',
+  'auth.forgot.subtitle': 'Enter your email address to receive password reset instructions.',
   'auth.forgot.emailLabel': 'Email',
   'auth.forgot.emailPlaceholder': 'name@company.com',
   'auth.forgot.submit': 'Send reset email',
@@ -459,8 +452,7 @@ const EN_DICTIONARY: Record<TranslationKey, string> = {
   'employee.nav.closeMenu': 'Close menu',
   'employee.roleLabel': 'Employee',
   'employee.defaultName': 'Employee',
-  'employee.companySuspended':
-    'This company is temporarily suspended. Contact your administrator.',
+  'employee.companySuspended': 'This company is temporarily suspended. Contact your administrator.',
   'employee.scheduleUpdated': 'Schedule updated in real time: {name}',
   'employee.superadminSimulation': 'Superadmin simulation mode (PWA)',
 

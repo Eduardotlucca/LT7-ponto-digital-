@@ -68,7 +68,9 @@ export function SignaturesPage() {
         {loading ? (
           <div className="flex items-center gap-2 p-6 text-sm text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-            <span>{tx('A carregar registos de assinaturas...', 'Loading signature records...')}</span>
+            <span>
+              {tx('A carregar registos de assinaturas...', 'Loading signature records...')}
+            </span>
           </div>
         ) : signatures.length === 0 ? (
           <div className="flex flex-col items-center justify-center p-10 text-center">
@@ -90,7 +92,9 @@ export function SignaturesPage() {
                 <tr>
                   <th className="px-5 py-3">{tx('Funcionário', 'Employee')}</th>
                   <th className="px-5 py-3">{tx('Período', 'Period')}</th>
-                  <th className="px-5 py-3">{tx('Assinatura funcionário', 'Employee signature')}</th>
+                  <th className="px-5 py-3">
+                    {tx('Assinatura funcionário', 'Employee signature')}
+                  </th>
                   <th className="px-5 py-3">{tx('Assinatura empresa', 'Employer signature')}</th>
                   <th className="px-5 py-3">{tx('Estado', 'Status')}</th>
                 </tr>

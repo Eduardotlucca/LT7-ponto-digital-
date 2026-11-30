@@ -400,9 +400,11 @@ export function ReportsPage() {
           </div>
           <p className="mt-1 text-xs text-slate-600 tabular-nums">
             {tx('Base:', 'Regular:')}{' '}
-            <strong className="text-slate-900">{formatCurrencyEUR(normalRate, language)}/h</strong> ·{' '}
-            {tx('Extra:', 'Overtime:')}{' '}
-            <strong className="text-amber-700">{formatCurrencyEUR(overtimeRate, language)}/h</strong>
+            <strong className="text-slate-900">{formatCurrencyEUR(normalRate, language)}/h</strong>{' '}
+            · {tx('Extra:', 'Overtime:')}{' '}
+            <strong className="text-amber-700">
+              {formatCurrencyEUR(overtimeRate, language)}/h
+            </strong>
           </p>
         </div>
       </div>

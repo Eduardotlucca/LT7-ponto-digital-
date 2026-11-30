@@ -156,9 +156,7 @@ export function EmployeeLayout() {
 
         <div className="border-b border-slate-100 px-5 py-3.5">
           <p className="text-xs font-medium text-slate-500">
-            {isSuperadmin
-              ? tx('Empresa visualizada', 'Viewed company')
-              : t('profile.company')}
+            {isSuperadmin ? tx('Empresa visualizada', 'Viewed company') : t('profile.company')}
           </p>
           {isSuperadmin ? (
             <select
@@ -454,9 +452,7 @@ export function EmployeeLayout() {
                   <Users className="h-3.5 w-3.5 text-indigo-700" />
                   <span>
                     {tx('A visualizar empresa', 'Viewing company')}{' '}
-                    <strong>
-                      {company?.name ?? tx('Nenhuma selecionada', 'None selected')}
-                    </strong>{' '}
+                    <strong>{company?.name ?? tx('Nenhuma selecionada', 'None selected')}</strong>{' '}
                     {tx('sem funcionário selecionado.', 'with no employee selected.')}
                   </span>
                 </div>

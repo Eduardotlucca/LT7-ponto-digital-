@@ -244,10 +244,14 @@ export function SuperadminEnvironmentAccessCard({
                   <div className="flex items-center gap-2">
                     <Users className="h-4 w-4 text-slate-500" />
                     <span className="text-xs font-bold text-slate-800">
-                      {tx('2. Funcionários de {company} ({count})', '2. Employees at {company} ({count})', {
-                        company: selectedCompany.name,
-                        count: employees.length,
-                      })}
+                      {tx(
+                        '2. Funcionários de {company} ({count})',
+                        '2. Employees at {company} ({count})',
+                        {
+                          company: selectedCompany.name,
+                          count: employees.length,
+                        }
+                      )}
                     </span>
                   </div>
 

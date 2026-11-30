@@ -175,7 +175,9 @@ export function PlansPage() {
                 onClick={() => void togglePlanActive(plan)}
                 className="mt-6 w-full rounded-xl border border-slate-200 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
               >
-                {plan.active ? tx('Desativar plano', 'Deactivate plan') : tx('Ativar plano', 'Activate plan')}
+                {plan.active
+                  ? tx('Desativar plano', 'Deactivate plan')
+                  : tx('Ativar plano', 'Activate plan')}
               </button>
             </div>
           ))}

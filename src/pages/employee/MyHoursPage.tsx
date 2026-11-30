@@ -185,10 +185,14 @@ export function MyHoursPage() {
                   {formatMinutesAsHoursPT(monthlySummary.totalWorkedMinutes)}
                 </p>
                 <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                  {tx('Pausas: {{paused}} · {{days}} dia(s)', 'Breaks: {{paused}} · {{days}} day(s)', {
-                    paused: formatMinutesAsHoursPT(monthlySummary.totalPausedMinutes),
-                    days: monthlySummary.totalDaysCount,
-                  })}
+                  {tx(
+                    'Pausas: {{paused}} · {{days}} dia(s)',
+                    'Breaks: {{paused}} · {{days}} day(s)',
+                    {
+                      paused: formatMinutesAsHoursPT(monthlySummary.totalPausedMinutes),
+                      days: monthlySummary.totalDaysCount,
+                    }
+                  )}
                 </p>
               </div>
 
@@ -242,9 +246,13 @@ export function MyHoursPage() {
               <div className="rounded-2xl border border-slate-200 bg-white">
                 <div className="border-b border-slate-100 px-5 py-4">
                   <h3 className="text-sm font-bold text-slate-900">
-                    {tx('Horas trabalhadas por obra ({{period}})', 'Hours worked by site ({{period}})', {
-                      period: monthlySummary.periodLabel,
-                    })}
+                    {tx(
+                      'Horas trabalhadas por obra ({{period}})',
+                      'Hours worked by site ({{period}})',
+                      {
+                        period: monthlySummary.periodLabel,
+                      }
+                    )}
                   </h3>
                 </div>
                 <div className="grid gap-3 p-5 sm:grid-cols-2 lg:grid-cols-3">

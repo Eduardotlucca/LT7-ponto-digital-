@@ -43,9 +43,7 @@ export function ProtectedRoute({ allowedRoles }: { allowedRoles: UserRole[] }) {
           <h2 className="text-lg font-bold text-slate-900">
             {tx('Acesso Pendente de Autorização', 'Access Pending Authorization')}
           </h2>
-          <p className="mt-2 text-sm text-slate-600">
-            {authError || t('auth.login.noProfile')}
-          </p>
+          <p className="mt-2 text-sm text-slate-600">{authError || t('auth.login.noProfile')}</p>
           <p className="mt-3 text-xs text-slate-500">
             {tx('Sessão atual:', 'Current session:')} {visibleIdentity}
           </p>

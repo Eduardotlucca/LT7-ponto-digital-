@@ -216,9 +216,13 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
       const subs = await listMyPushSubscriptions(profile.uid, profile.companyId);
       setSubscriptions(subs);
       setFeedback(
-        tx('Notificações desativadas para "{{label}}".', 'Notifications disabled for "{{label}}".', {
-          label: sub.deviceLabel,
-        })
+        tx(
+          'Notificações desativadas para "{{label}}".',
+          'Notifications disabled for "{{label}}".',
+          {
+            label: sub.deviceLabel,
+          }
+        )
       );
     } catch (err) {
       setErrorMsg(
@@ -564,9 +568,13 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                         />
                         <span>
                           <strong className="block text-slate-900">
-                            {tx('Seguir horário do turno ({{name}})', 'Follow shift schedule ({{name}})', {
-                              name: syncStatus.scheduleName ?? '',
-                            })}
+                            {tx(
+                              'Seguir horário do turno ({{name}})',
+                              'Follow shift schedule ({{name}})',
+                              {
+                                name: syncStatus.scheduleName ?? '',
+                              }
+                            )}
                           </strong>
                           <span className="text-slate-500">
                             {tx(
@@ -608,7 +616,10 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                             htmlFor="reminder-entrada-time"
                             className="block text-xs font-semibold text-slate-700"
                           >
-                            {tx('Hora diária do lembrete de Entrada', 'Daily Clock In reminder time')}
+                            {tx(
+                              'Hora diária do lembrete de Entrada',
+                              'Daily Clock In reminder time'
+                            )}
                           </label>
                           <input
                             id="reminder-entrada-time"
@@ -624,7 +635,10 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                             htmlFor="reminder-saida-time"
                             className="block text-xs font-semibold text-slate-700"
                           >
-                            {tx('Hora diária do lembrete de Saída', 'Daily Clock Out reminder time')}
+                            {tx(
+                              'Hora diária do lembrete de Saída',
+                              'Daily Clock Out reminder time'
+                            )}
                           </label>
                           <input
                             id="reminder-saida-time"

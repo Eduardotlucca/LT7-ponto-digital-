@@ -1,17 +1,34 @@
 import { auth } from '../config/firebase';
 import { loadStoredImpersonationSession } from './impersonation';
 
+export interface ApiResponseDiagnosticMeta {
+  status: number;
+  statusText: string;
+  responseUrl: string;
+  responseHeaders: Record<string, string>;
+}
+
 export class ApiError extends Error {
   status: number;
   code?: string;
   retryAfterSeconds?: number;
+  responseHeaders?: Record<string, string>;
+  responseUrl?: string;
 
-  constructor(message: string, status: number, code?: string, retryAfterSeconds?: number) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    retryAfterSeconds?: number,
+    responseMeta?: Partial<ApiResponseDiagnosticMeta>
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.responseHeaders = responseMeta?.responseHeaders;
+    this.responseUrl = responseMeta?.responseUrl;
   }
 }
 
@@ -226,6 +243,22 @@ export function resolveApiUrl(
   return `${effectiveBase}${normalizedPath}`;
 }
 
+const lastResponseMetaByPath = new Map<string, ApiResponseDiagnosticMeta>();
+
+function extractResponseHeaders(headers: Headers): Record<string, string> {
+  const result: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    const lowerKey = key.toLowerCase();
+    result[lowerKey] =
+      lowerKey === 'set-cookie' || lowerKey === 'authorization' ? '[REDACTED]' : value;
+  });
+  return result;
+}
+
+export function getLastApiResponseMeta(path: string): ApiResponseDiagnosticMeta | undefined {
+  return lastResponseMetaByPath.get(path);
+}
+
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const currentUser = auth.currentUser;
   const token = currentUser ? await currentUser.getIdToken() : null;
@@ -240,17 +273,27 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
     headers.set('x-lt7-impersonation', 'true');
   }
 
+  const targetUrl = resolveApiUrl(path);
   const requestStartMs = Date.now();
   let response: Response;
   try {
-    response = await fetch(resolveApiUrl(path), {
+    response = await fetch(targetUrl, {
       ...options,
       headers,
     });
   } catch {
+    lastResponseMetaByPath.delete(path);
     throw new ApiError(buildBackendUnavailableMessage('unreachable'), 503, 'API_UNREACHABLE');
   }
   updateServerClockOffset(response, requestStartMs, Date.now());
+
+  const responseMeta: ApiResponseDiagnosticMeta = {
+    status: response.status,
+    statusText: response.statusText,
+    responseUrl: response.url || targetUrl,
+    responseHeaders: extractResponseHeaders(response.headers),
+  };
+  lastResponseMetaByPath.set(path, responseMeta);
 
   const contentType = response.headers.get('content-type') ?? '';
   const isJson = contentType.toLowerCase().includes('application/json');
@@ -263,7 +306,9 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
       throw new ApiError(
         buildBackendUnavailableMessage('invalid_json'),
         response.status === 404 ? 404 : 502,
-        'INVALID_API_RESPONSE'
+        'INVALID_API_RESPONSE',
+        undefined,
+        responseMeta
       );
     }
 
@@ -273,12 +318,19 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
         : `Erro na comunicação com o servidor (${response.status}).`,
       response.status,
       typeof payload.code === 'string' ? payload.code : undefined,
-      typeof payload.retryAfterSeconds === 'number' ? payload.retryAfterSeconds : undefined
+      typeof payload.retryAfterSeconds === 'number' ? payload.retryAfterSeconds : undefined,
+      responseMeta
     );
   }
 
   if (!isJson) {
-    throw new ApiError(buildBackendUnavailableMessage('invalid_json'), 502, 'INVALID_API_RESPONSE');
+    throw new ApiError(
+      buildBackendUnavailableMessage('invalid_json'),
+      502,
+      'INVALID_API_RESPONSE',
+      undefined,
+      responseMeta
+    );
   }
 
   return payload as T;

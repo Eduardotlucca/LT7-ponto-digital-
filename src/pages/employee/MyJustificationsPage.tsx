@@ -318,9 +318,7 @@ export function MyJustificationsPage() {
         ) : occurrences.length === 0 ? (
           <div className="flex flex-col items-center justify-center p-8 text-center sm:p-10">
             <ClipboardCheck className="h-8 w-8 text-slate-300" />
-            <p className="mt-2 text-sm font-semibold text-slate-700">
-              {t('justifications.empty')}
-            </p>
+            <p className="mt-2 text-sm font-semibold text-slate-700">{t('justifications.empty')}</p>
             <p className="mt-1 text-xs text-slate-500">
               {tx(
                 'Quando enviar uma justificação de falta ou atraso, o estado de aprovação surgirá aqui.',

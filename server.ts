@@ -209,17 +209,23 @@ app.options('*', corsMiddleware, (req: Request, res: Response) => {
 
 app.use(express.json({ limit: '1mb' }));
 
-// Normaliza prefixos /api/api/* (clientes com VITE_API_BASE_URL terminando em /api ou SW em cache) e envia hora autoritativa
+// Normaliza barras duplicadas e prefixos /api/api/* (clientes com VITE_API_BASE_URL terminando em /api ou SW em cache) e envia hora autoritativa
 app.use((req: Request, res: Response, next: NextFunction) => {
-  if (req.url.startsWith('//')) {
-    req.url = req.url.replace(/^\/{2,}/, '/');
+  const queryIndex = req.url.indexOf('?');
+  const rawPathname = queryIndex >= 0 ? req.url.slice(0, queryIndex) : req.url;
+  const querySuffix = queryIndex >= 0 ? req.url.slice(queryIndex) : '';
+
+  let normalizedPathname = rawPathname.replace(/\/{2,}/g, '/');
+  while (normalizedPathname === '/api/api' || normalizedPathname.startsWith('/api/api/')) {
+    normalizedPathname = normalizedPathname.slice(4);
   }
-  if (req.url === '/api/api' || req.url.startsWith('/api/api/')) {
-    req.url = req.url.slice(4);
-  } else if (req.url.startsWith('/api/api?')) {
-    req.url = `/api${req.url.slice(8)}`;
+
+  const normalizedUrl = `${normalizedPathname}${querySuffix}`;
+  if (normalizedUrl !== req.url) {
+    req.url = normalizedUrl;
   }
-  if (req.url === '/api' || req.url.startsWith('/api/') || req.url.startsWith('/api?')) {
+
+  if (normalizedPathname === '/api' || normalizedPathname.startsWith('/api/')) {
     res.setHeader('X-Server-Time-Ms', String(Date.now()));
   }
   next();

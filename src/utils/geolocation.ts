@@ -682,7 +682,8 @@ export async function tryCaptureGpsSilently(options?: {
     if (err instanceof GpsCaptureError) {
       return {
         gps: null,
-        permissionState: err.permissionState ?? (err.code === 'PERMISSION_DENIED' ? 'denied' : effectiveState),
+        permissionState:
+          err.permissionState ?? (err.code === 'PERMISSION_DENIED' ? 'denied' : effectiveState),
         errorCode: err.code,
       };
     }

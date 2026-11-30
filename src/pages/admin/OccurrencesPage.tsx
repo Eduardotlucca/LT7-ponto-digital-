@@ -140,7 +140,9 @@ export function OccurrencesPage() {
                   <th className="px-5 py-3">{tx('Funcionário', 'Employee')}</th>
                   <th className="px-5 py-3">{tx('Tipo', 'Type')}</th>
                   <th className="px-5 py-3">{tx('Data', 'Date')}</th>
-                  <th className="px-5 py-3">{tx('Justificação / Motivo', 'Justification / Reason')}</th>
+                  <th className="px-5 py-3">
+                    {tx('Justificação / Motivo', 'Justification / Reason')}
+                  </th>
                   <th className="px-5 py-3">{tx('Estado', 'Status')}</th>
                   <th className="px-5 py-3 text-right">{tx('Decisão', 'Decision')}</th>
                 </tr>

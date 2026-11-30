@@ -114,10 +114,7 @@ export function GlobalSettingsPage() {
 
           <div>
             <label className="text-xs font-semibold text-slate-700">
-              {tx(
-                'Retenção de registos de auditoria (dias)',
-                'Audit log retention (days)'
-              )}
+              {tx('Retenção de registos de auditoria (dias)', 'Audit log retention (days)')}
             </label>
             <input
               type="number"

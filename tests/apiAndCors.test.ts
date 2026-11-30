@@ -15,6 +15,7 @@ import {
   resolveApiUrl,
   syncServerClock,
 } from '../src/services/api';
+import { logApiRequestDiagnostics } from '../src/utils/apiDiagnostics';
 
 describe('Configuração de API cliente e CORS externo', () => {
   afterEach(() => {
@@ -216,5 +217,87 @@ describe('Configuração de API cliente e CORS externo', () => {
     const syncedValid = getServerSynchronizedTimestampIso(validDeviceGpsIso, skewedDeviceNowMs);
     expect(syncedValid.capturedAtIso).toBe(new Date(serverTimeMs - 5_000).toISOString());
     expect(syncedValid.clientNowIso).toBe(new Date(serverTimeMs).toISOString());
+  });
+
+  it('regista diagnósticos de URL, cabeçalhos de pedido e resposta sanitizados e deteta erro 404 de rota', async () => {
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const attemptSnapshot = logApiRequestDiagnostics({
+      path: '/api/time-entries/prepare',
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer secret-token-123',
+        'X-Custom-Debug': 'clock-in',
+      },
+      context: 'ClockInPage.submitPunchDirectly',
+      outcome: 'attempt',
+      apiBaseUrl: 'https://lt7-ponto-digital-api.onrender.com/api',
+    });
+
+    expect(attemptSnapshot.targetUrl).toBe(
+      'https://lt7-ponto-digital-api.onrender.com/api/time-entries/prepare'
+    );
+    expect(attemptSnapshot.routingMode).toBe('external-base-url');
+    expect(attemptSnapshot.headers.authorization).toBe('Bearer [REDACTED]');
+    expect(attemptSnapshot.headers['x-custom-debug']).toBe('clock-in');
+    expect(infoSpy).toHaveBeenCalledTimes(1);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              error: 'Endpoint de API não encontrado.',
+              code: 'API_ROUTE_NOT_FOUND',
+            }),
+            {
+              status: 404,
+              statusText: 'Not Found',
+              headers: {
+                'content-type': 'application/json; charset=utf-8',
+                server: 'cloudflare',
+                'x-server-time-ms': '1796058880367',
+                'set-cookie': 'session=secret',
+              },
+            }
+          )
+      )
+    );
+
+    let capturedErr: unknown;
+    try {
+      await apiRequest('/api/time-entries/prepare', { method: 'POST' });
+    } catch (err) {
+      capturedErr = err;
+    }
+
+    const errorSnapshot = logApiRequestDiagnostics({
+      path: '/api/time-entries/prepare',
+      method: 'POST',
+      context: 'ClockInPage.submitPunchDirectly',
+      outcome: 'error',
+      apiBaseUrl: '',
+      error: capturedErr,
+    });
+
+    expect(errorSnapshot.targetUrl).toBe('/api/time-entries/prepare');
+    expect(errorSnapshot.routingMode).toBe('same-origin-proxy');
+    expect(errorSnapshot.responseStatus).toBe(404);
+    expect(errorSnapshot.responseHeaders).toMatchObject({
+      'content-type': 'application/json; charset=utf-8',
+      server: 'cloudflare',
+      'x-server-time-ms': '1796058880367',
+      'set-cookie': '[REDACTED]',
+    });
+    expect(errorSnapshot.errorDetails).toEqual({
+      name: 'ApiError',
+      message: 'Endpoint de API não encontrado.',
+      status: 404,
+      code: 'API_ROUTE_NOT_FOUND',
+      isRouteNotFound: true,
+    });
+    expect(errorSpy).toHaveBeenCalledTimes(1);
   });
 });

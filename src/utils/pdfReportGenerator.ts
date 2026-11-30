@@ -216,7 +216,11 @@ export function generateMonthlyReportPdf(
       doc.setTextColor(15, 23, 42);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10);
-      doc.text(en ? 'Monthly summary by site / location' : 'Resumo mensal por obra / local', 14, nextY);
+      doc.text(
+        en ? 'Monthly summary by site / location' : 'Resumo mensal por obra / local',
+        14,
+        nextY
+      );
 
       autoTable(doc, {
         startY: nextY + 3,
@@ -304,7 +308,16 @@ export function generateMonthlyReportPdf(
         head: [
           en
             ? ['Date', 'Employee', 'Site(s)', 'Punches', 'Regular', 'Overtime', 'Total', 'Amount']
-            : ['Data', 'Colaborador', 'Obra(s)', 'Marcacoes', 'Normais', 'Extras', 'Total', 'Valor'],
+            : [
+                'Data',
+                'Colaborador',
+                'Obra(s)',
+                'Marcacoes',
+                'Normais',
+                'Extras',
+                'Total',
+                'Valor',
+              ],
         ],
         body: data.dailyBreakdowns.map((day) => [
           `${day.dateDisplayPT} (${day.weekdayCode})`,

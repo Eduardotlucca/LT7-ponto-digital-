@@ -56,7 +56,9 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
           <div className="w-full max-w-sm rounded-t-3xl border border-slate-200 bg-white p-6 pb-safe-modal shadow-xl sm:rounded-2xl sm:p-6">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 id="pwa-install-guide-title" className="text-base font-bold text-slate-900">
-                {isIOS ? tx('Instalar no iPhone / iPad', 'Install on iPhone / iPad') : t('pwa.install.title')}
+                {isIOS
+                  ? tx('Instalar no iPhone / iPad', 'Install on iPhone / iPad')
+                  : t('pwa.install.title')}
               </h3>
               <button
                 type="button"

@@ -7,11 +7,7 @@ interface SplashScreenProps {
   overlay?: boolean;
 }
 
-export function SplashScreen({
-  message,
-  fadingOut = false,
-  overlay = false,
-}: SplashScreenProps) {
+export function SplashScreen({ message, fadingOut = false, overlay = false }: SplashScreenProps) {
   const { t, tx } = useLanguage();
   const resolvedMessage = message ?? t('app.loading');
 

@@ -403,10 +403,7 @@ export function CompensationPage() {
                       <span className="truncate">{emp.fullName}</span>
                     </span>
                     <span className="ml-2 shrink-0 font-mono text-[11px] text-slate-500">
-                      {formatCurrencyEUR(
-                        emp.normalHourlyRateEur ?? companyNormalDefault,
-                        language
-                      )}
+                      {formatCurrencyEUR(emp.normalHourlyRateEur ?? companyNormalDefault, language)}
                       /h
                     </span>
                   </label>
@@ -564,9 +561,13 @@ export function CompensationPage() {
       <section className="rounded-2xl border border-slate-200 bg-white">
         <div className="border-b border-slate-100 px-5 py-4">
           <h2 className="text-sm font-bold text-slate-900">
-            {tx('Remuneração atual dos funcionários ({count})', 'Current employee rates ({count})', {
-              count: activeEmployees.length,
-            })}
+            {tx(
+              'Remuneração atual dos funcionários ({count})',
+              'Current employee rates ({count})',
+              {
+                count: activeEmployees.length,
+              }
+            )}
           </h2>
         </div>
         {loading ? (
@@ -601,7 +602,9 @@ export function CompensationPage() {
                         {emp.employeeGroup || emp.department || '—'}
                       </td>
                       <td className="px-5 py-3 text-slate-600">
-                        {wpNames.length > 0 ? wpNames.join(', ') : tx('Sem obra fixa', 'No fixed site')}
+                        {wpNames.length > 0
+                          ? wpNames.join(', ')
+                          : tx('Sem obra fixa', 'No fixed site')}
                       </td>
                       <td className="px-5 py-3 font-mono font-bold text-slate-900 tabular-nums">
                         {formatCurrencyEUR(normalRate, language)}/h
@@ -610,7 +613,8 @@ export function CompensationPage() {
                         {formatCurrencyEUR(overtimeRate, language)}/h
                       </td>
                       <td className="px-5 py-3 text-slate-500 tabular-nums">
-                        {emp.rateEffectiveFrom ?? tx('Valor padrão empresa', 'Company default rate')}
+                        {emp.rateEffectiveFrom ??
+                          tx('Valor padrão empresa', 'Company default rate')}
                       </td>
                     </tr>
                   );
@@ -627,9 +631,13 @@ export function CompensationPage() {
           <div className="flex items-center gap-2">
             <History className="h-4 w-4 text-slate-500" />
             <h2 className="text-sm font-bold text-slate-900">
-              {tx('Histórico completo de alterações ({count})', 'Full rate change history ({count})', {
-                count: filteredHistory.length,
-              })}
+              {tx(
+                'Histórico completo de alterações ({count})',
+                'Full rate change history ({count})',
+                {
+                  count: filteredHistory.length,
+                }
+              )}
             </h2>
           </div>
 
@@ -662,8 +670,12 @@ export function CompensationPage() {
                 <tr>
                   <th className="px-4 py-3">{tx('Início validade', 'Effective from')}</th>
                   <th className="px-4 py-3">{tx('Funcionário', 'Employee')}</th>
-                  <th className="px-4 py-3">{tx('Anterior → Novo (Normal)', 'Previous → New (Regular)')}</th>
-                  <th className="px-4 py-3">{tx('Anterior → Novo (Extra)', 'Previous → New (Overtime)')}</th>
+                  <th className="px-4 py-3">
+                    {tx('Anterior → Novo (Normal)', 'Previous → New (Regular)')}
+                  </th>
+                  <th className="px-4 py-3">
+                    {tx('Anterior → Novo (Extra)', 'Previous → New (Overtime)')}
+                  </th>
                   <th className="px-4 py-3">{tx('Âmbito / Motivo', 'Scope / Reason')}</th>
                   <th className="px-4 py-3">{tx('Responsável', 'Updated by')}</th>
                 </tr>

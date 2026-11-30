@@ -151,7 +151,8 @@ export function ForcePasswordChangeScreen() {
               htmlFor="force-new-password"
               className="block text-xs font-semibold text-slate-700"
             >
-              {t('auth.forcePassword.newLabel')} ({tx('mínimo 6 carateres', 'minimum 6 characters')})
+              {t('auth.forcePassword.newLabel')} ({tx('mínimo 6 carateres', 'minimum 6 characters')}
+              )
             </label>
             <div className="relative mt-1">
               <input

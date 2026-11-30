@@ -423,7 +423,9 @@ export function MyEspelhoPage() {
                           ? tx('Sem marcação em dia útil', 'No punch on scheduled workday')
                           : tx('Sem marcações', 'No punches'),
                       day.hasJustification ? tx('Com justificação', 'With justification') : '',
-                      day.showAsterisk ? tx('Assinalado com asterisco', 'Marked with asterisk') : '',
+                      day.showAsterisk
+                        ? tx('Assinalado com asterisco', 'Marked with asterisk')
+                        : '',
                     ]
                       .filter(Boolean)
                       .join(' · ');
@@ -589,7 +591,12 @@ export function MyEspelhoPage() {
                         )}
                       </p>
                     ) : (
-                      <p>{tx('Sem batidas registadas neste dia.', 'No punches recorded on this day.')}</p>
+                      <p>
+                        {tx(
+                          'Sem batidas registadas neste dia.',
+                          'No punches recorded on this day.'
+                        )}
+                      </p>
                     )}
                   </div>
                 ) : (

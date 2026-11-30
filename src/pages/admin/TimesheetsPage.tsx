@@ -307,10 +307,7 @@ export function TimesheetsPage() {
       setActionError(
         err instanceof Error
           ? err.message
-          : tx(
-              'Erro ao guardar espelho de ponto calculado.',
-              'Error saving calculated timesheet.'
-            )
+          : tx('Erro ao guardar espelho de ponto calculado.', 'Error saving calculated timesheet.')
       );
     } finally {
       setBusyEmployeeUid(null);
@@ -435,7 +432,8 @@ export function TimesheetsPage() {
                 {formatMinutesAsHoursPT(calculation.totalWorkedMinutes)}
               </p>
               <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                {tx('Pausas:', 'Breaks:')} {formatMinutesAsHoursPT(calculation.totalPausedMinutes)} ·{' '}
+                {tx('Pausas:', 'Breaks:')} {formatMinutesAsHoursPT(calculation.totalPausedMinutes)}{' '}
+                ·{' '}
                 {tx('{count} registo(s) diário(s)', '{count} daily record(s)', {
                   count: calculation.totalDaysCount,
                 })}
@@ -451,10 +449,14 @@ export function TimesheetsPage() {
                 {formatCurrencyEUR(calculation.totalPayEur, language)}
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                {tx('{verified}/{total} registos verificados', '{verified}/{total} verified entries', {
-                  verified: calculation.validation.verifiedEntriesCount,
-                  total: calculation.validation.totalEntriesCount,
-                })}
+                {tx(
+                  '{verified}/{total} registos verificados',
+                  '{verified}/{total} verified entries',
+                  {
+                    verified: calculation.validation.verifiedEntriesCount,
+                    total: calculation.validation.totalEntriesCount,
+                  }
+                )}
               </p>
             </div>
           </div>
@@ -467,7 +469,10 @@ export function TimesheetsPage() {
               </span>
               <span>
                 · {tx('Fuso horário', 'Timezone')} <code className="font-mono">Europe/Lisbon</code>{' '}
-                · {tx('Tolerância {min} min', 'Tolerance {min} min', { min: calculation.toleranceMinutes })}
+                ·{' '}
+                {tx('Tolerância {min} min', 'Tolerance {min} min', {
+                  min: calculation.toleranceMinutes,
+                })}
               </span>
             </div>
             {calculation.validation.calculationHash && (
@@ -513,9 +518,13 @@ export function TimesheetsPage() {
       <div className="rounded-2xl border border-slate-200 bg-white">
         <div className="border-b border-slate-100 px-5 py-4">
           <h2 className="text-sm font-bold text-slate-900">
-            {tx('Apuramento mensal por colaborador ({period})', 'Monthly summary by employee ({period})', {
-              period: periodLabel,
-            })}
+            {tx(
+              'Apuramento mensal por colaborador ({period})',
+              'Monthly summary by employee ({period})',
+              {
+                period: periodLabel,
+              }
+            )}
           </h2>
           <p className="mt-0.5 text-xs text-slate-500">
             {tx(
@@ -552,7 +561,9 @@ export function TimesheetsPage() {
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-100 bg-slate-50/70 font-semibold text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">{tx('Colaborador / Horário', 'Employee / Schedule')}</th>
+                  <th className="px-4 py-3">
+                    {tx('Colaborador / Horário', 'Employee / Schedule')}
+                  </th>
                   <th className="px-4 py-3">{tx('Dias', 'Days')}</th>
                   <th className="px-4 py-3">{tx('Pausas', 'Breaks')}</th>
                   <th className="px-4 py-3">{tx('H. Normais', 'Regular')}</th>
@@ -669,7 +680,9 @@ export function TimesheetsPage() {
                               >
                                 <Lock className="h-3.5 w-3.5" />
                                 <span>
-                                  {isClosed ? tx('Atualizar fecho', 'Update close') : tx('Fechar', 'Close')}
+                                  {isClosed
+                                    ? tx('Atualizar fecho', 'Update close')
+                                    : tx('Fechar', 'Close')}
                                 </span>
                               </button>
                             </>
@@ -845,7 +858,9 @@ export function TimesheetsPage() {
                             </ul>
                           ) : day.lateMinutes > 0 ? (
                             <span className="text-[11px] text-amber-700">
-                              {tx('Atraso: {min} min', 'Delay: {min} min', { min: day.lateMinutes })}
+                              {tx('Atraso: {min} min', 'Delay: {min} min', {
+                                min: day.lateMinutes,
+                              })}
                             </span>
                           ) : (
                             <span className="text-[11px] text-emerald-700">

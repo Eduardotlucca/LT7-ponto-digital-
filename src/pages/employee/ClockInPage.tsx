@@ -50,6 +50,7 @@ import {
   WorkplaceRecord,
   getEmployeeAssignedWorkplaceIds,
 } from '../../types/domain';
+import { logApiRequestDiagnostics } from '../../utils/apiDiagnostics';
 import {
   formatCoordinatesPT,
   formatDateTimePT,
@@ -372,7 +373,10 @@ export function ClockInPage() {
           candidateWorkplaces.find((w) => w.id === targetId) ?? candidateWorkplaces[0] ?? null;
       } else if (type === 'TRANSFERENCIA_OBRA') {
         const targetId =
-          explicitWorkplaceId || selectedTransferTargetId || transferDestinationOptions[0]?.id || '';
+          explicitWorkplaceId ||
+          selectedTransferTargetId ||
+          transferDestinationOptions[0]?.id ||
+          '';
         chosenWorkplace = transferDestinationOptions.find((w) => w.id === targetId) ?? null;
         if (!chosenWorkplace) {
           setErrorMessage(
@@ -475,7 +479,10 @@ export function ClockInPage() {
       let resolvedTargetWorkplaceId = '';
       if (type === 'TRANSFERENCIA_OBRA') {
         resolvedTargetWorkplaceId =
-          explicitWorkplaceId || selectedTransferTargetId || transferDestinationOptions[0]?.id || '';
+          explicitWorkplaceId ||
+          selectedTransferTargetId ||
+          transferDestinationOptions[0]?.id ||
+          '';
         if (!resolvedTargetWorkplaceId) {
           setErrorMessage(
             tx(
@@ -510,6 +517,13 @@ export function ClockInPage() {
           ? getServerSynchronizedTimestampIso(capturedGps.capturedAtIso, Date.now())
           : null;
 
+        logApiRequestDiagnostics({
+          path: '/api/time-entries/prepare',
+          method: 'POST',
+          context: 'ClockInPage.submitPunchDirectly',
+          outcome: 'attempt',
+        });
+
         const prepared = await apiRequest<PreparedTimeEntryResponse>('/api/time-entries/prepare', {
           method: 'POST',
           body: JSON.stringify({
@@ -530,6 +544,13 @@ export function ClockInPage() {
                 }
               : {}),
           }),
+        });
+
+        logApiRequestDiagnostics({
+          path: '/api/time-entries/prepare',
+          method: 'POST',
+          context: 'ClockInPage.submitPunchDirectly',
+          outcome: 'success',
         });
 
         const newEntryPayload = {
@@ -656,6 +677,13 @@ export function ClockInPage() {
 
         void loadTodayEntries();
       } catch (err) {
+        logApiRequestDiagnostics({
+          path: '/api/time-entries/prepare',
+          method: 'POST',
+          context: 'ClockInPage.submitPunchDirectly',
+          outcome: 'error',
+          error: err,
+        });
         if (err instanceof ApiError && err.code === 'INVALID_PUNCH_SEQUENCE') {
           void loadTodayEntries();
         }
@@ -921,7 +949,9 @@ export function ClockInPage() {
                   onChange={(e) => setSelectedMainWorkplaceId(e.target.value)}
                   className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500 sm:w-64"
                 >
-                  <option value="">{tx('Sem local selecionado (opcional)', 'No site selected (optional)')}</option>
+                  <option value="">
+                    {tx('Sem local selecionado (opcional)', 'No site selected (optional)')}
+                  </option>
                   {candidateWorkplaces.map((wp) => (
                     <option key={wp.id} value={wp.id}>
                       {wp.name}
@@ -948,62 +978,63 @@ export function ClockInPage() {
         </div>
 
         {/* Transferência inline compacta apenas quando em trabalho e com outras obras */}
-        {allowedNextTypes.includes('TRANSFERENCIA_OBRA') && transferDestinationOptions.length > 0 && (
-          <div className="mt-4 border-t border-slate-100 pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="inline-flex items-center gap-1.5 text-slate-600">
-                <HardHat className="h-3.5 w-3.5 text-indigo-600" />
-                <span>
-                  {currentWorkplaceDisplay
-                    ? `${t('punch.workplace.label')}: ${currentWorkplaceDisplay}`
-                    : t('punch.workplace.none')}
+        {allowedNextTypes.includes('TRANSFERENCIA_OBRA') &&
+          transferDestinationOptions.length > 0 && (
+            <div className="mt-4 border-t border-slate-100 pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 text-slate-600">
+                  <HardHat className="h-3.5 w-3.5 text-indigo-600" />
+                  <span>
+                    {currentWorkplaceDisplay
+                      ? `${t('punch.workplace.label')}: ${currentWorkplaceDisplay}`
+                      : t('punch.workplace.none')}
+                  </span>
                 </span>
-              </span>
 
-              <button
-                type="button"
-                disabled={submittingType !== null || loadingToday}
-                onClick={() => setTransferSelectorOpen((prev) => !prev)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
-              >
-                <ArrowRightLeft className="h-3.5 w-3.5" />
-                <span>{t('punch.workplace.transfer')}</span>
-              </button>
-            </div>
-
-            {transferSelectorOpen && (
-              <div className="mt-3 flex flex-col gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/60 p-3 sm:flex-row sm:items-center">
-                <select
-                  aria-label={t('punch.workplace.select')}
-                  value={selectedTransferTargetId}
-                  onChange={(e) => setSelectedTransferTargetId(e.target.value)}
-                  className="min-h-[40px] flex-1 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500"
-                >
-                  {transferDestinationOptions.map((wp) => (
-                    <option key={wp.id} value={wp.id}>
-                      {wp.name}
-                      {wp.city ? ` (${wp.city})` : ''}
-                    </option>
-                  ))}
-                </select>
                 <button
                   type="button"
-                  disabled={!selectedTransferTargetId || submittingType !== null}
-                  onClick={() =>
-                    handleSelectPunchAction('TRANSFERENCIA_OBRA', selectedTransferTargetId)
-                  }
-                  className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
+                  disabled={submittingType !== null || loadingToday}
+                  onClick={() => setTransferSelectorOpen((prev) => !prev)}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
                 >
-                  {submittingType === 'TRANSFERENCIA_OBRA' ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <span>{t('punch.workplace.transferConfirm')}</span>
-                  )}
+                  <ArrowRightLeft className="h-3.5 w-3.5" />
+                  <span>{t('punch.workplace.transfer')}</span>
                 </button>
               </div>
-            )}
-          </div>
-        )}
+
+              {transferSelectorOpen && (
+                <div className="mt-3 flex flex-col gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/60 p-3 sm:flex-row sm:items-center">
+                  <select
+                    aria-label={t('punch.workplace.select')}
+                    value={selectedTransferTargetId}
+                    onChange={(e) => setSelectedTransferTargetId(e.target.value)}
+                    className="min-h-[40px] flex-1 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500"
+                  >
+                    {transferDestinationOptions.map((wp) => (
+                      <option key={wp.id} value={wp.id}>
+                        {wp.name}
+                        {wp.city ? ` (${wp.city})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!selectedTransferTargetId || submittingType !== null}
+                    onClick={() =>
+                      handleSelectPunchAction('TRANSFERENCIA_OBRA', selectedTransferTargetId)
+                    }
+                    className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
+                  >
+                    {submittingType === 'TRANSFERENCIA_OBRA' ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <span>{t('punch.workplace.transferConfirm')}</span>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
         {errorMessage && (
           <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm text-rose-800">

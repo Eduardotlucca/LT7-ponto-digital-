@@ -556,9 +556,13 @@ export function WorkplacesPage() {
 
                   <div className="mt-3 rounded-xl border border-slate-100 bg-slate-50/80 px-3 py-2 text-xs">
                     <p className="font-semibold text-slate-700 tabular-nums">
-                      {tx('Equipa fixa: {{count}} funcionário(s)', 'Fixed team: {{count}} employee(s)', {
-                        count: assignedToThis.length,
-                      })}
+                      {tx(
+                        'Equipa fixa: {{count}} funcionário(s)',
+                        'Fixed team: {{count}} employee(s)',
+                        {
+                          count: assignedToThis.length,
+                        }
+                      )}
                     </p>
                     <p className="mt-0.5 truncate text-[11px] text-slate-500">
                       {assignedToThis.length === 0
@@ -670,7 +674,9 @@ export function WorkplacesPage() {
               <div>
                 <label className="text-xs font-semibold text-slate-700">
                   {tx('Morada', 'Address')}{' '}
-                  <span className="font-normal text-slate-400">{tx('(opcional)', '(optional)')}</span>
+                  <span className="font-normal text-slate-400">
+                    {tx('(opcional)', '(optional)')}
+                  </span>
                 </label>
                 <input
                   value={form.address}

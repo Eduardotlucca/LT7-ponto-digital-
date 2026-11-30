@@ -278,10 +278,14 @@ export function SchedulesPage() {
                 {s.startTime} — {s.endTime}
               </p>
               <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                {tx('Pausa: {break} min · Carga diária: {hours}h', 'Break: {break} min · Daily workload: {hours}h', {
-                  break: s.breakMinutes,
-                  hours: Math.round((s.dailyMinutes / 60) * 10) / 10,
-                })}
+                {tx(
+                  'Pausa: {break} min · Carga diária: {hours}h',
+                  'Break: {break} min · Daily workload: {hours}h',
+                  {
+                    break: s.breakMinutes,
+                    hours: Math.round((s.dailyMinutes / 60) * 10) / 10,
+                  }
+                )}
               </p>
               <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
                 <span className="text-xs text-slate-600">
@@ -305,7 +309,9 @@ export function SchedulesPage() {
                     className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                   >
                     <Power className="h-3 w-3" />
-                    <span>{s.active ? tx('Desativar', 'Deactivate') : tx('Ativar', 'Activate')}</span>
+                    <span>
+                      {s.active ? tx('Desativar', 'Deactivate') : tx('Ativar', 'Activate')}
+                    </span>
                   </button>
                 </div>
               </div>

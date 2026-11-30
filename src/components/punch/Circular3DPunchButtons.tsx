@@ -16,7 +16,8 @@ interface PunchButtonTheme {
     | 'punch.action.PAUSA_INICIO'
     | 'punch.action.PAUSA_FIM'
     | 'punch.action.SAIDA';
-  hintKey: 'punch.sub.ENTRADA' | 'punch.sub.PAUSA_INICIO' | 'punch.sub.PAUSA_FIM' | 'punch.sub.SAIDA';
+  hintKey:
+    'punch.sub.ENTRADA' | 'punch.sub.PAUSA_INICIO' | 'punch.sub.PAUSA_FIM' | 'punch.sub.SAIDA';
   icon: typeof LogIn;
   enabledClasses: string;
   disabledClasses: string;
@@ -109,9 +110,7 @@ export function Circular3DPunchButtons({
               aria-disabled={isButtonDisabled}
               onClick={() => onSelect(btn.type)}
               className={`group relative flex touch-manipulation select-none flex-col items-center justify-center rounded-full outline-none transition-all duration-150 ${
-                singleMode
-                  ? 'h-32 w-32 sm:h-36 sm:w-36'
-                  : 'h-28 w-28 sm:h-32 sm:w-32'
+                singleMode ? 'h-32 w-32 sm:h-36 sm:w-36' : 'h-28 w-28 sm:h-32 sm:w-32'
               } ${btn.ringGlow} ${!disabled ? btn.enabledClasses : btn.disabledClasses}`}
             >
               {/* Reflexo especular superior */}

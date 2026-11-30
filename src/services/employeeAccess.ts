@@ -651,9 +651,7 @@ export async function toggleEmployeeAppAccess(params: {
   const en = params.language === 'en';
   if (employee.companyId !== companyId) {
     throw new Error(
-      en
-        ? 'Employee does not belong to this company.'
-        : 'Funcionário não pertence a esta empresa.'
+      en ? 'Employee does not belong to this company.' : 'Funcionário não pertence a esta empresa.'
     );
   }
   if (employee.uid.startsWith('pendente-')) {

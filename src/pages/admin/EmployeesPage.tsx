@@ -298,10 +298,7 @@ export function EmployeesPage() {
       (emailLower.length < 5 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLower))
     ) {
       setFormError(
-        tx(
-          'Se preenchido, indique um e-mail válido.',
-          'If provided, enter a valid email address.'
-        )
+        tx('Se preenchido, indique um e-mail válido.', 'If provided, enter a valid email address.')
       );
       return;
     }
@@ -435,9 +432,13 @@ export function EmployeesPage() {
           });
         }
         setFeedbackMessage(
-          tx('Ficha de {{name}} atualizada com sucesso.', 'Profile for {{name}} updated successfully.', {
-            name: fullName,
-          })
+          tx(
+            'Ficha de {{name}} atualizada com sucesso.',
+            'Profile for {{name}} updated successfully.',
+            {
+              name: fullName,
+            }
+          )
         );
 
         const wpNames = normalizedWpIds
@@ -907,7 +908,9 @@ export function EmployeesPage() {
                   <th className="px-5 py-3">{tx('Nome / Grupo', 'Name / Team')}</th>
                   <th className="px-5 py-3">{tx('Acesso App', 'App Access')}</th>
                   <th className="px-5 py-3">{tx('Horário / Jornada', 'Schedule / Shift')}</th>
-                  <th className="px-5 py-3">{tx('Obras atribuídas (GPS)', 'Assigned sites (GPS)')}</th>
+                  <th className="px-5 py-3">
+                    {tx('Obras atribuídas (GPS)', 'Assigned sites (GPS)')}
+                  </th>
                   <th className="px-5 py-3">{tx('Valor hora', 'Hourly rate')}</th>
                   <th className="px-5 py-3">{tx('Estado', 'Status')}</th>
                   <th className="px-5 py-3 text-right">{tx('Ações', 'Actions')}</th>
@@ -1498,7 +1501,10 @@ export function EmployeesPage() {
                             >
                               <KeyRound className="h-3 w-3" />
                               <span>
-                                {tx('Criar nova senha / utilizador', 'Create new password / username')}
+                                {tx(
+                                  'Criar nova senha / utilizador',
+                                  'Create new password / username'
+                                )}
                               </span>
                             </button>
                           </div>
@@ -1774,7 +1780,10 @@ export function EmployeesPage() {
 
               <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3.5 sm:col-span-2">
                 <p className="text-xs font-bold text-slate-800">
-                  {tx('Remuneração horária individual (€ / hora)', 'Individual hourly rate (€ / hour)')}{' '}
+                  {tx(
+                    'Remuneração horária individual (€ / hora)',
+                    'Individual hourly rate (€ / hour)'
+                  )}{' '}
                   <span className="font-normal text-slate-500">
                     {tx('(opcional)', '(optional)')}
                   </span>

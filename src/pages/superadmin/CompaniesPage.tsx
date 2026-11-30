@@ -124,7 +124,9 @@ export function CompaniesPage() {
       }
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : tx('Erro ao processar logótipo.', 'Error processing logo.');
+        err instanceof Error
+          ? err.message
+          : tx('Erro ao processar logótipo.', 'Error processing logo.');
       if (mode === 'create') {
         setFormError(message);
       } else {
@@ -269,7 +271,9 @@ export function CompaniesPage() {
       await loadData();
     } catch (err) {
       setFormError(
-        err instanceof Error ? err.message : tx('Erro ao registar empresa.', 'Error registering company.')
+        err instanceof Error
+          ? err.message
+          : tx('Erro ao registar empresa.', 'Error registering company.')
       );
     } finally {
       setSubmitting(false);
@@ -383,7 +387,9 @@ export function CompaniesPage() {
       setEditingCompany(null);
     } catch (err) {
       setEditError(
-        err instanceof Error ? err.message : tx('Erro ao atualizar empresa.', 'Error updating company.')
+        err instanceof Error
+          ? err.message
+          : tx('Erro ao atualizar empresa.', 'Error updating company.')
       );
     } finally {
       setEditSubmitting(false);
@@ -572,7 +578,9 @@ export function CompaniesPage() {
                             onClick={() => void handleToggleStatus(c)}
                             className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
                           >
-                            {c.status === 'ATIVA' ? tx('Suspender', 'Suspend') : tx('Ativar', 'Activate')}
+                            {c.status === 'ATIVA'
+                              ? tx('Suspender', 'Suspend')
+                              : tx('Ativar', 'Activate')}
                           </button>
                         </div>
                       </td>
@@ -681,7 +689,10 @@ export function CompaniesPage() {
                   required
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder={tx('Ex: Lusitana Engenharia, Lda.', 'E.g. Lusitana Engineering Ltd.')}
+                  placeholder={tx(
+                    'Ex: Lusitana Engenharia, Lda.',
+                    'E.g. Lusitana Engineering Ltd.'
+                  )}
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 />
               </div>
@@ -777,7 +788,8 @@ export function CompaniesPage() {
                 >
                   {plans.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} — {formatCurrencyEUR(p.monthlyPriceEur, language)}/{tx('mês', 'mo')} (
+                      {p.name} — {formatCurrencyEUR(p.monthlyPriceEur, language)}/{tx('mês', 'mo')}{' '}
+                      (
                       {tx('até {{max}} funcionários', 'up to {{max}} employees', {
                         max: p.maxEmployees,
                       })}

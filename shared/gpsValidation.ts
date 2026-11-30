@@ -66,7 +66,7 @@ export function validateSubmittedPunchGps(params: {
   const nowMs = params.nowMs ?? Date.now();
 
   if (!params.gps) {
-    if (params.source === 'PWA' || params.requireGps) {
+    if (params.source === 'PWA' && params.requireGps) {
       return {
         ok: false,
         statusCode: 403,
