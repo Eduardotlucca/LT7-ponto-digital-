@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowRightLeft,
   BellRing,
   CheckCircle2,
   Clock,
+  ExternalLink,
   FileEdit,
   Loader2,
   MapPin,
@@ -13,7 +15,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { collection, getDocs, onSnapshot, query, where } from 'firebase/firestore';
 import { PageHeader } from '../../components/common/PageHeader';
 import { TimeEntryMap } from '../../components/maps/TimeEntryMap';
 import { db, handleFirestoreError } from '../../config/firebase';
@@ -29,6 +31,7 @@ import {
   WorkplaceTransferRecord,
 } from '../../types/domain';
 import {
+  buildGoogleMapsUrl,
   formatCoordinatesPT,
   formatDateTimePT,
   formatGpsStatusLabel,
@@ -66,6 +69,8 @@ interface DispatchRemindersResponse {
 
 export function TimeEntriesPage() {
   const { profile, company } = useAuth();
+  const [searchParams] = useSearchParams();
+  const requestedEntryId = searchParams.get('entry');
   const [entries, setEntries] = useState<TimeEntryRecord[]>([]);
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
   const [transfers, setTransfers] = useState<WorkplaceTransferRecord[]>([]);
@@ -77,7 +82,7 @@ export function TimeEntriesPage() {
   const [filterWorkplaceId, setFilterWorkplaceId] = useState('ALL');
   const [filterType, setFilterType] = useState<'ALL' | TimeEntryType>('ALL');
   const [filterDateKey, setFilterDateKey] = useState('');
-  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(requestedEntryId);
   const [showAllFilteredOnMap, setShowAllFilteredOnMap] = useState(false);
 
   // Modal de registo de correção em histórico de auditoria (mantendo registo original imutável)
@@ -175,6 +180,37 @@ export function TimeEntriesPage() {
     void loadEntriesAndMapData();
     void loadOverdueReminders();
   }, [loadEntriesAndMapData, loadOverdueReminders]);
+
+  useEffect(() => {
+    if (requestedEntryId) {
+      setSelectedEntryId(requestedEntryId);
+    }
+  }, [requestedEntryId]);
+
+  useEffect(() => {
+    if (!profile?.companyId || !profile.uid) return;
+    const cid = profile.companyId;
+    const scopeConstraint =
+      profile.role === 'SUPERADMIN'
+        ? where('companyId', '==', cid)
+        : where('adminUids', 'array-contains', profile.uid);
+
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'timeEntries'), scopeConstraint),
+      (snapshot) => {
+        const liveEntries = snapshot.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord)
+          .filter((item) => item.companyId === cid)
+          .sort((a, b) => b.recordedAtIso.localeCompare(a.recordedAtIso));
+        setEntries(liveEntries);
+      },
+      () => {
+        // Mantém os dados carregados por getDocs caso o stream encontre erro transitório
+      }
+    );
+
+    return () => unsubscribe();
+  }, [profile?.companyId, profile?.role, profile?.uid]);
 
   const employeeOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -679,6 +715,19 @@ export function TimeEntriesPage() {
                   <p className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
                     {formatCoordinatesPT(selectedEntry.latitude, selectedEntry.longitude)}
                   </p>
+                  {buildGoogleMapsUrl(selectedEntry.latitude, selectedEntry.longitude) && (
+                    <a
+                      href={
+                        buildGoogleMapsUrl(selectedEntry.latitude, selectedEntry.longitude) ?? '#'
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-2 inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5 text-indigo-600" />
+                      <span>Abrir no Google Maps</span>
+                    </a>
+                  )}
                 </div>
 
                 <div className="border-t border-slate-200 pt-3">

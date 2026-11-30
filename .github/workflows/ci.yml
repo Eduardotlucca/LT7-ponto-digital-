@@ -23,10 +23,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
-      - name: Instalar dependências
-        run: npm ci
+      - name: Configurar Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Instalar dependências (bun.lock)
+        run: bun install --frozen-lockfile
 
       - name: Executar testes automatizados
         run: npm test

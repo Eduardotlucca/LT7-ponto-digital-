@@ -23,10 +23,17 @@ export function isValidEmployeeUsernameFormat(username: string): boolean {
   return /^[a-z0-9._-]{3,40}$/.test(username);
 }
 
-export function buildSyntheticEmployeeAuthEmail(username: string, companyId: string): string {
+export function buildSyntheticEmployeeAuthEmail(
+  username: string,
+  companyId: string,
+  reissueTag?: string
+): string {
   const safeUsername = normalizeEmployeeUsername(username).replace(/[^a-z0-9._-]/g, '');
   const safeCompany = companyId.toLowerCase().replace(/[^a-z0-9_-]/g, '');
-  return `${safeUsername}.${safeCompany}@usr.lt7ponto.pt`;
+  const safeTag = reissueTag ? reissueTag.toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+  return safeTag
+    ? `${safeUsername}.${safeTag}.${safeCompany}@usr.lt7ponto.pt`
+    : `${safeUsername}.${safeCompany}@usr.lt7ponto.pt`;
 }
 
 export type EmployeeAccessStatus = 'SEM_ACESSO' | 'ATIVO' | 'SUSPENSO';
@@ -194,6 +201,7 @@ export async function createEmployeeWithOptionalAccess(
   employeeId: string;
   uid: string;
   username: string | null;
+  temporaryPassword: string | null;
 }> {
   const { companyId, companyName, adminUids, employeeData, accessConfig, actor } = params;
 
@@ -265,6 +273,7 @@ export async function createEmployeeWithOptionalAccess(
       ...(normalizedUsername
         ? {
             username: normalizedUsername,
+            temporaryPassword: accessConfig?.password ?? null,
             accessActive,
             forcePasswordChange,
             accessCreatedAtIso: nowIso,
@@ -272,6 +281,7 @@ export async function createEmployeeWithOptionalAccess(
             accessRevokedAtIso: null,
           }
         : {
+            temporaryPassword: null,
             accessActive: false,
             forcePasswordChange: false,
             accessCreatedAtIso: null,
@@ -419,6 +429,7 @@ export async function createEmployeeWithOptionalAccess(
       employeeId: empRef.id,
       uid: linkedUid,
       username: normalizedUsername,
+      temporaryPassword: normalizedUsername && accessConfig ? accessConfig.password : null,
     };
   } catch (err) {
     // Reverter conta Firebase Auth criada se o lote Firestore falhar (zero contas órfãs)
@@ -443,7 +454,12 @@ export async function provisionAccessForExistingEmployee(params: {
   accessActive: boolean;
   forcePasswordChange: boolean;
   actor: EmployeeActorContext;
-}): Promise<{ uid: string; username: string; accessCreatedAtIso: string }> {
+}): Promise<{
+  uid: string;
+  username: string;
+  accessCreatedAtIso: string;
+  temporaryPassword: string;
+}> {
   const {
     companyId,
     adminUids,
@@ -532,6 +548,7 @@ export async function provisionAccessForExistingEmployee(params: {
     batch.update(doc(db, 'employees', employee.id), {
       uid: newUid,
       username: normalizedUsername,
+      temporaryPassword: password,
       accessActive,
       forcePasswordChange,
       accessCreatedAtIso,
@@ -559,7 +576,12 @@ export async function provisionAccessForExistingEmployee(params: {
       adminUids: normalizedAdmins,
     });
 
-    return { uid: newUid, username: normalizedUsername, accessCreatedAtIso };
+    return {
+      uid: newUid,
+      username: normalizedUsername,
+      accessCreatedAtIso,
+      temporaryPassword: password,
+    };
   } catch (err) {
     if (provisionedAuthUser) {
       await deleteUser(provisionedAuthUser).catch(() => undefined);
@@ -685,6 +707,7 @@ export async function deleteEmployeeAppAccess(params: {
   batch.update(doc(db, 'employees', employee.id), {
     uid: `pendente-${employee.id}`,
     username: null,
+    temporaryPassword: null,
     accessActive: false,
     forcePasswordChange: false,
     accessCreatedAtIso: null,
@@ -768,17 +791,19 @@ export async function resetEmployeePassword(params: {
   employee: EmployeeRecord;
   mode: 'SEND_RESET_EMAIL' | 'WITH_CURRENT_PASSWORD' | 'FORCE_ON_NEXT_LOGIN';
   currentPassword?: string;
+  newUsername?: string;
   newPassword?: string;
   confirmNewPassword?: string;
   forcePasswordChange?: boolean;
   actor: EmployeeActorContext;
-}): Promise<string> {
+}): Promise<{ message: string; username: string | null; temporaryPassword: string | null }> {
   const {
     companyId,
     adminUids,
     employee,
     mode,
     currentPassword,
+    newUsername,
     newPassword,
     confirmNewPassword,
     forcePasswordChange = true,
@@ -799,14 +824,18 @@ export async function resetEmployeePassword(params: {
       force: true,
       actor,
     });
-    return `O colaborador "${employee.fullName}" será obrigado a definir uma nova palavra-passe no próximo início de sessão.`;
+    return {
+      message: `O colaborador "${employee.fullName}" será obrigado a definir uma nova palavra-passe no próximo início de sessão.`,
+      username: employee.username ?? null,
+      temporaryPassword: employee.temporaryPassword ?? null,
+    };
   }
 
   if (mode === 'SEND_RESET_EMAIL') {
     const email = employee.email?.trim().toLowerCase() ?? '';
     if (!email || isSyntheticAuthEmail(email)) {
       throw new Error(
-        'Este colaborador não tem um e-mail pessoal associado à autenticação. Utilize "Forçar troca no próximo login" ou redefina com a palavra-passe atual.'
+        'Este colaborador não tem um e-mail pessoal associado à autenticação. Utilize "Criar nova senha e/ou utilizador".'
       );
     }
     try {
@@ -826,11 +855,19 @@ export async function resetEmployeePassword(params: {
       summary: `E-mail de reposição de palavra-passe enviado para ${employee.fullName}.`,
       adminUids: normalizedAdmins,
     });
-    return `E-mail de reposição de palavra-passe enviado para ${email}.`;
+    return {
+      message: `E-mail de reposição de palavra-passe enviado para ${email}.`,
+      username: employee.username ?? null,
+      temporaryPassword: employee.temporaryPassword ?? null,
+    };
   }
 
   // mode === 'WITH_CURRENT_PASSWORD'
-  if (!currentPassword || !newPassword || !confirmNewPassword) {
+  const effectiveCurrentPassword = currentPassword?.trim()
+    ? currentPassword
+    : (employee.temporaryPassword ?? '');
+
+  if (!effectiveCurrentPassword || !newPassword || !confirmNewPassword) {
     throw new Error('Preencha a palavra-passe atual, a nova palavra-passe e a confirmação.');
   }
   if (newPassword.length < 6) {
@@ -840,13 +877,34 @@ export async function resetEmployeePassword(params: {
     throw new Error('A confirmação da nova palavra-passe não coincide.');
   }
 
+  const currentUsername = employee.username ? normalizeEmployeeUsername(employee.username) : null;
+  const requestedUsername = newUsername?.trim()
+    ? normalizeEmployeeUsername(newUsername)
+    : currentUsername;
+
+  if (requestedUsername && !isValidEmployeeUsernameFormat(requestedUsername)) {
+    throw new Error(
+      'O nome de utilizador deve ter entre 3 e 40 carateres (letras minúsculas, números, ".", "_" ou "-").'
+    );
+  }
+
+  const usernameChanged = Boolean(requestedUsername && requestedUsername !== currentUsername);
+  if (usernameChanged && requestedUsername) {
+    const available = await isUsernameGloballyAvailable(requestedUsername);
+    if (!available) {
+      throw new Error(
+        `O nome de utilizador "@${requestedUsername}" já está em utilização na plataforma.`
+      );
+    }
+  }
+
   const userSnap = await getDoc(doc(db, 'users', employee.uid));
   const userData = userSnap.exists()
-    ? (userSnap.data() as { authEmail?: string; email?: string })
+    ? (userSnap.data() as { authEmail?: string; email?: string; active?: boolean })
     : null;
   const authEmail =
     userData?.authEmail ||
-    (employee.username ? buildSyntheticEmployeeAuthEmail(employee.username, companyId) : '') ||
+    (currentUsername ? buildSyntheticEmployeeAuthEmail(currentUsername, companyId) : '') ||
     employee.email ||
     '';
 
@@ -856,7 +914,11 @@ export async function resetEmployeePassword(params: {
 
   const provisioningAuth = await getProvisioningAuth();
   try {
-    const cred = await signInWithEmailAndPassword(provisioningAuth, authEmail, currentPassword);
+    const cred = await signInWithEmailAndPassword(
+      provisioningAuth,
+      authEmail,
+      effectiveCurrentPassword
+    );
     await updatePassword(cred.user, newPassword);
   } catch (err) {
     throw new Error(mapFirebaseAuthError(err, 'PASSWORD_UPDATE'));
@@ -866,13 +928,40 @@ export async function resetEmployeePassword(params: {
 
   const batch = writeBatch(db);
   batch.update(doc(db, 'users', employee.uid), {
+    ...(usernameChanged && requestedUsername ? { username: requestedUsername } : {}),
     forcePasswordChange,
     updatedAt: serverTimestamp(),
   });
   batch.update(doc(db, 'employees', employee.id), {
+    ...(usernameChanged && requestedUsername ? { username: requestedUsername } : {}),
+    temporaryPassword: newPassword,
     forcePasswordChange,
     updatedAt: serverTimestamp(),
   });
+
+  if (usernameChanged && requestedUsername) {
+    if (currentUsername) {
+      const oldUsernameRef = doc(db, 'appUsernames', currentUsername);
+      const oldUsernameSnap = await getDoc(oldUsernameRef);
+      if (oldUsernameSnap.exists()) {
+        batch.delete(oldUsernameRef);
+      }
+    }
+    batch.set(doc(db, 'appUsernames', requestedUsername), {
+      uid: employee.uid,
+      username: requestedUsername,
+      role: 'FUNCIONARIO',
+      companyId,
+      employeeId: employee.id,
+      authEmail,
+      active: employee.accessActive ?? userData?.active ?? true,
+      createdByUid: actor.uid,
+      adminUids: normalizedAdmins,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
   await batch.commit();
 
   await recordAuditEntry({
@@ -884,9 +973,229 @@ export async function resetEmployeePassword(params: {
     action: 'FUNCIONARIO_PASSWORD_REDEFINIDA',
     targetCollection: 'users',
     targetId: employee.uid,
-    summary: `Palavra-passe redefinida para ${employee.fullName}${forcePasswordChange ? ' (troca exigida no próximo login)' : ''}.`,
+    summary:
+      `Credenciais de ${employee.fullName} atualizadas${usernameChanged && requestedUsername ? ` (novo utilizador @${requestedUsername})` : ''}${forcePasswordChange ? ' (troca exigida no próximo login)' : ''}.`.slice(
+        0,
+        290
+      ),
     adminUids: normalizedAdmins,
   });
 
-  return `Palavra-passe de "${employee.fullName}" atualizada com sucesso.`;
+  return {
+    message:
+      usernameChanged && requestedUsername
+        ? `Utilizador (@${requestedUsername}) e palavra-passe de "${employee.fullName}" atualizados com sucesso.`
+        : `Palavra-passe de "${employee.fullName}" atualizada com sucesso.`,
+    username: requestedUsername ?? currentUsername,
+    temporaryPassword: newPassword,
+  };
+}
+
+function generateReissueTag(): string {
+  const bytes = new Uint32Array(2);
+  if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+    return `${Date.now().toString(36).slice(-4)}${(bytes[0] % 1296).toString(36)}`;
+  }
+  return Date.now().toString(36).slice(-5);
+}
+
+export async function reissueEmployeeCredentials(params: {
+  companyId: string;
+  adminUids: string[];
+  employee: EmployeeRecord;
+  newUsername: string;
+  newPassword: string;
+  confirmNewPassword: string;
+  forcePasswordChange: boolean;
+  actor: EmployeeActorContext;
+}): Promise<{
+  uid: string;
+  username: string;
+  temporaryPassword: string;
+  accessCreatedAtIso: string;
+  previousUids: string[];
+  message: string;
+}> {
+  const {
+    companyId,
+    adminUids,
+    employee,
+    newUsername,
+    newPassword,
+    confirmNewPassword,
+    forcePasswordChange,
+    actor,
+  } = params;
+
+  if (employee.companyId !== companyId) {
+    throw new Error('Funcionário não pertence à empresa selecionada.');
+  }
+  if (!employee.uid || employee.uid.startsWith('pendente-')) {
+    throw new Error('Este funcionário ainda não possui acesso criado. Utilize "Criar acesso".');
+  }
+
+  const validation = validateEmployeeAccessInput({
+    createAccess: true,
+    username: newUsername,
+    password: newPassword,
+    confirmPassword: confirmNewPassword,
+  });
+  if (!validation.ok) {
+    throw new Error(validation.error);
+  }
+
+  const targetUsername = validation.normalizedUsername;
+  const oldUsername = employee.username ? normalizeEmployeeUsername(employee.username) : null;
+
+  if (targetUsername !== oldUsername) {
+    const available = await isUsernameGloballyAvailable(targetUsername);
+    if (!available) {
+      throw new Error(
+        `O nome de utilizador "@${targetUsername}" já está em utilização na plataforma.`
+      );
+    }
+  }
+
+  const oldUid = employee.uid;
+  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+  const previousUids = Array.from(
+    new Set([...(Array.isArray(employee.previousUids) ? employee.previousUids : []), oldUid])
+  ).slice(-20);
+
+  const authEmail = buildSyntheticEmployeeAuthEmail(
+    targetUsername,
+    companyId,
+    generateReissueTag()
+  );
+  const provisioningAuth = await getProvisioningAuth();
+  let provisionedAuthUser: User | null = null;
+  const nowIso = new Date().toISOString();
+
+  try {
+    const credential = await createUserWithEmailAndPassword(
+      provisioningAuth,
+      authEmail,
+      newPassword
+    );
+    provisionedAuthUser = credential.user;
+    const newUid = credential.user.uid;
+
+    const batch = writeBatch(db);
+
+    const oldUserRef = doc(db, 'users', oldUid);
+    const oldUserSnap = await getDoc(oldUserRef);
+    if (oldUserSnap.exists()) {
+      batch.update(oldUserRef, {
+        active: false,
+        accessDeleted: true,
+        revokedAtIso: nowIso,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (oldUsername && oldUsername !== targetUsername) {
+      const oldUsernameRef = doc(db, 'appUsernames', oldUsername);
+      const oldUsernameSnap = await getDoc(oldUsernameRef);
+      if (oldUsernameSnap.exists()) {
+        batch.delete(oldUsernameRef);
+      }
+    }
+
+    batch.set(doc(db, 'users', newUid), {
+      uid: newUid,
+      fullName: employee.fullName.slice(0, 140),
+      email: employee.email || authEmail,
+      username: targetUsername,
+      authEmail,
+      authMode: 'USERNAME_PASSWORD',
+      ...(employee.phone ? { phone: employee.phone.slice(0, 30) } : {}),
+      role: 'FUNCIONARIO',
+      companyId,
+      ...(employee.jobTitle ? { jobTitle: employee.jobTitle.slice(0, 100) } : {}),
+      active: true,
+      forcePasswordChange,
+      accessDeleted: false,
+      revokedAtIso: null,
+      createdByUid: actor.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    const targetUsernameRef = doc(db, 'appUsernames', targetUsername);
+    const targetUsernameSnap =
+      oldUsername === targetUsername ? await getDoc(targetUsernameRef) : null;
+
+    if (targetUsernameSnap && targetUsernameSnap.exists()) {
+      batch.update(targetUsernameRef, {
+        uid: newUid,
+        authEmail,
+        active: true,
+        adminUids: normalizedAdmins,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(targetUsernameRef, {
+        uid: newUid,
+        username: targetUsername,
+        role: 'FUNCIONARIO',
+        companyId,
+        employeeId: employee.id,
+        authEmail,
+        active: true,
+        createdByUid: actor.uid,
+        adminUids: normalizedAdmins,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.update(doc(db, 'employees', employee.id), {
+      uid: newUid,
+      username: targetUsername,
+      temporaryPassword: newPassword,
+      accessActive: true,
+      forcePasswordChange,
+      accessCreatedAtIso: nowIso,
+      accessSuspendedAtIso: null,
+      accessRevokedAtIso: null,
+      previousUids,
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+
+    await recordAuditEntry({
+      companyId,
+      actorUid: actor.uid,
+      actorRole: actor.role,
+      actorName: actor.fullName,
+      actorUsername: actor.username,
+      action: 'FUNCIONARIO_CREDENCIAIS_REEMITIDAS',
+      targetCollection: 'users',
+      targetId: newUid,
+      summary:
+        `Novas credenciais emitidas para ${employee.fullName} (@${targetUsername}) em recuperação de utilizador/palavra-passe.`.slice(
+          0,
+          290
+        ),
+      adminUids: normalizedAdmins,
+    });
+
+    return {
+      uid: newUid,
+      username: targetUsername,
+      temporaryPassword: newPassword,
+      accessCreatedAtIso: nowIso,
+      previousUids,
+      message: `Novas credenciais criadas para ${employee.fullName} (@${targetUsername}).`,
+    };
+  } catch (err) {
+    if (provisionedAuthUser) {
+      await deleteUser(provisionedAuthUser).catch(() => undefined);
+    }
+    throw new Error(mapFirebaseAuthError(err, 'PROVISION'));
+  } finally {
+    await signOut(provisioningAuth).catch(() => undefined);
+  }
 }

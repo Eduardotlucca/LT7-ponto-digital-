@@ -152,7 +152,7 @@ service cloud.firestore {
 
     function isValidCompany(data) {
       return data.keys().hasAll(['name', 'nif', 'email', 'phone', 'address', 'postalCode', 'city', 'timezone', 'currency', 'planId', 'status', 'requireGpsOnClock', 'toleranceMinutes', 'adminUids', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['name', 'nif', 'email', 'phone', 'address', 'postalCode', 'city', 'timezone', 'currency', 'planId', 'status', 'requireGpsOnClock', 'maxGpsAccuracyMeters', 'pushRemindersEnabled', 'reminderGraceMinutes', 'toleranceMinutes', 'normalHourlyRateEur', 'overtimeHourlyRateEur', 'workplaceIds', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'nif', 'email', 'phone', 'address', 'postalCode', 'city', 'logoUrl', 'timezone', 'currency', 'planId', 'status', 'requireGpsOnClock', 'maxGpsAccuracyMeters', 'pushRemindersEnabled', 'reminderGraceMinutes', 'toleranceMinutes', 'normalHourlyRateEur', 'overtimeHourlyRateEur', 'workplaceIds', 'adminUids', 'createdAt', 'updatedAt'])
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
         && data.nif is string && data.nif.size() == 9 && data.nif.matches('^[0-9]{9}$')
         && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
@@ -160,6 +160,7 @@ service cloud.firestore {
         && data.address is string && data.address.size() >= 3 && data.address.size() <= 200
         && data.postalCode is string && data.postalCode.size() == 8 && data.postalCode.matches('^[0-9]{4}-[0-9]{3}$')
         && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+        && (!('logoUrl' in data) || data.logoUrl == null || (data.logoUrl is string && data.logoUrl.size() <= 200000 && (data.logoUrl == '' || data.logoUrl.matches('^https://.{3,}$') || data.logoUrl.matches('^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$'))))
         && data.timezone == 'Europe/Lisbon'
         && data.currency == 'EUR'
         && data.planId is string && isValidId(data.planId)
@@ -232,7 +233,7 @@ service cloud.firestore {
 
     function isValidEmployee(data) {
       return data.keys().hasAll(['companyId', 'uid', 'fullName', 'status', 'adminUids', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['companyId', 'uid', 'fullName', 'email', 'phone', 'nif', 'jobTitle', 'department', 'employeeGroup', 'scheduleId', 'workplaceId', 'workplaceIds', 'normalHourlyRateEur', 'overtimeHourlyRateEur', 'rateEffectiveFrom', 'username', 'accessActive', 'forcePasswordChange', 'accessCreatedAtIso', 'accessSuspendedAtIso', 'accessRevokedAtIso', 'previousUids', 'lastLoginAtIso', 'status', 'adminUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['companyId', 'uid', 'fullName', 'email', 'phone', 'nif', 'jobTitle', 'department', 'employeeGroup', 'scheduleId', 'workplaceId', 'workplaceIds', 'normalHourlyRateEur', 'overtimeHourlyRateEur', 'rateEffectiveFrom', 'username', 'temporaryPassword', 'accessActive', 'forcePasswordChange', 'accessCreatedAtIso', 'accessSuspendedAtIso', 'accessRevokedAtIso', 'previousUids', 'lastLoginAtIso', 'status', 'adminUids', 'createdAt', 'updatedAt'])
         && data.companyId is string && isValidId(data.companyId)
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
         && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 140
@@ -249,6 +250,7 @@ service cloud.firestore {
         && (!('overtimeHourlyRateEur' in data) || data.overtimeHourlyRateEur == null || (data.overtimeHourlyRateEur is number && data.overtimeHourlyRateEur >= 0 && data.overtimeHourlyRateEur <= 5000))
         && (!('rateEffectiveFrom' in data) || data.rateEffectiveFrom == null || isValidDateKey(data.rateEffectiveFrom))
         && (!('username' in data) || data.username == null || isValidUsernameId(data.username))
+        && (!('temporaryPassword' in data) || data.temporaryPassword == null || (data.temporaryPassword is string && data.temporaryPassword.size() <= 128))
         && (!('accessActive' in data) || data.accessActive is bool)
         && (!('forcePasswordChange' in data) || data.forcePasswordChange is bool)
         && (!('accessCreatedAtIso' in data) || data.accessCreatedAtIso == null || (data.accessCreatedAtIso is string && data.accessCreatedAtIso.size() >= 10 && data.accessCreatedAtIso.size() <= 40))
@@ -666,7 +668,7 @@ service cloud.firestore {
         && (
           isSuperAdmin()
           || (request.auth.uid == uid && incoming().role == existing().role && incoming().companyId == existing().companyId && incoming().active == existing().active && (!('forcePasswordChange' in incoming()) || incoming().forcePasswordChange == false || incoming().forcePasswordChange == existing().get('forcePasswordChange', false)) && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'lastLoginAtIso', 'forcePasswordChange', 'updatedAt']))
-          || (existing().companyId is string && isCompanyAdmin(existing().companyId) && incoming().companyId == existing().companyId && incoming().role == existing().role && incoming().role in ['ADMINISTRADOR', 'FUNCIONARIO'] && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'jobTitle', 'active', 'forcePasswordChange', 'accessDeleted', 'revokedAtIso', 'updatedAt']))
+          || (existing().companyId is string && isCompanyAdmin(existing().companyId) && incoming().companyId == existing().companyId && incoming().role == existing().role && incoming().role in ['ADMINISTRADOR', 'FUNCIONARIO'] && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'username', 'jobTitle', 'active', 'forcePasswordChange', 'accessDeleted', 'revokedAtIso', 'updatedAt']))
         );
       allow delete: if false;
     }
@@ -702,16 +704,14 @@ service cloud.firestore {
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && (isSuperAdmin() || (isCompanyAdmin(incoming().companyId) && incoming().createdByUid == request.auth.uid));
       allow update: if isValidUsernameId(usernameId) && isAuthorizedPrincipal() && isValidAppUsername(incoming(), usernameId)
-        && incoming().uid == existing().uid
         && incoming().username == existing().username
         && incoming().role == existing().role
         && incoming().companyId == existing().companyId
         && (!('employeeId' in existing()) || incoming().employeeId == existing().employeeId)
-        && incoming().authEmail == existing().authEmail
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isSuperAdmin() || (isCompanyAdmin(existing().companyId) && incoming().diff(existing()).affectedKeys().hasOnly(['active', 'adminUids', 'updatedAt'])));
+        && (isSuperAdmin() || (isCompanyAdmin(existing().companyId) && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'authEmail', 'active', 'adminUids', 'updatedAt'])));
       allow delete: if isValidUsernameId(usernameId) && isAuthorizedPrincipal() && (
         isSuperAdmin()
         || (existing().companyId is string && isCompanyAdmin(existing().companyId))
@@ -733,7 +733,7 @@ service cloud.firestore {
         && (
           isSuperAdmin()
           || isCompanyAdmin(existing().companyId)
-          || (isCompanyMember(existing().companyId) && existing().uid == request.auth.uid && incoming().uid == existing().uid && incoming().status == existing().status && (!('forcePasswordChange' in incoming()) || incoming().forcePasswordChange == false || incoming().forcePasswordChange == existing().get('forcePasswordChange', false)) && incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAtIso', 'forcePasswordChange', 'updatedAt']))
+          || (isCompanyMember(existing().companyId) && existing().uid == request.auth.uid && incoming().uid == existing().uid && incoming().status == existing().status && (!('forcePasswordChange' in incoming()) || incoming().forcePasswordChange == false || incoming().forcePasswordChange == existing().get('forcePasswordChange', false)) && (!('temporaryPassword' in incoming()) || incoming().temporaryPassword == null || incoming().temporaryPassword == existing().get('temporaryPassword', null)) && incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAtIso', 'forcePasswordChange', 'temporaryPassword', 'updatedAt']))
           || (hasPendingInvite() && pendingInvite().role == 'FUNCIONARIO' && pendingInvite().companyId == existing().companyId && existing().email == request.auth.token.email && incoming().uid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'updatedAt']))
         );
       allow delete: if false;

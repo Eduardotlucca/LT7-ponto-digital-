@@ -16,8 +16,8 @@ export function SplashScreen({
       role="status"
       aria-live="polite"
       className={`${
-        overlay ? 'fixed inset-0 z-50' : 'relative min-h-screen'
-      } flex flex-col items-center justify-between overflow-hidden bg-[#020D2B] px-6 py-10 text-white transition-opacity duration-300 ${
+        overlay ? 'fixed inset-0 z-50' : 'relative min-h-dvh'
+      } flex flex-col items-center justify-between overflow-hidden bg-[#020D2B] px-6 py-10 pt-safe pb-safe text-white transition-opacity duration-300 ${
         fadingOut ? 'pointer-events-none opacity-0' : 'opacity-100'
       }`}
     >

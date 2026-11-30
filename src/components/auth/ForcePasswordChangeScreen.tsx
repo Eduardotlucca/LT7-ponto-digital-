@@ -65,6 +65,7 @@ export function ForcePasswordChangeScreen() {
       if (employeeRecord && employeeRecord.uid === profile.uid) {
         batch.update(doc(db, 'employees', employeeRecord.id), {
           forcePasswordChange: false,
+          temporaryPassword: null,
           updatedAt: serverTimestamp(),
         });
       }
@@ -98,9 +99,9 @@ export function ForcePasswordChangeScreen() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[#020D2B] p-4 sm:p-6">
-      <div className="w-full max-w-md rounded-2xl border border-sky-900/50 bg-white p-7 shadow-2xl">
-        <div className="mb-5 flex items-center justify-between border-b border-slate-100 pb-4">
+    <div className="flex min-h-dvh flex-col items-center justify-center bg-[#020D2B] px-safe py-6 pt-safe pb-safe sm:p-6">
+      <div className="w-full max-w-md rounded-2xl border border-sky-900/50 bg-white p-5 shadow-2xl sm:p-7">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
           <Logo />
           <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-800">
             <KeyRound className="h-3.5 w-3.5" />

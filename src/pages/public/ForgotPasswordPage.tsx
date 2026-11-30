@@ -27,13 +27,13 @@ export function ForgotPasswordPage() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-6">
+    <div className="flex min-h-dvh flex-col items-center justify-center bg-slate-50 px-safe py-6 pt-safe pb-safe sm:p-6">
       <div className="w-full max-w-md">
-        <div className="mb-8 flex justify-center">
+        <div className="mb-6 flex justify-center sm:mb-8">
           <Logo />
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-7 shadow-xs sm:p-8">
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-8">
           <h1 className="text-xl font-bold tracking-tight text-slate-900">
             Recuperação de palavra-passe
           </h1>

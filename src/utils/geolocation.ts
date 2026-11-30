@@ -4,6 +4,7 @@ export const MAX_ALLOWED_GPS_ACCURACY_METERS = 30;
 export const DEFAULT_GPS_TIMEOUT_MS = 30000;
 export const RECENT_GPS_REUSE_WINDOW_MS = 30000;
 const GPS_PERMISSION_GRANTED_STORAGE_KEY = 'lt7_gps_permission_granted_v1';
+const GPS_INITIAL_PROMPT_ATTEMPTED_KEY = 'lt7_gps_initial_prompt_attempted_v1';
 
 export type GpsPermissionState = 'granted' | 'prompt' | 'denied' | 'unsupported';
 
@@ -90,10 +91,29 @@ export function hasStoredGpsPermissionGrant(): boolean {
   }
 }
 
+export function hasAttemptedInitialGpsPrompt(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage?.getItem(GPS_INITIAL_PROMPT_ATTEMPTED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markInitialGpsPromptAttempted(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage?.setItem(GPS_INITIAL_PROMPT_ATTEMPTED_KEY, '1');
+  } catch {
+    // Ignorar ambientes sem acesso a localStorage
+  }
+}
+
 export function markGpsPermissionGranted(): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage?.setItem(GPS_PERMISSION_GRANTED_STORAGE_KEY, 'granted');
+    window.localStorage?.setItem(GPS_INITIAL_PROMPT_ATTEMPTED_KEY, '1');
   } catch {
     // Ignorar ambientes sem acesso a localStorage (modo privado estrito / testes)
   }
@@ -117,12 +137,57 @@ export function resolveEffectiveGpsPermissionState(
   }
   if (browserState === 'denied') {
     clearStoredGpsPermissionGrant();
+    markInitialGpsPromptAttempted();
     return 'denied';
   }
   if (browserState === 'unsupported' && hasStoredGpsPermissionGrant()) {
     return 'granted';
   }
   return browserState;
+}
+
+export async function requestInitialGpsPermissionOnce(): Promise<GpsPermissionState> {
+  if (!isGeolocationSupported()) {
+    return 'unsupported';
+  }
+  if (!isSecureGeolocationContext()) {
+    return 'denied';
+  }
+
+  const { state: browserState } = await queryGpsPermissionState();
+  const effectiveState = resolveEffectiveGpsPermissionState(browserState);
+
+  if (effectiveState === 'granted' || effectiveState === 'denied') {
+    return effectiveState;
+  }
+
+  if (hasStoredGpsPermissionGrant() || hasAttemptedInitialGpsPrompt()) {
+    return effectiveState;
+  }
+
+  markInitialGpsPromptAttempted();
+
+  return new Promise<GpsPermissionState>((resolve) => {
+    navigator.geolocation.getCurrentPosition(
+      () => {
+        markGpsPermissionGranted();
+        resolve('granted');
+      },
+      (err) => {
+        if (err.code === 1) {
+          clearStoredGpsPermissionGrant();
+          resolve('denied');
+          return;
+        }
+        resolve(effectiveState);
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 12000,
+        maximumAge: 60000,
+      }
+    );
+  });
 }
 
 export function isGeolocationSupported(): boolean {

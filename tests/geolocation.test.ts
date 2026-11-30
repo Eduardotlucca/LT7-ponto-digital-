@@ -11,7 +11,9 @@ import {
   isGpsAccuracyAcceptable,
   isRecentGpsReadingReusable,
   mapGeolocationPositionError,
+  requestInitialGpsPermissionOnce,
 } from '../src/utils/geolocation';
+import { buildGoogleMapsUrl, formatCoordinatesPT } from '../src/utils/formatters';
 
 describe('Módulo de geolocalização GPS (geolocation)', () => {
   afterEach(() => {
@@ -388,5 +390,133 @@ describe('Módulo de geolocalização GPS (geolocation)', () => {
         capturedAtIso: new Date(Date.now() - 45000).toISOString(),
       })
     ).toBe(false);
+  });
+
+  it('formata coordenadas GPS e gera URL seguro para Google Maps no painel da empresa', () => {
+    expect(formatCoordinatesPT(38.722252, -9.139337)).toBe('38.72225, -9.13934');
+    expect(formatCoordinatesPT(null, -9.139337)).toBe('—');
+
+    expect(buildGoogleMapsUrl(38.722252, -9.139337)).toBe(
+      'https://www.google.com/maps?q=38.722252,-9.139337'
+    );
+    expect(buildGoogleMapsUrl(95, -9.13)).toBeNull();
+    expect(buildGoogleMapsUrl(38.72, Number.NaN)).toBeNull();
+    expect(buildGoogleMapsUrl(null, null)).toBeNull();
+  });
+
+  it('solicita permissão de geolocalização apenas no primeiro acesso e não repete em aberturas seguintes', async () => {
+    const store = new Map<string, string>();
+    const refWindow = {
+      isSecureContext: true,
+      location: { protocol: 'https:', hostname: 'app.lt7ponto.pt' },
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, val: string) => {
+          store.set(key, val);
+        },
+        removeItem: (key: string) => {
+          store.delete(key);
+        },
+      },
+      self: null as unknown,
+      top: null as unknown,
+    };
+    refWindow.self = refWindow;
+    refWindow.top = refWindow;
+
+    const getCurrentPosition = vi.fn((success: PositionCallback) => {
+      success({
+        coords: {
+          latitude: 38.722252,
+          longitude: -9.139337,
+          accuracy: 10,
+          altitude: null,
+          altitudeAccuracy: null,
+          heading: null,
+          speed: null,
+          toJSON: () => ({}),
+        },
+        timestamp: Date.now(),
+        toJSON: () => ({}),
+      });
+    });
+
+    let permState: 'prompt' | 'granted' = 'prompt';
+    vi.stubGlobal('window', refWindow);
+    vi.stubGlobal('navigator', {
+      permissions: {
+        query: vi.fn(async () => ({ state: permState })),
+      },
+      geolocation: {
+        getCurrentPosition,
+        watchPosition: vi.fn(),
+        clearWatch: vi.fn(),
+      },
+    });
+
+    // Primeiro acesso com permissão ainda em 'prompt': pede uma única vez
+    const first = await requestInitialGpsPermissionOnce();
+    expect(first).toBe('granted');
+    expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+
+    // Mesmo se a Permissions API continuasse a reportar 'prompt' num navegador restrito,
+    // a segunda abertura não volta a pedir ao utilizador
+    const second = await requestInitialGpsPermissionOnce();
+    expect(second).toBe('prompt');
+    expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+
+    // Se já estiver 'granted', devolve 'granted' sem chamar getCurrentPosition
+    permState = 'granted';
+    const third = await requestInitialGpsPermissionOnce();
+    expect(third).toBe('granted');
+    expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+  });
+
+  it('não volta a solicitar permissão inicial após recusa no primeiro acesso', async () => {
+    const store = new Map<string, string>();
+    const refWindow = {
+      isSecureContext: true,
+      location: { protocol: 'https:', hostname: 'app.lt7ponto.pt' },
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, val: string) => {
+          store.set(key, val);
+        },
+        removeItem: (key: string) => {
+          store.delete(key);
+        },
+      },
+      self: null as unknown,
+      top: null as unknown,
+    };
+    refWindow.self = refWindow;
+    refWindow.top = refWindow;
+
+    const getCurrentPosition = vi.fn((_success: PositionCallback, error: PositionErrorCallback) => {
+      error({
+        code: 1,
+        message: 'Denied',
+        PERMISSION_DENIED: 1,
+        POSITION_UNAVAILABLE: 2,
+        TIMEOUT: 3,
+      });
+    });
+
+    vi.stubGlobal('window', refWindow);
+    vi.stubGlobal('navigator', {
+      geolocation: {
+        getCurrentPosition,
+        watchPosition: vi.fn(),
+        clearWatch: vi.fn(),
+      },
+    });
+
+    const first = await requestInitialGpsPermissionOnce();
+    expect(first).toBe('denied');
+    expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+
+    const second = await requestInitialGpsPermissionOnce();
+    expect(second).toBe('unsupported');
+    expect(getCurrentPosition).toHaveBeenCalledTimes(1);
   });
 });

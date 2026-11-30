@@ -4,7 +4,6 @@ import { EmailAuthProvider, reauthenticateWithCredential, updatePassword } from 
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { PageHeader } from '../../components/common/PageHeader';
 import { PWAInstallButton } from '../../components/pwa/PWAInstallButton';
-import { PushNotificationsPanel } from '../../components/pwa/PushNotificationsPanel';
 import { auth, db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { recordAuditEntry } from '../../services/audit';
@@ -157,7 +156,7 @@ export function MyProfilePage() {
 
       <form
         onSubmit={handleSave}
-        className="max-w-xl space-y-4 rounded-2xl border border-slate-200 bg-white p-6"
+        className="max-w-xl space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6"
       >
         <div>
           <label className="text-xs font-semibold text-slate-700">Nome completo</label>
@@ -183,16 +182,20 @@ export function MyProfilePage() {
 
         <div className="grid gap-4 border-t border-slate-100 pt-4 text-sm sm:grid-cols-2">
           {displayedUsername && (
-            <div>
+            <div className="min-w-0">
               <p className="text-xs text-slate-500">Nome de utilizador</p>
-              <p className="font-mono font-semibold text-slate-900">@{displayedUsername}</p>
+              <p className="break-all font-mono font-semibold text-slate-900">
+                @{displayedUsername}
+              </p>
             </div>
           )}
-          <div>
+          <div className="min-w-0">
             <p className="text-xs text-slate-500">E-mail</p>
-            <p className="font-medium text-slate-900">{visibleEmail ?? 'Não associado'}</p>
+            <p className="break-words font-medium text-slate-900">
+              {visibleEmail ?? 'Não associado'}
+            </p>
           </div>
-          <div>
+          <div className="min-w-0">
             <p className="text-xs text-slate-500">Perfil</p>
             <p className="font-medium text-slate-900">
               {isImpersonating
@@ -202,9 +205,9 @@ export function MyProfilePage() {
                   : '—'}
             </p>
           </div>
-          <div>
+          <div className="min-w-0">
             <p className="text-xs text-slate-500">Empresa</p>
-            <p className="font-medium text-slate-900">{company?.name ?? '—'}</p>
+            <p className="break-words font-medium text-slate-900">{company?.name ?? '—'}</p>
           </div>
           <div>
             <p className="text-xs text-slate-500">Fuso horário</p>
@@ -245,7 +248,7 @@ export function MyProfilePage() {
       {canChangePassword && (
         <form
           onSubmit={handlePasswordChange}
-          className="max-w-xl space-y-4 rounded-2xl border border-slate-200 bg-white p-6"
+          className="max-w-xl space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6"
         >
           <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
             <KeyRound className="h-4 w-4 text-indigo-600" />
@@ -320,12 +323,6 @@ export function MyProfilePage() {
             <span>{updatingPassword ? 'A atualizar...' : 'Atualizar palavra-passe'}</span>
           </button>
         </form>
-      )}
-
-      {!isImpersonating && (
-        <div className="max-w-xl">
-          <PushNotificationsPanel />
-        </div>
       )}
     </div>
   );

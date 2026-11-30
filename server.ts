@@ -27,14 +27,60 @@ import {
   evaluatePunchSubmissionAuthority,
   evaluateTenantEndpointAccess,
 } from './shared/tenantAuthz.ts';
+import { buildAllowedCorsOrigins, isOriginAllowed } from './shared/corsConfig.ts';
 
 interface FirebaseAppletConfig {
   projectId: string;
   firestoreDatabaseId?: string;
 }
 
-const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-const firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as FirebaseAppletConfig;
+function resolveFirebaseConfig(): FirebaseAppletConfig {
+  const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+  let fileConfig: Partial<FirebaseAppletConfig> = {};
+  if (fs.existsSync(configPath)) {
+    try {
+      fileConfig = JSON.parse(
+        fs.readFileSync(configPath, 'utf-8')
+      ) as Partial<FirebaseAppletConfig>;
+    } catch {
+      fileConfig = {};
+    }
+  }
+
+  let envJsonConfig: Partial<FirebaseAppletConfig> = {};
+  if (process.env.FIREBASE_CONFIG) {
+    try {
+      envJsonConfig = JSON.parse(process.env.FIREBASE_CONFIG) as Partial<FirebaseAppletConfig>;
+    } catch {
+      envJsonConfig = {};
+    }
+  }
+
+  const projectId =
+    process.env.FIREBASE_PROJECT_ID?.trim() ||
+    envJsonConfig.projectId?.trim() ||
+    fileConfig.projectId?.trim() ||
+    '';
+
+  const firestoreDatabaseId =
+    process.env.FIRESTORE_DATABASE_ID?.trim() ||
+    envJsonConfig.firestoreDatabaseId?.trim() ||
+    fileConfig.firestoreDatabaseId?.trim() ||
+    '(default)';
+
+  if (!projectId || projectId === 'remixed-project-id') {
+    throw new Error(
+      '[LT7 Ponto] Configuração Firebase inválida ou em falta (FIREBASE_PROJECT_ID / firebase-applet-config.json).'
+    );
+  }
+
+  return {
+    projectId,
+    firestoreDatabaseId,
+  };
+}
+
+const firebaseConfig = resolveFirebaseConfig();
 
 const adminApp = getApps().length
   ? getApp()
@@ -52,65 +98,71 @@ interface AuthenticatedRequest extends Request {
 const app = express();
 const isProd = process.env.NODE_ENV === 'production';
 
+app.set('trust proxy', 1);
+
 app.use(
   helmet({
     contentSecurityPolicy: false,
     crossOriginEmbedderPolicy: false,
+    crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
   })
 );
 
-const extraCorsOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? '')
-  .split(',')
-  .map((item) => item.trim())
-  .filter((item) => {
-    if (!item || item === '*') return false;
-    try {
-      const parsed = new URL(item);
-      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-    } catch {
-      return false;
-    }
-  });
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader(
+    'Permissions-Policy',
+    'geolocation=(self), publickey-credentials-get=(self), publickey-credentials-create=(self)'
+  );
+  next();
+});
 
-const allowedOrigins = Array.from(
-  new Set(
-    [process.env.APP_URL, ...extraCorsOrigins, 'http://localhost:3000', 'http://127.0.0.1:3000']
-      .filter((origin): origin is string => Boolean(origin))
-      .map((origin) => origin.replace(/\/+$/, ''))
-  )
-);
+const allowedOrigins = buildAllowedCorsOrigins(process.env);
 
-app.use(
-  cors((req, callback) => {
-    const origin = req.header('Origin');
-    if (!origin) {
-      callback(null, { origin: false });
-      return;
-    }
+function readCorsHeader(value: string | string[] | undefined): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value[0] ?? '';
+  return '';
+}
 
-    if (allowedOrigins.includes(origin)) {
-      callback(null, { origin: true, credentials: true });
-      return;
-    }
-
-    const requestHost = (req.header('X-Forwarded-Host') || req.header('Host') || '')
-      .split(',')[0]
-      .trim()
-      .toLowerCase();
-
-    try {
-      const originUrl = new URL(origin);
-      if (requestHost && originUrl.host.toLowerCase() === requestHost) {
-        callback(null, { origin: true, credentials: true });
-        return;
-      }
-    } catch {
-      // Origem malformada rejeitada abaixo
-    }
-
+const corsMiddleware = cors((req, callback) => {
+  const origin = readCorsHeader(req.headers.origin);
+  if (!origin) {
     callback(null, { origin: false });
-  })
-);
+    return;
+  }
+
+  const requestHostHeader =
+    readCorsHeader(req.headers['x-forwarded-host']) || readCorsHeader(req.headers.host);
+  if (isOriginAllowed(origin, allowedOrigins, requestHostHeader)) {
+    callback(null, {
+      origin: true,
+      credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'x-lt7-impersonation'],
+    });
+    return;
+  }
+
+  callback(null, { origin: false });
+});
+
+app.use(corsMiddleware);
+app.options('*', corsMiddleware, (req: Request, res: Response) => {
+  const origin = readCorsHeader(req.headers.origin);
+  if (origin) {
+    const requestHostHeader =
+      readCorsHeader(req.headers['x-forwarded-host']) || readCorsHeader(req.headers.host);
+    if (!isOriginAllowed(origin, allowedOrigins, requestHostHeader)) {
+      res.status(403).json({
+        error: 'Origem CORS não autorizada. Configure CORS_ALLOWED_ORIGINS ou FRONTEND_URL.',
+        code: 'CORS_ORIGIN_DENIED',
+      });
+      return;
+    }
+  }
+  res.sendStatus(204);
+});
 
 app.use(express.json({ limit: '1mb' }));
 
@@ -3605,6 +3657,47 @@ export class ErrorOverlay {
 `;
 
 async function startServer(): Promise<void> {
+  // Garante que qualquer rota /api/* desconhecida ou erro JSON devolva sempre JSON (nunca HTML do SPA)
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({
+      error: 'Endpoint de API não encontrado.',
+      code: 'API_ROUTE_NOT_FOUND',
+    });
+  });
+
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+
+    const errObj = typeof err === 'object' && err !== null ? (err as { type?: unknown }) : {};
+    if (errObj.type === 'entity.parse.failed') {
+      res.status(400).json({
+        error: 'Corpo JSON inválido no pedido enviado ao servidor.',
+        code: 'INVALID_JSON_PAYLOAD',
+      });
+      return;
+    }
+    if (errObj.type === 'entity.too.large') {
+      res.status(413).json({
+        error: 'O pedido enviado excede o tamanho máximo permitido.',
+        code: 'PAYLOAD_TOO_LARGE',
+      });
+      return;
+    }
+
+    if (req.path.startsWith('/api')) {
+      res.status(500).json({
+        error: 'Erro interno ao processar o pedido na API.',
+        code: 'INTERNAL_API_ERROR',
+      });
+      return;
+    }
+
+    next(err);
+  });
+
   const httpServer = http.createServer(app);
   const hmrDisabled =
     process.env.DISABLE_HMR === 'true' ||
@@ -3630,8 +3723,24 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('manifest.webmanifest')) {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          } else if (filePath.endsWith(`${path.sep}sw.js`) || filePath.endsWith('/sw.js')) {
+            res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Service-Worker-Allowed', '/');
+          } else if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

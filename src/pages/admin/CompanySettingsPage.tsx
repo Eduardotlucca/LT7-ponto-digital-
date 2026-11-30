@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Euro, Loader2, Save } from 'lucide-react';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { PageHeader } from '../../components/common/PageHeader';
+import { SidebarAvatar } from '../../components/common/SidebarAvatar';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { recordAuditEntry } from '../../services/audit';
@@ -140,6 +141,23 @@ export function CompanySettingsPage() {
             {error}
           </div>
         )}
+
+        <div className="flex items-center gap-3.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+          <SidebarAvatar
+            src={company?.logoUrl}
+            alt={company?.name ?? 'Logo da empresa'}
+            fallbackLabel={company?.name}
+            kind="company"
+            size="lg"
+          />
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-slate-900">{company?.name ?? 'Empresa'}</p>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Logótipo exibido na barra lateral da empresa (definido pelo Superadmin na gestão de
+              empresas).
+            </p>
+          </div>
+        </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div>

@@ -22,8 +22,8 @@ export function OfflineIndicator() {
   if (isOnline) return null;
 
   return (
-    <div className="fixed bottom-20 left-4 z-50 flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 shadow-md lg:bottom-4">
-      <WifiOff className="h-4 w-4 text-amber-700" />
+    <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-4 right-4 z-50 flex max-w-sm items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 shadow-md sm:right-auto lg:bottom-4">
+      <WifiOff className="h-4 w-4 shrink-0 text-amber-700" />
       <span>Modo sem ligação — A utilizar dados em cache</span>
     </div>
   );
