@@ -1,8 +1,12 @@
 import { clientsClaim } from 'workbox-core';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { ExpirationPlugin } from 'workbox-expiration';
-import { cleanupOutdatedCaches, precacheAndRoute } from 'workbox-precaching';
-import { registerRoute } from 'workbox-routing';
+import {
+  cleanupOutdatedCaches,
+  createHandlerBoundToURL,
+  precacheAndRoute,
+} from 'workbox-precaching';
+import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { CacheFirst } from 'workbox-strategies';
 
 interface PrecacheManifestEntry {
@@ -76,9 +80,23 @@ declare global {
 const swSelf = globalThis as unknown as SwGlobalScope;
 
 cleanupOutdatedCaches();
-precacheAndRoute(self.__WB_MANIFEST || []);
+const manifestEntries = self.__WB_MANIFEST || [];
+precacheAndRoute(manifestEntries);
 void swSelf.skipWaiting();
 clientsClaim();
+
+const hasPrecachedIndexHtml = manifestEntries.some((entry) => {
+  const url = typeof entry === 'string' ? entry : entry.url;
+  return url === 'index.html' || url === '/index.html';
+});
+
+if (hasPrecachedIndexHtml) {
+  registerRoute(
+    new NavigationRoute(createHandlerBoundToURL('index.html'), {
+      denylist: [/^\/api\//, /^\/manifest\.webmanifest$/, /^\/sw\.js$/],
+    })
+  );
+}
 
 registerRoute(
   ({ url }) => url.origin === 'https://fonts.googleapis.com',

@@ -33,7 +33,7 @@ export default defineConfig(() => {
           theme_color: '#031236',
           background_color: '#020D2B',
           display: 'standalone',
-          orientation: 'portrait-primary',
+          orientation: 'any',
           start_url: '/',
           scope: '/',
           icons: [
@@ -98,11 +98,28 @@ export default defineConfig(() => {
         process.env.DISABLE_HMR === 'true' ||
         Boolean(process.env.K_SERVICE) ||
         Boolean(process.env.APP_URL);
+      const apiTarget = `http://127.0.0.1:${Number(process.env.PORT) || 3000}`;
       return {
         hmr: !hmrDisabled,
         ...(hmrDisabled ? { ws: false as const } : {}),
         watch: hmrDisabled ? null : {},
+        proxy: {
+          '/api': {
+            target: apiTarget,
+            changeOrigin: true,
+          },
+        },
       };
     })(),
+    preview: {
+      host: '0.0.0.0',
+      port: 4173,
+      proxy: {
+        '/api': {
+          target: `http://127.0.0.1:${Number(process.env.PORT) || 3000}`,
+          changeOrigin: true,
+        },
+      },
+    },
   };
 });

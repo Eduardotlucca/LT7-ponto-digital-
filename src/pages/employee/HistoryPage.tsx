@@ -84,13 +84,13 @@ export function HistoryPage() {
               return (
                 <div
                   key={entry.id}
-                  className="flex flex-col gap-1.5 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+                  className="flex flex-col gap-1.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-4"
                 >
-                  <div>
+                  <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900">
                       {formatTimeEntryLabel(entry.type)}
                       {entry.type === 'TRANSFERENCIA_OBRA' && entry.workplaceName ? (
-                        <span className="ml-2 rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700">
+                        <span className="ml-2 inline-block rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700">
                           {entry.previousWorkplaceName ? `${entry.previousWorkplaceName} → ` : ''}
                           {entry.workplaceName}
                         </span>
@@ -109,7 +109,7 @@ export function HistoryPage() {
                       )}
                     </p>
                     {hasCoords && (
-                      <p className="font-mono text-[11px] text-slate-500 tabular-nums">
+                      <p className="break-all font-mono text-[11px] text-slate-500 tabular-nums">
                         GPS: {formatCoordinatesPT(entry.latitude, entry.longitude)} (±
                         {entry.accuracyMeters ?? '—'} m)
                       </p>
@@ -118,7 +118,7 @@ export function HistoryPage() {
                       Hash: {entry.integrityHash.slice(0, 14)}…
                     </p>
                   </div>
-                  <span className="font-mono text-xs font-semibold text-slate-700 tabular-nums">
+                  <span className="shrink-0 font-mono text-xs font-semibold text-slate-700 tabular-nums">
                     {formatDateTimePT(entry.recordedAtIso)}
                   </span>
                 </div>

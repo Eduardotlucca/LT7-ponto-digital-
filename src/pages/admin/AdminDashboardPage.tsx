@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, Clock, Loader2, MapPin, RefreshCw, Users } from 'lucide-react';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import {
+  AlertTriangle,
+  Clock,
+  ExternalLink,
+  Loader2,
+  MapPin,
+  RefreshCw,
+  Users,
+} from 'lucide-react';
+import { collection, getDocs, onSnapshot, query, where } from 'firebase/firestore';
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
@@ -13,6 +21,8 @@ import {
   WorkplaceRecord,
 } from '../../types/domain';
 import {
+  buildGoogleMapsUrl,
+  formatCoordinatesPT,
   formatDateTimePT,
   formatGpsStatusLabel,
   formatTimeEntryLabel,
@@ -76,6 +86,31 @@ export function AdminDashboardPage() {
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  useEffect(() => {
+    if (!profile?.companyId || !profile.uid) return;
+    const cid = profile.companyId;
+    const scopeConstraint =
+      profile.role === 'SUPERADMIN'
+        ? where('companyId', '==', cid)
+        : where('adminUids', 'array-contains', profile.uid);
+
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'timeEntries'), scopeConstraint),
+      (snapshot) => {
+        const liveEntries = snapshot.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord)
+          .filter((item) => item.companyId === cid)
+          .sort((a, b) => b.recordedAtIso.localeCompare(a.recordedAtIso));
+        setEntries(liveEntries);
+      },
+      () => {
+        // O carregamento inicial por loadOverview mantém o fallback caso ocorra erro transitório
+      }
+    );
+
+    return () => unsubscribe();
+  }, [profile?.companyId, profile?.role, profile?.uid]);
 
   const activeEmployees = employees.filter((e) => e.status === 'ATIVO').length;
   const pendingOccurrences = occurrences.filter((o) => o.status === 'PENDENTE').length;
@@ -186,29 +221,68 @@ export function AdminDashboardPage() {
                       <th className="px-6 py-3">Tipo</th>
                       <th className="px-6 py-3">Data e Hora (24h)</th>
                       <th className="px-6 py-3">Localização GPS</th>
+                      <th className="px-6 py-3 text-right">Mapa</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {entries.slice(0, 6).map((entry) => (
-                      <tr key={entry.id}>
-                        <td className="px-6 py-3.5 font-semibold text-slate-900">
-                          {entry.employeeName}
-                        </td>
-                        <td className="px-6 py-3.5 text-slate-700">
-                          {formatTimeEntryLabel(entry.type)}
-                        </td>
-                        <td className="px-6 py-3.5 font-mono text-xs text-slate-600 tabular-nums">
-                          {formatDateTimePT(entry.recordedAtIso)}
-                        </td>
-                        <td className="px-6 py-3.5 text-xs text-slate-600 tabular-nums">
-                          {formatGpsStatusLabel(
-                            entry.gpsStatus,
-                            entry.workplaceName,
-                            entry.distanceMeters
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {entries.slice(0, 6).map((entry) => {
+                      const hasCoords =
+                        typeof entry.latitude === 'number' && typeof entry.longitude === 'number';
+                      const googleMapsUrl = buildGoogleMapsUrl(entry.latitude, entry.longitude);
+                      return (
+                        <tr key={entry.id}>
+                          <td className="px-6 py-3.5 font-semibold text-slate-900">
+                            {entry.employeeName}
+                          </td>
+                          <td className="px-6 py-3.5 text-slate-700">
+                            {formatTimeEntryLabel(entry.type)}
+                          </td>
+                          <td className="px-6 py-3.5 font-mono text-xs text-slate-600 tabular-nums">
+                            {formatDateTimePT(entry.recordedAtIso)}
+                          </td>
+                          <td className="px-6 py-3.5 text-xs text-slate-600 tabular-nums">
+                            <p className="font-medium text-slate-800">
+                              {formatGpsStatusLabel(
+                                entry.gpsStatus,
+                                entry.workplaceName,
+                                entry.distanceMeters
+                              )}
+                            </p>
+                            <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+                              {hasCoords
+                                ? `${formatCoordinatesPT(entry.latitude, entry.longitude)}${typeof entry.accuracyMeters === 'number' ? ` · ±${entry.accuracyMeters} m` : ''}`
+                                : 'Sem coordenadas GPS'}
+                            </p>
+                          </td>
+                          <td className="px-6 py-3.5 text-right">
+                            {hasCoords ? (
+                              <div className="inline-flex flex-wrap justify-end gap-2">
+                                <Link
+                                  to={`/admin/registos?entry=${encodeURIComponent(entry.id)}`}
+                                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                                >
+                                  <MapPin className="h-3.5 w-3.5 text-indigo-600" />
+                                  <span>Ver no mapa</span>
+                                </Link>
+                                {googleMapsUrl && (
+                                  <a
+                                    href={googleMapsUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                                  >
+                                    <ExternalLink className="h-3 w-3 text-slate-500" />
+                                    <span>Maps</span>
+                                  </a>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-xs text-slate-400">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

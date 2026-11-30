@@ -26,6 +26,9 @@ describe('Acesso ao aplicativo para funcionários (employeeAccess)', () => {
     const authEmail = buildSyntheticEmployeeAuthEmail('Joao.Silva', 'Comp_123');
     expect(authEmail).toBe('joao.silva.comp_123@usr.lt7ponto.pt');
     expect(isSyntheticAuthEmail(authEmail)).toBe(true);
+    const reissuedAuthEmail = buildSyntheticEmployeeAuthEmail('Joao.Silva', 'Comp_123', 'Ab9X');
+    expect(reissuedAuthEmail).toBe('joao.silva.ab9x.comp_123@usr.lt7ponto.pt');
+    expect(isSyntheticAuthEmail(reissuedAuthEmail)).toBe(true);
     expect(isSyntheticAuthEmail('admin@adm.lt7ponto.pt')).toBe(true);
     expect(isSyntheticAuthEmail('joao.silva@construcoes.pt')).toBe(false);
     expect(isSyntheticAuthEmail(null)).toBe(false);

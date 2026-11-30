@@ -46,9 +46,9 @@ export function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen bg-slate-50 lg:items-stretch">
+    <div className="flex min-h-dvh bg-slate-50 lg:items-stretch">
       {/* Painel institucional LT7 Ponto Digital */}
-      <div className="relative hidden w-1/2 flex-col justify-between overflow-hidden bg-[#020D2B] p-12 text-white lg:flex">
+      <div className="relative hidden w-1/2 flex-col justify-between overflow-hidden bg-[#020D2B] p-10 text-white lg:flex xl:p-12">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0"
@@ -101,11 +101,11 @@ export function LoginPage() {
       </div>
 
       {/* Área de autenticação */}
-      <div className="flex flex-1 flex-col items-center justify-center p-5 sm:p-10">
+      <div className="flex flex-1 flex-col items-center justify-center px-safe py-6 pt-safe pb-safe sm:p-10">
         <div className="w-full max-w-md">
-          {/* Cabeçalho da marca para dispositivos móveis */}
+          {/* Cabeçalho da marca para dispositivos móveis e tablets retrato */}
           <div
-            className="relative mb-6 flex items-center justify-between overflow-hidden rounded-2xl bg-[#020D2B] px-4 py-3.5 text-white shadow-sm lg:hidden"
+            className="relative mb-5 flex flex-wrap items-center justify-between gap-2 overflow-hidden rounded-2xl bg-[#020D2B] px-4 py-3.5 text-white shadow-sm sm:mb-6 lg:hidden"
             style={{
               backgroundImage:
                 'radial-gradient(circle at 82% 20%, rgba(11, 94, 215, 0.55) 0%, rgba(6, 40, 107, 0.4) 45%, #020D2B 95%)',
@@ -115,7 +115,7 @@ export function LoginPage() {
             <PWAInstallButton compact />
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-7 shadow-xs sm:p-8">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-8">
             <h2 className="text-2xl font-bold tracking-tight text-slate-900">Iniciar sessão</h2>
             <p className="mt-1.5 text-sm text-slate-500">
               Aceda ao painel LT7 Ponto Digital ou ao portal do colaborador.

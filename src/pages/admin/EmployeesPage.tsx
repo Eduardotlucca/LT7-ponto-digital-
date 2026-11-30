@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   Eye,
   EyeOff,
   HardHat,
@@ -121,6 +123,14 @@ export function EmployeesPage() {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
+  const [lastCreatedCredentials, setLastCreatedCredentials] = useState<{
+    fullName: string;
+    username: string;
+    password: string;
+  } | null>(null);
+  const [showBannerPassword, setShowBannerPassword] = useState(false);
+  const [showEditStoredPassword, setShowEditStoredPassword] = useState(false);
+  const [copiedCredentialKey, setCopiedCredentialKey] = useState<string | null>(null);
   const [form, setForm] = useState<EmployeeFormState>(buildEmptyEmployeeForm);
 
   const loadEmployees = useCallback(async () => {
@@ -186,6 +196,7 @@ export function EmployeesPage() {
     setForm(buildEmptyEmployeeForm());
     setFormError(null);
     setShowPassword(false);
+    setShowEditStoredPassword(false);
     setModalOpen(true);
   };
 
@@ -216,7 +227,20 @@ export function EmployeesPage() {
     });
     setFormError(null);
     setShowPassword(false);
+    setShowEditStoredPassword(false);
     setModalOpen(true);
+  };
+
+  const copyCredentialValue = async (value: string, key: string) => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+        setCopiedCredentialKey(key);
+        setTimeout(() => setCopiedCredentialKey(null), 2000);
+      }
+    } catch {
+      // Silencioso caso clipboard não esteja autorizado no contexto
+    }
   };
 
   const openAccessModal = (emp: EmployeeRecord) => {
@@ -445,6 +469,17 @@ export function EmployeesPage() {
           },
         });
 
+        if (created.username && created.temporaryPassword) {
+          setLastCreatedCredentials({
+            fullName,
+            username: created.username,
+            password: created.temporaryPassword,
+          });
+          setShowBannerPassword(false);
+        } else {
+          setLastCreatedCredentials(null);
+        }
+
         setFeedbackMessage(
           created.username
             ? `Funcionário ${fullName} registado com acesso "@${created.username}" (${form.accessActive ? 'ativo' : 'desativado'}).`
@@ -630,6 +665,82 @@ export function EmployeesPage() {
           >
             <X className="h-3.5 w-3.5" />
           </button>
+        </div>
+      )}
+
+      {lastCreatedCredentials && (
+        <div className="mb-4 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <KeyRound className="h-4 w-4 text-indigo-600" />
+              <span className="font-bold text-indigo-950">
+                Credenciais criadas para {lastCreatedCredentials.fullName}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowBannerPassword((prev) => !prev)}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-50"
+              >
+                {showBannerPassword ? (
+                  <>
+                    <EyeOff className="h-3 w-3" />
+                    <span>Ocultar senha</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3 w-3" />
+                    <span>Ver senha</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void copyCredentialValue(
+                    `Utilizador: @${lastCreatedCredentials.username}\nPalavra-passe: ${lastCreatedCredentials.password}`,
+                    'banner-bundle'
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-50"
+              >
+                {copiedCredentialKey === 'banner-bundle' ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-600" />
+                    <span>Copiado</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>Copiar tudo</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLastCreatedCredentials(null)}
+                className="rounded p-1 text-indigo-700 hover:bg-indigo-100"
+                aria-label="Fechar credenciais"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-3 text-[11px]">
+            <span className="rounded-lg bg-white px-2.5 py-1 text-slate-700">
+              Utilizador:{' '}
+              <strong className="font-mono text-slate-900">
+                @{lastCreatedCredentials.username}
+              </strong>
+            </span>
+            <span className="rounded-lg bg-white px-2.5 py-1 text-slate-700">
+              Palavra-passe:{' '}
+              <strong className="font-mono text-slate-900">
+                {showBannerPassword ? lastCreatedCredentials.password : '••••••••••••'}
+              </strong>
+            </span>
+          </div>
         </div>
       )}
 
@@ -1098,7 +1209,7 @@ export function EmployeesPage() {
                 </div>
 
                 {editingEmployee && editingAccessStatus ? (
-                  <div className="mt-2.5 space-y-1 text-xs text-slate-700">
+                  <div className="mt-2.5 space-y-2 text-xs text-slate-700">
                     <p>
                       Estado atual:{' '}
                       <strong
@@ -1122,6 +1233,85 @@ export function EmployeesPage() {
                         </>
                       ) : null}
                     </p>
+
+                    {editingAccessStatus !== 'SEM_ACESSO' && (
+                      <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+                        {editingEmployee.temporaryPassword ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-500">
+                                Palavra-passe criada / temporária
+                              </span>
+                              <p className="font-mono text-xs font-bold text-slate-900">
+                                {showEditStoredPassword
+                                  ? editingEmployee.temporaryPassword
+                                  : '••••••••••••'}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setShowEditStoredPassword((prev) => !prev)}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                              >
+                                {showEditStoredPassword ? (
+                                  <>
+                                    <EyeOff className="h-3 w-3" />
+                                    <span>Ocultar</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Eye className="h-3 w-3" />
+                                    <span>Ver</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void copyCredentialValue(
+                                    editingEmployee.temporaryPassword ?? '',
+                                    'edit-pwd'
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                              >
+                                {copiedCredentialKey === 'edit-pwd' ? (
+                                  <>
+                                    <Check className="h-3 w-3 text-emerald-600" />
+                                    <span>Copiada</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3 w-3" />
+                                    <span>Copiar</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] text-slate-500">
+                              Palavra-passe privada definida pelo colaborador (ou anterior à
+                              atualização).
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModalOpen(false);
+                                openAccessModal(editingEmployee);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                            >
+                              <KeyRound className="h-3 w-3" />
+                              <span>Criar nova senha / utilizador</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <p className="text-[11px] text-slate-500">
                       {editingAccessStatus === 'SEM_ACESSO'
                         ? 'Para criar credenciais de acesso para este funcionário, utilize o botão Acesso na listagem.'

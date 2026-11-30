@@ -13,10 +13,10 @@ export function LisbonClock({ large = false }: { large?: boolean }) {
   if (large) {
     return (
       <div className="flex flex-col items-center text-center">
-        <span className="font-mono text-4xl font-semibold tracking-tight text-slate-900 tabular-nums sm:text-5xl">
+        <span className="font-mono text-3xl font-semibold tracking-tight text-slate-900 tabular-nums sm:text-4xl lg:text-5xl">
           {formatTime24PT(now, true)}
         </span>
-        <span className="mt-1.5 text-sm font-medium text-slate-500">
+        <span className="mt-1.5 text-xs font-medium text-slate-500 sm:text-sm">
           {formatDatePT(now)} · Europe/Lisbon
         </span>
       </div>
