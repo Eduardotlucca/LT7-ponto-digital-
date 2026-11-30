@@ -162,41 +162,41 @@ function AppShell() {
             </Route>
           </Route>
 
-              {/* Experiência Web — Administração Empresarial (com aviso no acesso móvel) */}
-              <Route element={<ProtectedRoute allowedRoles={['ADMINISTRADOR', 'SUPERADMIN']} />}>
-                <Route element={<AdminWebAccessGate />}>
-                  <Route element={<AdminLayout />}>
-                    <Route path="/admin" element={<AdminDashboardPage />} />
-                    <Route path="/admin/funcionarios" element={<EmployeesPage />} />
-                    <Route path="/admin/remuneracoes" element={<CompensationPage />} />
-                    <Route path="/admin/jornadas" element={<SchedulesPage />} />
-                    <Route path="/admin/locais" element={<WorkplacesPage />} />
-                    <Route path="/admin/registos" element={<TimeEntriesPage />} />
-                    <Route path="/admin/ocorrencias" element={<OccurrencesPage />} />
-                    <Route path="/admin/espelhos" element={<TimesheetsPage />} />
-                    <Route path="/admin/assinaturas" element={<SignaturesPage />} />
-                    <Route path="/admin/relatorios" element={<ReportsPage />} />
-                    <Route path="/admin/administradores" element={<AdminsPage />} />
-                    <Route path="/admin/configuracoes" element={<CompanySettingsPage />} />
-                  </Route>
-                </Route>
+          {/* Experiência Web — Administração Empresarial (com aviso no acesso móvel) */}
+          <Route element={<ProtectedRoute allowedRoles={['ADMINISTRADOR', 'SUPERADMIN']} />}>
+            <Route element={<AdminWebAccessGate />}>
+              <Route element={<AdminLayout />}>
+                <Route path="/admin" element={<AdminDashboardPage />} />
+                <Route path="/admin/funcionarios" element={<EmployeesPage />} />
+                <Route path="/admin/remuneracoes" element={<CompensationPage />} />
+                <Route path="/admin/jornadas" element={<SchedulesPage />} />
+                <Route path="/admin/locais" element={<WorkplacesPage />} />
+                <Route path="/admin/registos" element={<TimeEntriesPage />} />
+                <Route path="/admin/ocorrencias" element={<OccurrencesPage />} />
+                <Route path="/admin/espelhos" element={<TimesheetsPage />} />
+                <Route path="/admin/assinaturas" element={<SignaturesPage />} />
+                <Route path="/admin/relatorios" element={<ReportsPage />} />
+                <Route path="/admin/administradores" element={<AdminsPage />} />
+                <Route path="/admin/configuracoes" element={<CompanySettingsPage />} />
               </Route>
+            </Route>
+          </Route>
 
-              {/* Experiência Mobile — Portal Leve dos Funcionários */}
-              <Route element={<ProtectedRoute allowedRoles={['FUNCIONARIO', 'SUPERADMIN']} />}>
-                <Route element={<EmployeeLayout />}>
-                  <Route path="/app" element={<EmployeeHomePage />} />
-                  <Route path="/app/bater-ponto" element={<ClockInPage />} />
-                  <Route path="/app/historico" element={<HistoryPage />} />
-                  <Route path="/app/espelho" element={<MyEspelhoPage />} />
-                  <Route path="/app/justificacoes" element={<MyJustificationsPage />} />
-                  <Route path="/app/perfil" element={<MyProfilePage />} />
-                  <Route path="/app/horario" element={<Navigate to="/app/espelho" replace />} />
-                  <Route path="/app/horas" element={<Navigate to="/app/espelho" replace />} />
-                  <Route path="/app/relatorios" element={<Navigate to="/app/espelho" replace />} />
-                  <Route path="/app/assinaturas" element={<Navigate to="/app/espelho" replace />} />
-                </Route>
-              </Route>
+          {/* Experiência Mobile — Portal Leve dos Funcionários */}
+          <Route element={<ProtectedRoute allowedRoles={['FUNCIONARIO', 'SUPERADMIN']} />}>
+            <Route element={<EmployeeLayout />}>
+              <Route path="/app" element={<EmployeeHomePage />} />
+              <Route path="/app/bater-ponto" element={<ClockInPage />} />
+              <Route path="/app/historico" element={<HistoryPage />} />
+              <Route path="/app/espelho" element={<MyEspelhoPage />} />
+              <Route path="/app/justificacoes" element={<MyJustificationsPage />} />
+              <Route path="/app/perfil" element={<MyProfilePage />} />
+              <Route path="/app/horario" element={<Navigate to="/app/espelho" replace />} />
+              <Route path="/app/horas" element={<Navigate to="/app/espelho" replace />} />
+              <Route path="/app/relatorios" element={<Navigate to="/app/espelho" replace />} />
+              <Route path="/app/assinaturas" element={<Navigate to="/app/espelho" replace />} />
+            </Route>
+          </Route>
 
           <Route path="/" element={<HomeRedirect />} />
           <Route path="*" element={<HomeRedirect />} />

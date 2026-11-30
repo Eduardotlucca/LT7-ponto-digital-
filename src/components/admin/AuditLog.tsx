@@ -410,10 +410,14 @@ export function AuditLog({
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-6 py-3 text-xs text-slate-500">
             <span className="tabular-nums">
-              {tx('A mostrar {visible} de {total} eventos filtrados', 'Showing {visible} of {total} filtered events', {
-                visible: visibleLogs.length,
-                total: filteredLogs.length,
-              })}
+              {tx(
+                'A mostrar {visible} de {total} eventos filtrados',
+                'Showing {visible} of {total} filtered events',
+                {
+                  visible: visibleLogs.length,
+                  total: filteredLogs.length,
+                }
+              )}
             </span>
             <div className="flex items-center gap-2">
               {filteredLogs.length > visibleLogs.length && (
@@ -452,7 +456,10 @@ export function AuditLog({
             <div className="flex items-start justify-between border-b border-slate-100 pb-4">
               <div>
                 <h3 id="audit-detail-title" className="text-base font-bold text-slate-900">
-                  {getAuditActionMeta(selectedLog.action, selectedLog.targetCollection, language).label}
+                  {
+                    getAuditActionMeta(selectedLog.action, selectedLog.targetCollection, language)
+                      .label
+                  }
                 </h3>
                 <p className="mt-0.5 font-mono text-xs text-slate-500">{selectedLog.action}</p>
               </div>

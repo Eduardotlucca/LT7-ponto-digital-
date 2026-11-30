@@ -506,7 +506,9 @@ export function AdminsPage() {
                             <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
                           )}
                           <span>
-                            {admin.active ? tx('Desativar', 'Deactivate') : tx('Ativar', 'Activate')}
+                            {admin.active
+                              ? tx('Desativar', 'Deactivate')
+                              : tx('Ativar', 'Activate')}
                           </span>
                         </button>
                       </td>

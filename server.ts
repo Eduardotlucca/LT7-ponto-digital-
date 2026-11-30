@@ -460,7 +460,9 @@ async function requireFirebaseAuth(
     if (existingProfile) {
       const [employeeCtx, companyDoc] = await Promise.all([
         existingProfile.role === 'FUNCIONARIO' && existingProfile.companyId
-          ? fetchEmployeeForGeofence(existingProfile.companyId, decoded.uid, token).catch(() => null)
+          ? fetchEmployeeForGeofence(existingProfile.companyId, decoded.uid, token).catch(
+              () => null
+            )
           : Promise.resolve(null),
         existingProfile.role !== 'SUPERADMIN' && existingProfile.companyId
           ? fetchCompanyForGeofence(existingProfile.companyId, token).catch(() => null)
@@ -654,7 +656,9 @@ app.post(
 
     const decoded = req.decodedToken!;
     const callerProfile = await fetchUserProfileRest(decoded.uid, req.rawToken!);
-    const isSuperadminCaller = Boolean(callerProfile?.active && callerProfile.role === 'SUPERADMIN');
+    const isSuperadminCaller = Boolean(
+      callerProfile?.active && callerProfile.role === 'SUPERADMIN'
+    );
     const isCompanyAdminCaller = Boolean(
       callerProfile?.active &&
       callerProfile.role === 'ADMINISTRADOR' &&
@@ -1661,7 +1665,12 @@ app.post(
     }
 
     if (PUSH_REMINDERS_FEATURE_ENABLED) {
-      markTrackedPunchCompleted(parsed.data.companyId, decoded.uid, parsed.data.type, recordedAtIso);
+      markTrackedPunchCompleted(
+        parsed.data.companyId,
+        decoded.uid,
+        parsed.data.type,
+        recordedAtIso
+      );
     }
 
     res.json({

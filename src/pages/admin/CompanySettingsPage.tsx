@@ -220,9 +220,7 @@ export function CompanySettingsPage() {
         </div>
 
         <div>
-          <label className="text-xs font-semibold text-slate-700">
-            {tx('Morada', 'Address')}
-          </label>
+          <label className="text-xs font-semibold text-slate-700">{tx('Morada', 'Address')}</label>
           <input
             required
             value={address}
@@ -355,9 +353,7 @@ export function CompanySettingsPage() {
         {saved && (
           <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
             <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-            <span>
-              {tx('Configurações da empresa atualizadas.', 'Company settings updated.')}
-            </span>
+            <span>{tx('Configurações da empresa atualizadas.', 'Company settings updated.')}</span>
           </div>
         )}
 

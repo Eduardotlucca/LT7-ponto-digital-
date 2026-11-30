@@ -115,8 +115,7 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
   );
 
   const t = useCallback(
-    (key: TranslationKey, vars?: Record<string, string | number>) =>
-      translate(language, key, vars),
+    (key: TranslationKey, vars?: Record<string, string | number>) => translate(language, key, vars),
     [language]
   );
 

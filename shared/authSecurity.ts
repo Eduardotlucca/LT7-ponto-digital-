@@ -41,10 +41,7 @@ export class LoginBruteForceGuard {
   private readonly maxFailures: number;
   private readonly lockoutMs: number;
 
-  constructor(
-    maxFailures = MAX_CONSECUTIVE_LOGIN_FAILURES,
-    lockoutMs = LOGIN_LOCKOUT_MS
-  ) {
+  constructor(maxFailures = MAX_CONSECUTIVE_LOGIN_FAILURES, lockoutMs = LOGIN_LOCKOUT_MS) {
     this.maxFailures = maxFailures;
     this.lockoutMs = lockoutMs;
   }

@@ -6,12 +6,7 @@ import { PageHeader } from '../../components/common/PageHeader';
 import { SuperadminEnvironmentAccessCard } from '../../components/superadmin/SuperadminEnvironmentAccessCard';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useLanguage } from '../../contexts/LanguageContext';
-import {
-  CompanyRecord,
-  OperationType,
-  PlanRecord,
-  UserProfileRecord,
-} from '../../types/domain';
+import { CompanyRecord, OperationType, PlanRecord, UserProfileRecord } from '../../types/domain';
 import { formatCurrencyEUR } from '../../utils/formatters';
 
 export function SuperadminDashboardPage() {
@@ -114,7 +109,10 @@ export function SuperadminDashboardPage() {
                 {companies.length}
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                {tx(`${activeCompanies.length} ativas em produção`, `${activeCompanies.length} active in production`)}
+                {tx(
+                  `${activeCompanies.length} ativas em produção`,
+                  `${activeCompanies.length} active in production`
+                )}
               </p>
             </div>
 

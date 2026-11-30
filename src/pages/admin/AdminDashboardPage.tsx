@@ -160,7 +160,10 @@ export function AdminDashboardPage() {
                 {activeEmployees}
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                {tx(`${employees.length} registados no total`, `${employees.length} registered total`)}
+                {tx(
+                  `${employees.length} registados no total`,
+                  `${employees.length} registered total`
+                )}
               </p>
             </div>
 
@@ -192,7 +195,9 @@ export function AdminDashboardPage() {
 
             <div className="rounded-2xl border border-slate-200 bg-white p-5">
               <div className="flex items-center justify-between text-slate-500">
-                <span className="text-xs font-semibold">{t('admin.dashboard.occurrencesCard')}</span>
+                <span className="text-xs font-semibold">
+                  {t('admin.dashboard.occurrencesCard')}
+                </span>
                 <AlertTriangle className="h-4 w-4 text-amber-600" />
               </div>
               <p className="mt-3 text-3xl font-bold text-slate-900 tabular-nums">
@@ -221,9 +226,7 @@ export function AdminDashboardPage() {
                 <p className="text-sm font-medium text-slate-700">
                   {t('admin.dashboard.noEntries')}
                 </p>
-                <p className="mt-1 text-xs text-slate-500">
-                  {t('admin.dashboard.noEntriesHint')}
-                </p>
+                <p className="mt-1 text-xs text-slate-500">{t('admin.dashboard.noEntriesHint')}</p>
               </div>
             ) : (
               <div className="overflow-x-auto">

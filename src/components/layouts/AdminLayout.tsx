@@ -239,12 +239,13 @@ export function AdminLayout() {
                           : 'text-indigo-100/80 hover:bg-white/12 hover:text-white'
                       }`}
                     >
-                      {!isCompanyArea && !location.pathname.startsWith('/superadmin/relatorios') && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute -left-2 h-5 w-1 rounded-r-full bg-white"
-                        />
-                      )}
+                      {!isCompanyArea &&
+                        !location.pathname.startsWith('/superadmin/relatorios') && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute -left-2 h-5 w-1 rounded-r-full bg-white"
+                          />
+                        )}
                       <Shield className="h-4 w-4" />
                     </button>
 
@@ -377,7 +378,9 @@ export function AdminLayout() {
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-bold text-slate-900">
-                    {isCompanyContext ? (company?.name ?? tx('Painel da Empresa', 'Company Panel')) : t('app.name')}
+                    {isCompanyContext
+                      ? (company?.name ?? tx('Painel da Empresa', 'Company Panel'))
+                      : t('app.name')}
                   </p>
                   <p className="truncate text-xs text-slate-500">
                     {isCompanyContext
@@ -436,7 +439,9 @@ export function AdminLayout() {
                     className="min-h-[34px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-800 outline-none focus:border-indigo-500 focus:bg-white disabled:opacity-50"
                   >
                     {availableCompanies.length === 0 ? (
-                      <option value="">{tx('Sem empresas registadas', 'No companies registered')}</option>
+                      <option value="">
+                        {tx('Sem empresas registadas', 'No companies registered')}
+                      </option>
                     ) : (
                       availableCompanies.map((c) => (
                         <option key={c.id} value={c.id}>
@@ -562,7 +567,9 @@ export function AdminLayout() {
                   className="min-h-[36px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-900 outline-none focus:border-indigo-500 disabled:opacity-50"
                 >
                   {availableCompanies.length === 0 ? (
-                    <option value="">{tx('Sem empresas registadas', 'No companies registered')}</option>
+                    <option value="">
+                      {tx('Sem empresas registadas', 'No companies registered')}
+                    </option>
                   ) : (
                     availableCompanies.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -621,9 +628,7 @@ export function AdminLayout() {
                   }}
                   className="flex min-h-[40px] w-full items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
                 >
-                  <span>
-                    {tx('Voltar ao aviso da versão móvel', 'Back to mobile notice')}
-                  </span>
+                  <span>{tx('Voltar ao aviso da versão móvel', 'Back to mobile notice')}</span>
                 </button>
               )}
               <button
@@ -695,7 +700,10 @@ export function AdminLayout() {
             <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-10 text-center">
               <Building2 className="h-9 w-9 text-slate-300" />
               <h2 className="mt-3 text-base font-bold text-slate-900">
-                {tx('Nenhuma empresa selecionada ou registada', 'No company selected or registered')}
+                {tx(
+                  'Nenhuma empresa selecionada ou registada',
+                  'No company selected or registered'
+                )}
               </h2>
               <p className="mt-1 max-w-md text-xs text-slate-500">
                 {tx(
