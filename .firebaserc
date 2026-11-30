@@ -1,0 +1,15 @@
+{
+  "projects": {
+    "default": "gen-lang-client-0474916778"
+  },
+  "targets": {
+    "gen-lang-client-0474916778": {
+      "hosting": {
+        "lt7": [
+          "lt7-ponto-digital"
+        ]
+      }
+    }
+  },
+  "etags": {}
+}
