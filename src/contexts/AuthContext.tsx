@@ -21,7 +21,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError } from '../config/firebase';
-import { apiRequest } from '../services/api';
+import { apiRequest, isApiBackendUnavailableError } from '../services/api';
 import { recordAuditEntry } from '../services/audit';
 import {
   ImpersonationSession,
@@ -210,8 +210,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthError(null);
 
       try {
-        // Validação de token no backend Node.js
-        await apiRequest('/api/auth/verify-session', { method: 'POST' });
+        // Validação de token no backend Node.js (em hospedagem estática sem backend, continua via Firebase Auth + Firestore)
+        try {
+          await apiRequest('/api/auth/verify-session', { method: 'POST' });
+        } catch (verifyErr) {
+          if (!isApiBackendUnavailableError(verifyErr)) {
+            throw verifyErr;
+          }
+          console.warn(
+            '[LT7 Ponto] Servidor Node.js indisponível para /api/auth/verify-session; a validar sessão diretamente com Firebase.'
+          );
+        }
 
         const emailLower = (user.email ?? '').trim().toLowerCase();
         const userRef = doc(db, 'users', user.uid);
@@ -305,6 +314,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               ? 'O seu acesso ao aplicativo foi excluído pelo administrador da empresa.'
               : 'O seu acesso encontra-se suspenso ou desativado. Contacte o administrador.'
           );
+          return;
+        }
+
+        if (loadedProfile.authMode !== 'USERNAME_PASSWORD' && !user.emailVerified) {
+          setRawProfile(null);
+          setMemberCompany(null);
+          setAvailableCompanies([]);
+          setMyEmployeeDocs([]);
+          setAuthError('Confirme o seu e-mail antes de aceder à plataforma.');
           return;
         }
 

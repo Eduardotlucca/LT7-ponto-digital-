@@ -158,6 +158,7 @@
         "overtimeHourlyRateEur": { "type": "number" },
         "rateEffectiveFrom": { "type": "string", "maxLength": 10 },
         "username": { "type": "string", "maxLength": 40 },
+        "temporaryPassword": { "type": "string", "maxLength": 128 },
         "accessActive": { "type": "boolean" },
         "forcePasswordChange": { "type": "boolean" },
         "accessCreatedAtIso": { "type": "string", "maxLength": 40 },

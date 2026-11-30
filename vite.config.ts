@@ -33,7 +33,7 @@ export default defineConfig(() => {
           theme_color: '#031236',
           background_color: '#020D2B',
           display: 'standalone',
-          orientation: 'portrait-primary',
+          orientation: 'any',
           start_url: '/',
           scope: '/',
           icons: [

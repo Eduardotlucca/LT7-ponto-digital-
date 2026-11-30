@@ -52,16 +52,17 @@ Este documento descreve a configuração oficial de publicação contínua e os 
      - **Build output directory:** `dist`
      - **Node.js version:** `22` (variável `NODE_VERSION=22`)
    - Em **Branch deployments (Preview):** mantenha habilitado para a branch **`develop`**.
-3. **Variáveis de Ambiente no Cloudflare Pages (se frontend e backend estiverem em URLs distintos):**
-   - **Production (`main`):** defina `VITE_API_BASE_URL` com o endereço HTTPS público do servidor `server.ts`.
+3. **Variáveis de Ambiente no Cloudflare Pages (Obrigatório para marcação de ponto, motor de horas e Web Push em domínio separado):**
+   - **Production (`main`):** defina `VITE_API_BASE_URL` (com `E`) com o endereço HTTPS público do servidor `server.ts` (sem barra `/` no final).
    - **Preview (`develop`):** defina `VITE_API_BASE_URL` com o endereço HTTPS do servidor `server.ts` de testes.
-   - No servidor Node.js (`server.ts`), adicione os URLs do Cloudflare Pages em `CORS_ALLOWED_ORIGINS`, por exemplo:
+   - No servidor Node.js (`server.ts`), adicione todos os URLs externos em `CORS_ALLOWED_ORIGINS`, por exemplo:
      ```env
      CORS_ALLOWED_ORIGINS="https://<projeto>.pages.dev,https://develop.<projeto>.pages.dev"
      ```
+   - Caso ocorra o erro `O servidor de API não devolveu JSON válido`, confirme que `VITE_API_BASE_URL` está definido antes do `npm run build` no Cloudflare Pages e que o servidor `server.ts` está em execução (`GET /api/health` devolve `{"status":"ok"}`).
 4. **Domínios Autorizados no Firebase Authentication (Obrigatório para Login):**
    - Aceda à **Firebase Console → Projeto `gen-lang-client-0474916778` → Authentication → Settings → Authorized domains**.
-   - Adicione os domínios do Cloudflare Pages (`<projeto>.pages.dev`, `develop.<projeto>.pages.dev` e eventual domínio personalizado).
+   - Adicione os domínios externos de acesso (`<projeto>.pages.dev`, `develop.<projeto>.pages.dev`, URLs `*.run.app` e eventual domínio personalizado).
 
 ---
 

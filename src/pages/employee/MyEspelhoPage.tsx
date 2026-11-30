@@ -179,6 +179,17 @@ export function MyEspelhoPage() {
     void loadCalendarData();
   }, [loadCalendarData]);
 
+  useEffect(() => {
+    if (!selectedDayKey) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSelectedDayKey(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedDayKey]);
+
   const calendar = useMemo(
     () =>
       buildEmployeeMonthCalendar({
@@ -269,7 +280,7 @@ export function MyEspelhoPage() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                 <button
                   type="button"
                   aria-label="Mês anterior"
@@ -277,7 +288,7 @@ export function MyEspelhoPage() {
                     setSelectedDayKey(null);
                     setSelectedMonthKey((prev) => shiftMonthKey(prev, -1));
                   }}
-                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </button>
@@ -291,7 +302,7 @@ export function MyEspelhoPage() {
                     setSelectedDayKey(null);
                     setSelectedMonthKey(e.target.value);
                   }}
-                  className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-indigo-500"
+                  className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-indigo-500 sm:flex-initial sm:px-3"
                 />
 
                 <button
@@ -329,11 +340,11 @@ export function MyEspelhoPage() {
             ) : (
               <>
                 {/* Cabeçalho dos dias da semana */}
-                <div className="mt-4 grid grid-cols-7 gap-1.5 text-center sm:gap-2">
+                <div className="mt-4 grid grid-cols-7 gap-1 text-center sm:gap-2">
                   {WEEKDAY_HEADERS.map((weekday) => (
                     <div
                       key={weekday}
-                      className="py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400"
+                      className="py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 sm:text-[11px]"
                     >
                       {weekday}
                     </div>
@@ -341,12 +352,12 @@ export function MyEspelhoPage() {
                 </div>
 
                 {/* Grelha mensal interativa */}
-                <div className="mt-1 grid grid-cols-7 gap-1.5 sm:gap-2">
+                <div className="mt-1 grid grid-cols-7 gap-1 sm:gap-2">
                   {Array.from({ length: calendar.leadingEmptyCells }).map((_, index) => (
                     <div
                       key={`lead-${index}`}
                       aria-hidden="true"
-                      className="min-h-[60px] rounded-xl bg-slate-50/40 sm:min-h-[76px]"
+                      className="min-h-[54px] rounded-xl bg-slate-50/40 sm:min-h-[76px] md:min-h-[84px]"
                     />
                   ))}
 
@@ -386,7 +397,7 @@ export function MyEspelhoPage() {
                         aria-label={ariaStatus}
                         data-testid={`calendar-day-${day.dateKey}`}
                         onClick={() => setSelectedDayKey(day.dateKey)}
-                        className={`relative flex min-h-[60px] flex-col justify-between rounded-xl border p-2 text-left transition sm:min-h-[76px] sm:p-2.5 ${cellToneClass} ${activeOutlineClass}`}
+                        className={`relative flex min-h-[54px] flex-col justify-between rounded-xl border p-1.5 text-left transition sm:min-h-[76px] sm:p-2.5 md:min-h-[84px] ${cellToneClass} ${activeOutlineClass}`}
                       >
                         <div className="flex w-full items-start justify-between gap-1">
                           <span
@@ -437,7 +448,7 @@ export function MyEspelhoPage() {
                     <div
                       key={`trail-${index}`}
                       aria-hidden="true"
-                      className="min-h-[60px] rounded-xl bg-slate-50/40 sm:min-h-[76px]"
+                      className="min-h-[54px] rounded-xl bg-slate-50/40 sm:min-h-[76px] md:min-h-[84px]"
                     />
                   ))}
                 </div>
@@ -472,9 +483,14 @@ export function MyEspelhoPage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="day-punches-dialog-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setSelectedDayKey(null);
+            }
+          }}
           className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/55 p-0 backdrop-blur-xs sm:items-center sm:p-4"
         >
-          <div className="max-h-[88vh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:rounded-2xl">
+          <div className="max-h-[88dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-5 pb-safe-modal shadow-2xl sm:rounded-2xl sm:p-6">
             <div className="flex items-start justify-between border-b border-slate-100 pb-4">
               <div>
                 <p className="text-xs font-semibold text-indigo-600">

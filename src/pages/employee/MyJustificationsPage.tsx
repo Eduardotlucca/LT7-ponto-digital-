@@ -174,12 +174,12 @@ export function MyJustificationsPage() {
       {!isImpersonating && !isPendingAccount && (
         <form
           onSubmit={(e) => void handleSubmit(e)}
-          className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6"
+          className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6"
         >
           <h2 className="text-sm font-bold text-slate-900">Nova justificação</h2>
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <div>
+            <div className="min-w-0">
               <label htmlFor="just-type" className="text-xs font-semibold text-slate-700">
                 Tipo de ocorrência
               </label>
@@ -187,7 +187,7 @@ export function MyJustificationsPage() {
                 id="just-type"
                 value={type}
                 onChange={(e) => setType(e.target.value as OccurrenceRecord['type'])}
-                className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500"
               >
                 {OCCURRENCE_TYPE_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -197,7 +197,7 @@ export function MyJustificationsPage() {
               </select>
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label htmlFor="just-date" className="text-xs font-semibold text-slate-700">
                 Data da ocorrência
               </label>
@@ -262,7 +262,7 @@ export function MyJustificationsPage() {
       )}
 
       <div className="rounded-2xl border border-slate-200 bg-white">
-        <div className="border-b border-slate-100 px-5 py-4">
+        <div className="border-b border-slate-100 px-4 py-4 sm:px-5">
           <h2 className="text-sm font-bold text-slate-900">
             Histórico de justificações ({occurrences.length})
           </h2>
@@ -274,7 +274,7 @@ export function MyJustificationsPage() {
             <span>A carregar justificações...</span>
           </div>
         ) : occurrences.length === 0 ? (
-          <div className="flex flex-col items-center justify-center p-10 text-center">
+          <div className="flex flex-col items-center justify-center p-8 text-center sm:p-10">
             <ClipboardCheck className="h-8 w-8 text-slate-300" />
             <p className="mt-2 text-sm font-semibold text-slate-700">
               Sem justificações registadas
@@ -288,7 +288,7 @@ export function MyJustificationsPage() {
             {occurrences.map((occ) => (
               <li
                 key={occ.id}
-                className="flex flex-col gap-2 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+                className="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-4"
               >
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-slate-900">

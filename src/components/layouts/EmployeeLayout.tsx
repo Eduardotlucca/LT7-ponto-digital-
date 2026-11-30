@@ -23,6 +23,7 @@ import { LisbonClock } from '../common/LisbonClock';
 import { BrandSymbolSvg, Logo } from '../common/Logo';
 import { OfflineIndicator } from '../pwa/OfflineIndicator';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
+import { requestInitialGpsPermissionOnce } from '../../utils/geolocation';
 import { syncActivePushIfGranted } from '../../utils/pushNotifications';
 
 const EMPLOYEE_NAV = [
@@ -92,6 +93,7 @@ export function EmployeeLayout() {
 
   useEffect(() => {
     if (!isImpersonating && profile?.role === 'FUNCIONARIO' && profile.companyId && company) {
+      void requestInitialGpsPermissionOnce().catch(() => undefined);
       void syncActivePushIfGranted({
         uid: profile.uid,
         companyId: profile.companyId,
@@ -151,10 +153,10 @@ export function EmployeeLayout() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50 pb-20 lg:flex-row lg:pb-0">
-      {/* Barra lateral desktop */}
-      <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-200 bg-white lg:flex">
-        <div className="flex h-16 items-center border-b border-slate-100 px-5">
+    <div className="flex min-h-dvh flex-col bg-slate-50 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:flex-row lg:pb-0">
+      {/* Barra lateral desktop / tablet landscape */}
+      <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-200 bg-white lg:sticky lg:top-0 lg:flex lg:h-dvh lg:overflow-y-auto">
+        <div className="flex h-16 shrink-0 items-center border-b border-slate-100 px-5">
           <Logo />
         </div>
 
@@ -272,8 +274,8 @@ export function EmployeeLayout() {
             className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
             onClick={() => setDrawerOpen(false)}
           />
-          <div className="relative z-10 flex h-full w-72 max-w-[85vw] flex-col justify-between bg-white p-5 shadow-2xl">
-            <div className="overflow-y-auto">
+          <div className="relative z-10 flex h-dvh w-72 max-w-[85vw] flex-col justify-between bg-white px-5 pt-safe pb-safe shadow-2xl">
+            <div className="overflow-y-auto pt-4">
               <div className="mb-4 flex items-center justify-between border-b border-slate-100 pb-4">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-bold text-slate-900">
@@ -396,123 +398,126 @@ export function EmployeeLayout() {
 
       {/* Conteúdo principal */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Faixa permanente no topo em modo de acesso administrativo a funcionário */}
-        {isImpersonating && impersonationSession && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="sticky top-0 z-40 border-b-2 border-amber-500 bg-amber-400 px-4 py-2.5 text-slate-950 shadow-sm sm:px-8"
-          >
-            <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2.5">
-              <div className="flex min-w-0 items-center gap-2">
-                <ShieldAlert className="h-4 w-4 shrink-0 text-slate-950" />
-                <p className="text-xs font-extrabold tracking-tight sm:text-sm">
-                  {buildAdministrativeAccessBannerText(impersonationSession.employeeName)}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {companyEmployees.length > 1 && (
-                  <select
-                    aria-label="Alternar funcionário visualizado"
-                    value={impersonationSession.employeeId}
-                    onChange={(e) => void handleQuickSwitchEmployee(e.target.value)}
-                    className="min-h-[34px] rounded-lg border border-amber-700/30 bg-white px-2 py-1 text-xs font-semibold text-slate-900 outline-none"
+        {/* Cabeçalho fixo unificado (evita sobreposição em ecrãs estreitos e respeita safe-area superior) */}
+        <div className="sticky top-0 z-30">
+          {isImpersonating && impersonationSession && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="border-b-2 border-amber-500 bg-amber-400 px-safe py-2.5 pt-safe text-slate-950 shadow-sm sm:px-8"
+            >
+              <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2.5 pt-1">
+                <div className="flex min-w-0 items-center gap-2">
+                  <ShieldAlert className="h-4 w-4 shrink-0 text-slate-950" />
+                  <p className="text-xs font-extrabold tracking-tight sm:text-sm">
+                    {buildAdministrativeAccessBannerText(impersonationSession.employeeName)}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {companyEmployees.length > 1 && (
+                    <select
+                      aria-label="Alternar funcionário visualizado"
+                      value={impersonationSession.employeeId}
+                      onChange={(e) => void handleQuickSwitchEmployee(e.target.value)}
+                      className="min-h-[36px] rounded-lg border border-amber-700/30 bg-white px-2 py-1 text-xs font-semibold text-slate-900 outline-none"
+                    >
+                      {companyEmployees.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.fullName}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <button
+                    type="button"
+                    disabled={exitingPreview}
+                    onClick={() => void handleExitEnvironment()}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-slate-950 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-slate-800 disabled:opacity-60"
                   >
-                    {companyEmployees.map((emp) => (
-                      <option key={emp.id} value={emp.id}>
-                        {emp.fullName}
+                    <span>{exitingPreview ? 'A sair...' : 'SAIR DO AMBIENTE'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {isSuperadmin && !isImpersonating && (
+            <div className="border-b border-indigo-200 bg-indigo-50 px-safe py-2.5 pt-safe sm:px-8">
+              <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-indigo-950">
+                  <Users className="h-3.5 w-3.5 text-indigo-700" />
+                  <span>
+                    A visualizar empresa <strong>{company?.name ?? 'Nenhuma selecionada'}</strong>{' '}
+                    sem funcionário selecionado.
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {companyEmployees.length > 0 && (
+                    <select
+                      aria-label="Selecionar funcionário"
+                      value=""
+                      onChange={(e) => void handleQuickSwitchEmployee(e.target.value)}
+                      className="min-h-[36px] rounded-lg border border-indigo-200 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
+                    >
+                      <option value="" disabled>
+                        Visualizar como funcionário...
                       </option>
-                    ))}
-                  </select>
-                )}
+                      {companyEmployees.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.fullName}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <Link
+                    to="/superadmin#acessar-ambiente"
+                    className="inline-flex min-h-[36px] items-center rounded-lg bg-slate-900 px-3 py-1 font-semibold text-white hover:bg-slate-800"
+                  >
+                    SAIR DO AMBIENTE
+                  </Link>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <header
+            className={`border-b border-slate-200/80 bg-white/95 backdrop-blur-md ${
+              !isImpersonating && !isSuperadmin ? 'pt-safe' : ''
+            }`}
+          >
+            <div className="flex h-14 items-center justify-between gap-3 px-safe sm:h-16 sm:px-8">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <BrandSymbolSvg className="h-8 w-8 shrink-0 rounded-lg shadow-xs lg:hidden" />
+                <span className="truncate text-sm font-bold text-slate-900 lg:hidden">
+                  <span className="font-extrabold italic text-[#041845]">
+                    LT<span className="text-sky-600">7</span>
+                  </span>{' '}
+                  Ponto Digital
+                </span>
+                <span className="hidden truncate text-sm font-medium text-slate-600 lg:inline">
+                  {effectiveEmployeeName || profile?.fullName}
+                </span>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+                <LisbonClock />
+                <PWAInstallButton compact />
                 <button
                   type="button"
-                  disabled={exitingPreview}
-                  onClick={() => void handleExitEnvironment()}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-slate-950 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-slate-800 disabled:opacity-60"
+                  onClick={() => setDrawerOpen(true)}
+                  aria-label="Menu completo"
+                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 lg:hidden"
                 >
-                  <span>{exitingPreview ? 'A sair...' : 'SAIR DO AMBIENTE'}</span>
+                  <Menu className="h-5 w-5" />
                 </button>
               </div>
             </div>
-          </div>
-        )}
+          </header>
+        </div>
 
-        {/* Faixa compacta se Superadmin estiver em /app sem ter selecionado um funcionário ainda */}
-        {isSuperadmin && !isImpersonating && (
-          <div className="border-b border-indigo-200 bg-indigo-50 px-4 py-2.5 sm:px-8">
-            <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2 text-indigo-950">
-                <Users className="h-3.5 w-3.5 text-indigo-700" />
-                <span>
-                  A visualizar empresa <strong>{company?.name ?? 'Nenhuma selecionada'}</strong> sem
-                  funcionário selecionado.
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {companyEmployees.length > 0 && (
-                  <select
-                    aria-label="Selecionar funcionário"
-                    value=""
-                    onChange={(e) => void handleQuickSwitchEmployee(e.target.value)}
-                    className="min-h-[32px] rounded-lg border border-indigo-200 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
-                  >
-                    <option value="" disabled>
-                      Visualizar como funcionário...
-                    </option>
-                    {companyEmployees.map((emp) => (
-                      <option key={emp.id} value={emp.id}>
-                        {emp.fullName}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <Link
-                  to="/superadmin#acessar-ambiente"
-                  className="inline-flex min-h-[32px] items-center rounded-lg bg-slate-900 px-3 py-1 font-semibold text-white hover:bg-slate-800"
-                >
-                  SAIR DO AMBIENTE
-                </Link>
-              </div>
-            </div>
-          </div>
-        )}
-
-        <header
-          className={`sticky ${isImpersonating ? 'top-[46px]' : 'top-0'} z-30 flex h-14 items-center justify-between gap-4 border-b border-slate-200/80 bg-white/95 px-4 backdrop-blur-md sm:h-16 sm:px-8`}
-        >
-          <div className="flex min-w-0 items-center gap-2.5">
-            <BrandSymbolSvg className="h-8 w-8 shrink-0 rounded-lg shadow-xs lg:hidden" />
-            <span className="truncate text-sm font-bold text-slate-900 lg:hidden">
-              <span className="font-extrabold italic text-[#041845]">
-                LT<span className="text-sky-600">7</span>
-              </span>{' '}
-              Ponto Digital
-            </span>
-            <span className="hidden truncate text-sm font-medium text-slate-600 lg:inline">
-              {effectiveEmployeeName || profile?.fullName}
-            </span>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-            <LisbonClock />
-            <div className="hidden sm:block">
-              <PWAInstallButton compact />
-            </div>
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(true)}
-              aria-label="Menu completo"
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 lg:hidden"
-            >
-              <Menu className="h-5 w-5" />
-            </button>
-          </div>
-        </header>
-
-        <main className="mx-auto w-full max-w-5xl flex-1 p-4 sm:p-6 lg:p-8">
+        <main className="mx-auto w-full max-w-5xl flex-1 px-safe py-4 sm:p-6 lg:p-8">
           {isSuperadmin && !company ? (
-            <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-10 text-center">
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-6 text-center sm:p-10">
               <Building2 className="h-9 w-9 text-slate-300" />
               <h2 className="mt-3 text-base font-bold text-slate-900">
                 Selecione uma empresa em ACESSAR AMBIENTE
@@ -523,7 +528,7 @@ export function EmployeeLayout() {
               </p>
               <Link
                 to="/superadmin"
-                className="mt-5 inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
+                className="mt-5 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
               >
                 <Shield className="h-4 w-4" />
                 <span>Voltar ao Superadmin</span>
@@ -535,29 +540,31 @@ export function EmployeeLayout() {
         </main>
       </div>
 
-      {/* Navegação inferior PWA (Mobile) */}
+      {/* Navegação inferior PWA (Mobile e Tablet retrato) */}
       <nav
         aria-label="Navegação rápida"
-        className="fixed bottom-0 left-0 right-0 z-40 grid h-16 grid-cols-5 border-t border-slate-200 bg-white/95 pb-safe backdrop-blur-md lg:hidden"
+        className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 bg-white/95 px-safe pb-safe backdrop-blur-md lg:hidden"
       >
-        {EMPLOYEE_NAV.map((item) => {
-          const Icon = item.icon;
-          return (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              className={({ isActive }) =>
-                `flex min-h-[44px] flex-col items-center justify-center gap-1 text-[10px] font-medium transition-colors ${
-                  isActive ? 'text-indigo-600' : 'text-slate-500'
-                }`
-              }
-            >
-              <Icon className="h-5 w-5" />
-              <span className="max-w-full truncate px-1">{item.shortLabel}</span>
-            </NavLink>
-          );
-        })}
+        <div className="mx-auto grid min-h-[4rem] max-w-2xl grid-cols-5 items-center pt-1">
+          {EMPLOYEE_NAV.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className={({ isActive }) =>
+                  `flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium transition-colors sm:text-[11px] ${
+                    isActive ? 'text-indigo-600' : 'text-slate-500'
+                  }`
+                }
+              >
+                <Icon className="h-5 w-5" />
+                <span className="max-w-full truncate px-1">{item.shortLabel}</span>
+              </NavLink>
+            );
+          })}
+        </div>
       </nav>
 
       <OfflineIndicator />

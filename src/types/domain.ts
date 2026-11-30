@@ -146,6 +146,7 @@ export interface EmployeeRecord {
   overtimeHourlyRateEur?: number | null;
   rateEffectiveFrom?: string | null;
   username?: string | null;
+  temporaryPassword?: string | null;
   accessActive?: boolean;
   forcePasswordChange?: boolean;
   accessCreatedAtIso?: string | null;

@@ -72,7 +72,7 @@ export function Circular3DPunchButtons({
   onSelect,
 }: Circular3DPunchButtonsProps) {
   return (
-    <div className="grid grid-cols-2 gap-6 py-2 sm:grid-cols-4">
+    <div className="grid grid-cols-2 gap-4 py-2 sm:gap-6 md:grid-cols-4">
       {PUNCH_BUTTONS.map((btn) => {
         const Icon = btn.icon;
         const isAllowed = allowedTypes.includes(btn.type);
@@ -87,14 +87,14 @@ export function Circular3DPunchButtons({
               aria-label={btn.label}
               aria-disabled={isButtonDisabled}
               onClick={() => onSelect(btn.type)}
-              className={`group relative flex h-28 w-28 select-none flex-col items-center justify-center rounded-full outline-none transition-all duration-150 sm:h-32 sm:w-32 ${btn.ringGlow} ${
+              className={`group relative flex h-24 w-24 touch-manipulation select-none flex-col items-center justify-center rounded-full outline-none transition-all duration-150 sm:h-28 sm:w-28 lg:h-32 lg:w-32 ${btn.ringGlow} ${
                 isAllowed && !disabled ? btn.enabledClasses : btn.disabledClasses
               }`}
             >
               {/* Reflexo especular superior */}
               <span
                 aria-hidden="true"
-                className={`pointer-events-none absolute inset-x-5 top-2 h-7 rounded-full bg-gradient-to-b ${
+                className={`pointer-events-none absolute inset-x-4 top-2 h-6 rounded-full bg-gradient-to-b sm:inset-x-5 sm:h-7 ${
                   isAllowed && !disabled
                     ? 'from-white/35 to-transparent'
                     : 'from-white/25 to-transparent'
@@ -102,10 +102,13 @@ export function Circular3DPunchButtons({
               />
 
               {isBusy ? (
-                <Loader2 className="relative h-9 w-9 animate-spin text-white" strokeWidth={2.25} />
+                <Loader2
+                  className="relative h-8 w-8 animate-spin text-white sm:h-9 sm:w-9"
+                  strokeWidth={2.25}
+                />
               ) : (
                 <Icon
-                  className={`relative h-9 w-9 transition-transform duration-150 ${
+                  className={`relative h-8 w-8 transition-transform duration-150 sm:h-9 sm:w-9 ${
                     isAllowed && !disabled ? 'text-white group-hover:scale-105' : 'text-slate-400'
                   }`}
                   strokeWidth={2.25}

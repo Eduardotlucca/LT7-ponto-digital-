@@ -1,0 +1,154 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  buildAllowedCorsOrigins,
+  derivePairedAiStudioOrigin,
+  isOriginAllowed,
+  parseValidHttpOrigin,
+} from '../shared/corsConfig';
+import {
+  ApiError,
+  apiRequest,
+  isApiBackendUnavailableError,
+  resolveApiUrl,
+} from '../src/services/api';
+
+describe('Configuração de API cliente e CORS externo', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('normaliza VITE_API_BASE_URL inclusive strings placeholder e domínios sem protocolo', () => {
+    expect(resolveApiUrl('/api/health', '')).toBe('/api/health');
+    expect(resolveApiUrl('/api/health', 'undefined')).toBe('/api/health');
+    expect(resolveApiUrl('/api/health', 'null')).toBe('/api/health');
+    expect(resolveApiUrl('/api/health', 'https://api.lt7ponto.pt///')).toBe(
+      'https://api.lt7ponto.pt/api/health'
+    );
+    expect(resolveApiUrl('/api/health', 'api.lt7ponto.pt/')).toBe(
+      'https://api.lt7ponto.pt/api/health'
+    );
+    expect(resolveApiUrl('api/health', 'localhost:3000')).toBe('http://localhost:3000/api/health');
+  });
+
+  it('deteta respostas HTML de fallback SPA (INVALID_API_RESPONSE) sem mascarar erros 401/403', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('<!doctype html><html></html>', {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          })
+      )
+    );
+
+    await expect(apiRequest('/api/auth/verify-session', { method: 'POST' })).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'INVALID_API_RESPONSE',
+      status: 502,
+    });
+
+    try {
+      await apiRequest('/api/auth/verify-session', { method: 'POST' });
+    } catch (err) {
+      expect(isApiBackendUnavailableError(err)).toBe(true);
+    }
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('<!doctype html>Not Found</html>', {
+            status: 404,
+            headers: { 'content-type': 'text/html' },
+          })
+      )
+    );
+
+    try {
+      await apiRequest('/api/workday/calculate', { method: 'POST' });
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError);
+      expect(isApiBackendUnavailableError(err)).toBe(true);
+    }
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ error: 'Sessão expirada' }), {
+            status: 401,
+            headers: { 'content-type': 'application/json' },
+          })
+      )
+    );
+
+    try {
+      await apiRequest('/api/auth/verify-session', { method: 'POST' });
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).status).toBe(401);
+      expect(isApiBackendUnavailableError(err)).toBe(false);
+    }
+  });
+
+  it('converte falha de rede do fetch em ApiError API_UNREACHABLE', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Failed to fetch');
+      })
+    );
+
+    try {
+      await apiRequest('/api/health');
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).code).toBe('API_UNREACHABLE');
+      expect(isApiBackendUnavailableError(err)).toBe(true);
+    }
+  });
+
+  it('gera allowlist CORS explícita incluindo par ais-dev/ais-pre e rejeita wildcards', () => {
+    expect(parseValidHttpOrigin('*')).toBeNull();
+    expect(parseValidHttpOrigin('https://lt7-ponto-digital.pages.dev/alguma-rota')).toBe(
+      'https://lt7-ponto-digital.pages.dev'
+    );
+
+    expect(
+      derivePairedAiStudioOrigin(
+        'https://ais-dev-a5he3qlchug5ueqmuwwden-253684557558.europe-west2.run.app'
+      )
+    ).toBe('https://ais-pre-a5he3qlchug5ueqmuwwden-253684557558.europe-west2.run.app');
+
+    const origins = buildAllowedCorsOrigins({
+      APP_URL: 'https://ais-dev-a5he3qlchug5ueqmuwwden-253684557558.europe-west2.run.app',
+      CORS_ALLOWED_ORIGINS:
+        '*, https://lt7-ponto-digital.pages.dev/, https://develop.lt7-ponto-digital.pages.dev, ftp://invalid.example.com',
+      PORT: '8080',
+    });
+
+    expect(origins).toContain(
+      'https://ais-dev-a5he3qlchug5ueqmuwwden-253684557558.europe-west2.run.app'
+    );
+    expect(origins).toContain(
+      'https://ais-pre-a5he3qlchug5ueqmuwwden-253684557558.europe-west2.run.app'
+    );
+    expect(origins).toContain('https://lt7-ponto-digital.pages.dev');
+    expect(origins).toContain('https://develop.lt7-ponto-digital.pages.dev');
+    expect(origins).not.toContain('*');
+
+    expect(
+      isOriginAllowed(
+        'https://ais-pre-a5he3qlchug5ueqmuwwden-253684557558.europe-west2.run.app',
+        origins
+      )
+    ).toBe(true);
+    expect(isOriginAllowed('https://lt7-ponto-digital.pages.dev', origins)).toBe(true);
+    expect(isOriginAllowed('https://evil.example.com', origins)).toBe(false);
+    expect(isOriginAllowed('https://custom.lt7ponto.pt', origins, 'custom.lt7ponto.pt')).toBe(true);
+  });
+});
