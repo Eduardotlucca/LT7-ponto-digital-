@@ -1,5 +1,5 @@
 export const MAX_GPS_CAPTURE_AGE_MS = 90_000;
-export const MAX_GPS_FUTURE_SKEW_MS = 30_000;
+export const MAX_GPS_FUTURE_SKEW_MS = 120_000;
 
 export type PunchSource = 'PWA' | 'PAINEL';
 
@@ -8,10 +8,12 @@ export interface SubmittedPunchGpsInput {
   longitude: number;
   accuracyMeters: number;
   capturedAtIso?: string | null;
+  clientNowIso?: string | null;
 }
 
 export interface PreviousGpsUsage {
   capturedAtIso?: string | null;
+  rawCapturedAtIso?: string | null;
   latitude?: number | null;
   longitude?: number | null;
 }
@@ -21,6 +23,7 @@ export interface NormalizedPunchGps {
   longitude: number;
   accuracyMeters: number;
   capturedAtIso: string;
+  rawCapturedAtIso?: string;
   fingerprint: string;
 }
 
@@ -74,7 +77,7 @@ export function validateSubmittedPunchGps(params: {
     return { ok: true, gps: null };
   }
 
-  const { latitude, longitude, accuracyMeters, capturedAtIso } = params.gps;
+  const { latitude, longitude, accuracyMeters, capturedAtIso, clientNowIso } = params.gps;
 
   if (
     !Number.isFinite(latitude) ||
@@ -108,61 +111,100 @@ export function validateSubmittedPunchGps(params: {
     };
   }
 
-  if (capturedAtMs - nowMs > MAX_GPS_FUTURE_SKEW_MS) {
-    return {
-      ok: false,
-      statusCode: 400,
-      code: 'GPS_TIMESTAMP_INVALID',
-      error:
-        'O horário da captura GPS é inválido (no futuro). Verifique a hora do dispositivo e capture novamente.',
-    };
-  }
+  const trimmedClientNow = typeof clientNowIso === 'string' ? clientNowIso.trim() : '';
+  const parsedClientNowMs = trimmedClientNow ? Date.parse(trimmedClientNow) : Number.NaN;
+  const hasValidClientClock = Number.isFinite(parsedClientNowMs);
 
-  if (nowMs - capturedAtMs > MAX_GPS_CAPTURE_AGE_MS) {
-    return {
-      ok: false,
-      statusCode: 403,
-      code: 'GPS_STALE',
-      error:
-        'A localização capturada expirou. Capture uma nova localização atual no momento da marcação.',
-    };
+  let effectiveCapturedAtMs: number;
+  if (hasValidClientClock) {
+    const deviceFutureSkewMs = capturedAtMs - parsedClientNowMs;
+    if (deviceFutureSkewMs > MAX_GPS_FUTURE_SKEW_MS) {
+      return {
+        ok: false,
+        statusCode: 400,
+        code: 'GPS_TIMESTAMP_INVALID',
+        error:
+          'O horário da captura GPS é inválido (no futuro). Verifique a hora do dispositivo e capture novamente.',
+      };
+    }
+    const captureAgeMs = Math.max(0, parsedClientNowMs - capturedAtMs);
+    if (captureAgeMs > MAX_GPS_CAPTURE_AGE_MS) {
+      return {
+        ok: false,
+        statusCode: 403,
+        code: 'GPS_STALE',
+        error:
+          'A localização capturada expirou. Capture uma nova localização atual no momento da marcação.',
+      };
+    }
+    // Alinha o instante de captura à linha temporal autoritativa do servidor preservando a idade real da leitura
+    effectiveCapturedAtMs = nowMs - captureAgeMs;
+  } else {
+    if (capturedAtMs - nowMs > MAX_GPS_FUTURE_SKEW_MS) {
+      return {
+        ok: false,
+        statusCode: 400,
+        code: 'GPS_TIMESTAMP_INVALID',
+        error:
+          'O horário da captura GPS é inválido (no futuro). Verifique a hora do dispositivo e capture novamente.',
+      };
+    }
+
+    if (nowMs - capturedAtMs > MAX_GPS_CAPTURE_AGE_MS) {
+      return {
+        ok: false,
+        statusCode: 403,
+        code: 'GPS_STALE',
+        error:
+          'A localização capturada expirou. Capture uma nova localização atual no momento da marcação.',
+      };
+    }
+
+    // Se o relógio do dispositivo estiver ligeiramente adiantado dentro da tolerância, ancora no máximo ao tempo do servidor
+    effectiveCapturedAtMs = Math.min(capturedAtMs, nowMs);
   }
 
   const normalizedLat = Number(latitude.toFixed(6));
   const normalizedLon = Number(longitude.toFixed(6));
   const normalizedAcc = Math.round(accuracyMeters);
-  const normalizedCapturedAtIso = new Date(capturedAtMs).toISOString();
+  const rawCapturedAtIso = new Date(capturedAtMs).toISOString();
+  const normalizedCapturedAtIso = new Date(effectiveCapturedAtMs).toISOString();
   const fingerprint = buildGpsFingerprint(normalizedCapturedAtIso, normalizedLat, normalizedLon);
+  const rawFingerprint = buildGpsFingerprint(rawCapturedAtIso, normalizedLat, normalizedLon);
 
   if (params.previousUsages && params.previousUsages.length > 0) {
     for (const prev of params.previousUsages) {
-      if (!prev.capturedAtIso) continue;
-      const prevMs = Date.parse(prev.capturedAtIso);
-      if (!Number.isFinite(prevMs)) continue;
-      const prevIso = new Date(prevMs).toISOString();
+      const candidateIsos = [prev.capturedAtIso, prev.rawCapturedAtIso]
+        .filter((val): val is string => typeof val === 'string' && val.trim().length > 0)
+        .map((val) => Date.parse(val))
+        .filter((ms) => Number.isFinite(ms))
+        .map((ms) => new Date(ms).toISOString());
 
-      if (prevIso === normalizedCapturedAtIso) {
-        return {
-          ok: false,
-          statusCode: 403,
-          code: 'GPS_REPLAYED',
-          error:
-            'Esta leitura GPS já foi utilizada numa marcação anterior. Capture uma nova localização atual.',
-        };
-      }
+      for (const prevIso of candidateIsos) {
+        if (prevIso === normalizedCapturedAtIso || prevIso === rawCapturedAtIso) {
+          return {
+            ok: false,
+            statusCode: 403,
+            code: 'GPS_REPLAYED',
+            error:
+              'Esta leitura GPS já foi utilizada numa marcação anterior. Capture uma nova localização atual.',
+          };
+        }
 
-      if (
-        typeof prev.latitude === 'number' &&
-        typeof prev.longitude === 'number' &&
-        buildGpsFingerprint(prevIso, prev.latitude, prev.longitude) === fingerprint
-      ) {
-        return {
-          ok: false,
-          statusCode: 403,
-          code: 'GPS_REPLAYED',
-          error:
-            'Esta leitura GPS já foi utilizada numa marcação anterior. Capture uma nova localização atual.',
-        };
+        if (
+          typeof prev.latitude === 'number' &&
+          typeof prev.longitude === 'number' &&
+          (buildGpsFingerprint(prevIso, prev.latitude, prev.longitude) === fingerprint ||
+            buildGpsFingerprint(prevIso, prev.latitude, prev.longitude) === rawFingerprint)
+        ) {
+          return {
+            ok: false,
+            statusCode: 403,
+            code: 'GPS_REPLAYED',
+            error:
+              'Esta leitura GPS já foi utilizada numa marcação anterior. Capture uma nova localização atual.',
+          };
+        }
       }
     }
   }
@@ -174,6 +216,7 @@ export function validateSubmittedPunchGps(params: {
       longitude: normalizedLon,
       accuracyMeters: normalizedAcc,
       capturedAtIso: normalizedCapturedAtIso,
+      ...(rawCapturedAtIso !== normalizedCapturedAtIso ? { rawCapturedAtIso } : {}),
       fingerprint,
     },
   };

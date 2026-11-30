@@ -182,6 +182,7 @@ const corsMiddleware = cors((req, callback) => {
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       allowedHeaders: ['Content-Type', 'Authorization', 'x-lt7-impersonation'],
+      exposedHeaders: ['Date', 'X-Server-Time-Ms'],
     });
     return;
   }
@@ -207,6 +208,22 @@ app.options('*', corsMiddleware, (req: Request, res: Response) => {
 });
 
 app.use(express.json({ limit: '1mb' }));
+
+// Normaliza prefixos /api/api/* (clientes com VITE_API_BASE_URL terminando em /api ou SW em cache) e envia hora autoritativa
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.url.startsWith('//')) {
+    req.url = req.url.replace(/^\/{2,}/, '/');
+  }
+  if (req.url === '/api/api' || req.url.startsWith('/api/api/')) {
+    req.url = req.url.slice(4);
+  } else if (req.url.startsWith('/api/api?')) {
+    req.url = `/api${req.url.slice(8)}`;
+  }
+  if (req.url === '/api' || req.url.startsWith('/api/') || req.url.startsWith('/api?')) {
+    res.setHeader('X-Server-Time-Ms', String(Date.now()));
+  }
+  next();
+});
 
 const WEBAUTHN_CHALLENGE_SECRET =
   process.env.WEBAUTHN_CHALLENGE_SECRET || crypto.randomBytes(32).toString('hex');
@@ -1242,6 +1259,7 @@ const prepareTimeEntrySchema = z.object({
       longitude: z.number().min(-180).max(180),
       accuracyMeters: z.number().min(0).max(100000),
       capturedAtIso: z.string().min(10).max(40).optional(),
+      clientNowIso: z.string().min(10).max(40).optional(),
     })
     .optional(),
   biometricProof: z
@@ -1353,6 +1371,7 @@ app.post(
     let longitude: number | null = null;
     let accuracyMeters: number | null = null;
     let gpsCapturedAtIso: string | null = null;
+    let rawGpsCapturedAtIso: string | null = null;
 
     let workplaceId: string | null = null;
     let workplaceName: string | null = null;
@@ -1543,6 +1562,7 @@ app.post(
         longitude = gpsValidation.gps.longitude;
         accuracyMeters = gpsValidation.gps.accuracyMeters;
         gpsCapturedAtIso = gpsValidation.gps.capturedAtIso;
+        rawGpsCapturedAtIso = gpsValidation.gps.rawCapturedAtIso ?? gpsValidation.gps.capturedAtIso;
       }
 
       const candidateIds = requestedTargetId
@@ -1660,7 +1680,15 @@ app.post(
       const existingUsages = recentGpsUsagesByEmployee.get(punchDedupeKey) ?? [];
       recentGpsUsagesByEmployee.set(
         punchDedupeKey,
-        [...existingUsages, { capturedAtIso: gpsCapturedAtIso, latitude, longitude }].slice(-20)
+        [
+          ...existingUsages,
+          {
+            capturedAtIso: gpsCapturedAtIso,
+            rawCapturedAtIso: rawGpsCapturedAtIso ?? gpsCapturedAtIso,
+            latitude,
+            longitude,
+          },
+        ].slice(-20)
       );
     }
 

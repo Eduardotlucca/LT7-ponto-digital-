@@ -199,4 +199,59 @@ describe('Validação de GPS e proteção anti-replay no backend (/api/time-entr
       expect(res.gps.accuracyMeters).toBe(48);
     }
   });
+
+  it('compensa desvio de relógio do dispositivo móvel via clientNowIso sem falsos positivos de futuro e mantém anti-replay', () => {
+    // Simula telemóvel com relógio 1 hora adiantado em relação ao servidor
+    const deviceClockNowMs = fixedNowMs + 60 * 60_000;
+    const rawCapturedAtIso = new Date(deviceClockNowMs - 4_000).toISOString();
+    const clientNowIso = new Date(deviceClockNowMs).toISOString();
+
+    const accepted = validateSubmittedPunchGps({
+      source: 'PWA',
+      requireGps: true,
+      maxAccuracyMeters: 30,
+      nowMs: fixedNowMs,
+      gps: {
+        latitude: 38.722252,
+        longitude: -9.139337,
+        accuracyMeters: 14,
+        capturedAtIso: rawCapturedAtIso,
+        clientNowIso,
+      },
+    });
+
+    expect(accepted.ok).toBe(true);
+    if (accepted.ok && accepted.gps) {
+      expect(accepted.gps.capturedAtIso).toBe(new Date(fixedNowMs - 4_000).toISOString());
+      expect(accepted.gps.rawCapturedAtIso).toBe(rawCapturedAtIso);
+
+      const replayedWithNewServerTime = validateSubmittedPunchGps({
+        source: 'PWA',
+        requireGps: true,
+        maxAccuracyMeters: 30,
+        nowMs: fixedNowMs + 5_000,
+        previousUsages: [
+          {
+            capturedAtIso: accepted.gps.capturedAtIso,
+            rawCapturedAtIso: accepted.gps.rawCapturedAtIso,
+            latitude: accepted.gps.latitude,
+            longitude: accepted.gps.longitude,
+          },
+        ],
+        gps: {
+          latitude: 38.722252,
+          longitude: -9.139337,
+          accuracyMeters: 14,
+          capturedAtIso: rawCapturedAtIso,
+          clientNowIso: new Date(deviceClockNowMs + 5_000).toISOString(),
+        },
+      });
+
+      expect(replayedWithNewServerTime).toMatchObject({
+        ok: false,
+        statusCode: 403,
+        code: 'GPS_REPLAYED',
+      });
+    }
+  });
 });

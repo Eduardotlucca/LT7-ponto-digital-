@@ -53,6 +53,41 @@ function buildBackendUnavailableMessage(kind: 'unreachable' | 'invalid_json'): s
     : 'O servidor de API não devolveu JSON válido. Verifique se o backend Node.js está ativo ou se VITE_API_BASE_URL está configurado.';
 }
 
+let lastServerClockOffsetMs: number | null = null;
+
+export function getEstimatedServerNowMs(localNowMs: number = Date.now()): number {
+  return localNowMs + (lastServerClockOffsetMs ?? 0);
+}
+
+export function hasServerClockSync(): boolean {
+  return lastServerClockOffsetMs !== null;
+}
+
+function updateServerClockOffset(
+  response: Response,
+  requestStartMs: number,
+  requestEndMs: number
+): void {
+  const headerMsRaw = response.headers.get('x-server-time-ms');
+  const parsedHeaderMs = headerMsRaw ? Number(headerMsRaw) : Number.NaN;
+  const dateHeader = response.headers.get('date');
+  const parsedDateMs = dateHeader ? Date.parse(dateHeader) : Number.NaN;
+
+  const serverMs =
+    Number.isFinite(parsedHeaderMs) && parsedHeaderMs > 1e11
+      ? parsedHeaderMs
+      : Number.isFinite(parsedDateMs) && parsedDateMs > 1e11
+        ? parsedDateMs
+        : Number.NaN;
+
+  if (!Number.isFinite(serverMs)) {
+    return;
+  }
+
+  const clientMidpointMs = Math.round((requestStartMs + requestEndMs) / 2);
+  lastServerClockOffsetMs = serverMs - clientMidpointMs;
+}
+
 export function resolveApiUrl(
   path: string,
   apiBaseUrl: string | undefined = import.meta.env.VITE_API_BASE_URL
@@ -61,13 +96,17 @@ export function resolveApiUrl(
     return path;
   }
 
-  const rawBase = (apiBaseUrl ?? '').trim();
+  const rawBase = (apiBaseUrl ?? '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
   const lowerBase = rawBase.toLowerCase();
   const normalizedBase =
     lowerBase === 'undefined' || lowerBase === 'null' || rawBase.startsWith('MY_')
       ? ''
       : rawBase.replace(/\/+$/, '');
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const rawNormalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const normalizedPath = rawNormalizedPath.replace(/\/{2,}/g, '/');
 
   if (!normalizedBase) {
     return normalizedPath;
@@ -78,6 +117,17 @@ export function resolveApiUrl(
     const isLocalHost =
       /^localhost(:\d+)?$/i.test(effectiveBase) || /^127\.0\.0\.1(:\d+)?$/i.test(effectiveBase);
     effectiveBase = `${isLocalHost ? 'http' : 'https'}://${effectiveBase}`;
+  } else if (
+    /^http:\/\//i.test(effectiveBase) &&
+    typeof window !== 'undefined' &&
+    window.location?.protocol === 'https:' &&
+    !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(effectiveBase)
+  ) {
+    effectiveBase = effectiveBase.replace(/^http:\/\//i, 'https://');
+  }
+
+  if (normalizedPath === '/api' || normalizedPath.startsWith('/api/')) {
+    effectiveBase = effectiveBase.replace(/\/api(?:\/health)?$/i, '');
   }
 
   return `${effectiveBase}${normalizedPath}`;
@@ -97,6 +147,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
     headers.set('x-lt7-impersonation', 'true');
   }
 
+  const requestStartMs = Date.now();
   let response: Response;
   try {
     response = await fetch(resolveApiUrl(path), {
@@ -106,6 +157,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   } catch {
     throw new ApiError(buildBackendUnavailableMessage('unreachable'), 503, 'API_UNREACHABLE');
   }
+  updateServerClockOffset(response, requestStartMs, Date.now());
 
   const contentType = response.headers.get('content-type') ?? '';
   const isJson = contentType.toLowerCase().includes('application/json');

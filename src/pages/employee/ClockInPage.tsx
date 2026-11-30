@@ -487,6 +487,16 @@ export function ClockInPage() {
         // Captura GPS silenciosa e não bloqueante apenas no momento da batida (sem watchPosition)
         const gpsOutcome = await tryCaptureGpsSilently({ timeoutMs: DEFAULT_GPS_TIMEOUT_MS });
         const capturedGps = gpsOutcome.gps;
+        const deviceNowMs = Date.now();
+        const clientNowIso = new Date(deviceNowMs).toISOString();
+        let safeCapturedAtIso = capturedGps?.capturedAtIso;
+        if (capturedGps) {
+          const parsedGpsMs = Date.parse(capturedGps.capturedAtIso);
+          safeCapturedAtIso =
+            Number.isFinite(parsedGpsMs) && parsedGpsMs <= deviceNowMs
+              ? new Date(parsedGpsMs).toISOString()
+              : clientNowIso;
+        }
 
         const prepared = await apiRequest<PreparedTimeEntryResponse>('/api/time-entries/prepare', {
           method: 'POST',
@@ -502,7 +512,8 @@ export function ClockInPage() {
                     latitude: capturedGps.latitude,
                     longitude: capturedGps.longitude,
                     accuracyMeters: capturedGps.accuracyMeters,
-                    capturedAtIso: capturedGps.capturedAtIso,
+                    capturedAtIso: safeCapturedAtIso ?? clientNowIso,
+                    clientNowIso,
                   },
                 }
               : {}),

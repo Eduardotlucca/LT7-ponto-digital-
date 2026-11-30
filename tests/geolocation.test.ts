@@ -700,4 +700,36 @@ describe('Módulo de geolocalização GPS (geolocation)', () => {
     expect(second).toBe('unsupported');
     expect(getCurrentPosition).toHaveBeenCalledTimes(1);
   });
+
+  it('normaliza position.timestamp em microssegundos para milissegundos válidos sem gerar datas no futuro distante', async () => {
+    const microsTimestamp = 1795420800000 * 1000;
+    const { refWindow } = createMemoryWindowStub();
+    vi.stubGlobal('window', refWindow);
+    vi.stubGlobal('navigator', {
+      permissions: { query: vi.fn(async () => ({ state: 'granted' })) },
+      geolocation: {
+        getCurrentPosition: vi.fn((success: PositionCallback) => {
+          success({
+            coords: {
+              latitude: 38.722252,
+              longitude: -9.139337,
+              accuracy: 9,
+              altitude: null,
+              altitudeAccuracy: null,
+              heading: null,
+              speed: null,
+              toJSON: () => ({}),
+            },
+            timestamp: microsTimestamp,
+            toJSON: () => ({}),
+          });
+        }),
+        watchPosition: vi.fn(),
+        clearWatch: vi.fn(),
+      },
+    });
+
+    const result = await captureCurrentGpsPosition();
+    expect(result.capturedAtIso).toBe(new Date(1795420800000).toISOString());
+  });
 });

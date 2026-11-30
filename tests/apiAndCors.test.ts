@@ -29,6 +29,19 @@ describe('Configuração de API cliente e CORS externo', () => {
       'https://api.lt7ponto.pt/api/health'
     );
     expect(resolveApiUrl('api/health', 'localhost:3000')).toBe('http://localhost:3000/api/health');
+    expect(
+      resolveApiUrl('/api/time-entries/prepare', 'https://lt7-ponto-digital-api.onrender.com/api')
+    ).toBe('https://lt7-ponto-digital-api.onrender.com/api/time-entries/prepare');
+    expect(
+      resolveApiUrl('/api/time-entries/prepare', 'https://lt7-ponto-digital-api.onrender.com/api/')
+    ).toBe('https://lt7-ponto-digital-api.onrender.com/api/time-entries/prepare');
+    expect(resolveApiUrl('/api/time-entries/prepare', '/api')).toBe('/api/time-entries/prepare');
+    expect(
+      resolveApiUrl(
+        '/api/time-entries/prepare',
+        '"https://lt7-ponto-digital-api.onrender.com/api/health"'
+      )
+    ).toBe('https://lt7-ponto-digital-api.onrender.com/api/time-entries/prepare');
   });
 
   it('deteta respostas HTML de fallback SPA (INVALID_API_RESPONSE) sem mascarar erros 401/403', async () => {

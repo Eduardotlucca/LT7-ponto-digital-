@@ -398,6 +398,30 @@ export interface CaptureGpsOptions {
   onPermissionChecked?: (state: GpsPermissionState) => void;
 }
 
+function normalizePositionTimestampMs(rawTimestamp: number | null | undefined): number {
+  const fallbackNow = Date.now();
+  if (typeof rawTimestamp !== 'number' || !Number.isFinite(rawTimestamp) || rawTimestamp <= 0) {
+    return fallbackNow;
+  }
+  // Alguns dispositivos Android/WebView retornam microssegundos (> 1e14) ou segundos (< 1e11)
+  if (rawTimestamp >= 1e11 && rawTimestamp <= 1e14) {
+    return rawTimestamp;
+  }
+  if (rawTimestamp > 1e14 && rawTimestamp < 1e17) {
+    const asMs = Math.round(rawTimestamp / 1000);
+    if (asMs >= 1e11 && asMs <= 1e14) {
+      return asMs;
+    }
+  }
+  if (rawTimestamp >= 1e8 && rawTimestamp < 1e11) {
+    const asMs = rawTimestamp * 1000;
+    if (asMs >= 1e11 && asMs <= 1e14) {
+      return asMs;
+    }
+  }
+  return fallbackNow;
+}
+
 function validatePositionCoords(position: GeolocationPosition): GpsCaptureResult | null {
   const { latitude, longitude, accuracy } = position.coords;
   if (
@@ -412,11 +436,12 @@ function validatePositionCoords(position: GeolocationPosition): GpsCaptureResult
   ) {
     return null;
   }
+  const safeTimestampMs = normalizePositionTimestampMs(position.timestamp);
   return {
     latitude: Number(latitude.toFixed(6)),
     longitude: Number(longitude.toFixed(6)),
     accuracyMeters: Math.round(accuracy * 10) / 10,
-    capturedAtIso: new Date(position.timestamp || Date.now()).toISOString(),
+    capturedAtIso: new Date(safeTimestampMs).toISOString(),
   };
 }
 
