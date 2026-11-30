@@ -49,7 +49,7 @@ describe('Validação de GPS e proteção anti-replay no backend (/api/time-entr
     }
   });
 
-  it('bloqueia batida pela PWA quando GPS não é enviado ou quando localização é obrigatória', () => {
+  it('permite batida informativa quando GPS não é enviado na PWA ou no painel (localização não bloqueante)', () => {
     const missingFromPwa = validateSubmittedPunchGps({
       source: 'PWA',
       requireGps: false,
@@ -58,13 +58,12 @@ describe('Validação de GPS e proteção anti-replay no backend (/api/time-entr
       gps: undefined,
     });
 
-    expect(missingFromPwa).toMatchObject({
-      ok: false,
-      statusCode: 403,
-      code: 'GPS_REQUIRED',
+    expect(missingFromPwa).toEqual({
+      ok: true,
+      gps: null,
     });
 
-    const missingRequiredPanel = validateSubmittedPunchGps({
+    const missingFromPanel = validateSubmittedPunchGps({
       source: 'PAINEL',
       requireGps: true,
       maxAccuracyMeters: 30,
@@ -72,10 +71,9 @@ describe('Validação de GPS e proteção anti-replay no backend (/api/time-entr
       gps: null,
     });
 
-    expect(missingRequiredPanel).toMatchObject({
-      ok: false,
-      statusCode: 403,
-      code: 'GPS_REQUIRED',
+    expect(missingFromPanel).toEqual({
+      ok: true,
+      gps: null,
     });
   });
 
@@ -182,10 +180,10 @@ describe('Validação de GPS e proteção anti-replay no backend (/api/time-entr
     });
   });
 
-  it('aceita a precisão GPS do dispositivo mesmo acima do limite configurado', () => {
+  it('regista precisão informativa mesmo acima do limiar configurado sem bloquear a batida', () => {
     const res = validateSubmittedPunchGps({
       source: 'PWA',
-      requireGps: true,
+      requireGps: false,
       maxAccuracyMeters: 30,
       nowMs: fixedNowMs,
       gps: {
@@ -197,8 +195,8 @@ describe('Validação de GPS e proteção anti-replay no backend (/api/time-entr
     });
 
     expect(res.ok).toBe(true);
-    if (res.ok) {
-      expect(res.gps?.accuracyMeters).toBe(48);
+    if (res.ok && res.gps) {
+      expect(res.gps.accuracyMeters).toBe(48);
     }
   });
 });

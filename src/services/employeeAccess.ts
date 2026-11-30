@@ -9,6 +9,7 @@ import {
 } from 'firebase/auth';
 import { collection, doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { auth, db, getProvisioningAuth } from '../config/firebase';
+import { SupportedLanguage } from '../i18n/translations';
 import { EmployeeRecord, UserRole } from '../types/domain';
 import { apiRequest, isApiBackendUnavailableError } from './api';
 import { recordAuditEntry } from './audit';
@@ -116,6 +117,7 @@ export interface ValidateEmployeeAccessInputParams {
   username: string;
   password: string;
   confirmPassword: string;
+  language?: SupportedLanguage;
 }
 
 export function validateEmployeeAccessInput(params: ValidateEmployeeAccessInputParams): {
@@ -123,6 +125,7 @@ export function validateEmployeeAccessInput(params: ValidateEmployeeAccessInputP
   normalizedUsername: string;
   error?: string;
 } {
+  const en = params.language === 'en';
   if (!params.createAccess) {
     return { ok: true, normalizedUsername: '' };
   }
@@ -132,8 +135,9 @@ export function validateEmployeeAccessInput(params: ValidateEmployeeAccessInputP
     return {
       ok: false,
       normalizedUsername,
-      error:
-        'O nome de utilizador deve ter entre 3 e 40 carateres (letras minúsculas, números, ".", "_" ou "-").',
+      error: en
+        ? 'Username must be 3 to 40 characters (lowercase letters, numbers, ".", "_" or "-").'
+        : 'O nome de utilizador deve ter entre 3 e 40 carateres (letras minúsculas, números, ".", "_" ou "-").',
     };
   }
 
@@ -141,7 +145,9 @@ export function validateEmployeeAccessInput(params: ValidateEmployeeAccessInputP
     return {
       ok: false,
       normalizedUsername,
-      error: 'A palavra-passe inicial deve ter pelo menos 6 carateres.',
+      error: en
+        ? 'Initial password must be at least 6 characters.'
+        : 'A palavra-passe inicial deve ter pelo menos 6 carateres.',
     };
   }
 
@@ -149,7 +155,9 @@ export function validateEmployeeAccessInput(params: ValidateEmployeeAccessInputP
     return {
       ok: false,
       normalizedUsername,
-      error: 'A confirmação da palavra-passe não coincide com a palavra-passe inicial.',
+      error: en
+        ? 'Password confirmation does not match the initial password.'
+        : 'A confirmação da palavra-passe não coincide com a palavra-passe inicial.',
     };
   }
 
@@ -212,6 +220,7 @@ export interface CreateEmployeeWithOptionalAccessParams {
     forcePasswordChange: boolean;
   };
   actor: EmployeeActorContext;
+  language?: SupportedLanguage;
 }
 
 export async function createEmployeeWithOptionalAccess(
@@ -223,6 +232,8 @@ export async function createEmployeeWithOptionalAccess(
   temporaryPassword: string | null;
 }> {
   const { companyId, companyName, adminUids, employeeData, accessConfig, actor } = params;
+  const lang = params.language ?? 'pt';
+  const en = lang === 'en';
 
   const empRef = doc(collection(db, 'employees'));
   const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
@@ -243,6 +254,7 @@ export async function createEmployeeWithOptionalAccess(
         username: accessConfig.username,
         password: accessConfig.password,
         confirmPassword: accessConfig.confirmPassword,
+        language: lang,
       });
       if (!validation.ok) {
         throw new Error(validation.error);
@@ -252,7 +264,9 @@ export async function createEmployeeWithOptionalAccess(
       const available = await isUsernameGloballyAvailable(normalizedUsername);
       if (!available) {
         throw new Error(
-          `O nome de utilizador "@${normalizedUsername}" já está em utilização na plataforma. Escolha outro identificador.`
+          en
+            ? `Username "@${normalizedUsername}" is already in use on the platform. Choose another identifier.`
+            : `O nome de utilizador "@${normalizedUsername}" já está em utilização na plataforma. Escolha outro identificador.`
         );
       }
 
@@ -455,7 +469,7 @@ export async function createEmployeeWithOptionalAccess(
     if (provisionedAuthUser) {
       await deleteUser(provisionedAuthUser).catch(() => undefined);
     }
-    throw new Error(mapFirebaseAuthError(err, 'PROVISION'));
+    throw new Error(mapFirebaseAuthError(err, 'PROVISION', lang));
   } finally {
     if (provisioningAuth) {
       await signOut(provisioningAuth).catch(() => undefined);
@@ -473,6 +487,7 @@ export async function provisionAccessForExistingEmployee(params: {
   accessActive: boolean;
   forcePasswordChange: boolean;
   actor: EmployeeActorContext;
+  language?: SupportedLanguage;
 }): Promise<{
   uid: string;
   username: string;
@@ -490,13 +505,23 @@ export async function provisionAccessForExistingEmployee(params: {
     forcePasswordChange,
     actor,
   } = params;
+  const lang = params.language ?? 'pt';
+  const en = lang === 'en';
 
   if (employee.companyId !== companyId) {
-    throw new Error('Funcionário não pertence à empresa selecionada.');
+    throw new Error(
+      en
+        ? 'Employee does not belong to the selected company.'
+        : 'Funcionário não pertence à empresa selecionada.'
+    );
   }
 
   if (!employee.uid.startsWith('pendente-')) {
-    throw new Error('Este funcionário já possui uma conta de acesso associada.');
+    throw new Error(
+      en
+        ? 'This employee already has an associated app access account.'
+        : 'Este funcionário já possui uma conta de acesso associada.'
+    );
   }
 
   const validation = validateEmployeeAccessInput({
@@ -504,6 +529,7 @@ export async function provisionAccessForExistingEmployee(params: {
     username,
     password,
     confirmPassword,
+    language: lang,
   });
   if (!validation.ok) {
     throw new Error(validation.error);
@@ -513,7 +539,9 @@ export async function provisionAccessForExistingEmployee(params: {
   const available = await isUsernameGloballyAvailable(normalizedUsername);
   if (!available) {
     throw new Error(
-      `O nome de utilizador "@${normalizedUsername}" já está em utilização na plataforma.`
+      en
+        ? `Username "@${normalizedUsername}" is already in use on the platform.`
+        : `O nome de utilizador "@${normalizedUsername}" já está em utilização na plataforma.`
     );
   }
 
@@ -605,7 +633,7 @@ export async function provisionAccessForExistingEmployee(params: {
     if (provisionedAuthUser) {
       await deleteUser(provisionedAuthUser).catch(() => undefined);
     }
-    throw new Error(mapFirebaseAuthError(err, 'PROVISION'));
+    throw new Error(mapFirebaseAuthError(err, 'PROVISION', lang));
   } finally {
     await signOut(provisioningAuth).catch(() => undefined);
   }
@@ -617,13 +645,23 @@ export async function toggleEmployeeAppAccess(params: {
   employee: EmployeeRecord;
   nextAccessActive: boolean;
   actor: EmployeeActorContext;
+  language?: SupportedLanguage;
 }): Promise<{ accessSuspendedAtIso: string | null }> {
   const { companyId, adminUids, employee, nextAccessActive, actor } = params;
+  const en = params.language === 'en';
   if (employee.companyId !== companyId) {
-    throw new Error('Funcionário não pertence a esta empresa.');
+    throw new Error(
+      en
+        ? 'Employee does not belong to this company.'
+        : 'Funcionário não pertence a esta empresa.'
+    );
   }
   if (employee.uid.startsWith('pendente-')) {
-    throw new Error('Este funcionário ainda não possui acesso ao aplicativo criado.');
+    throw new Error(
+      en
+        ? 'This employee does not have app access created yet.'
+        : 'Este funcionário ainda não possui acesso ao aplicativo criado.'
+    );
   }
 
   const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
@@ -684,17 +722,27 @@ export async function deleteEmployeeAppAccess(params: {
   adminUids: string[];
   employee: EmployeeRecord;
   actor: EmployeeActorContext;
+  language?: SupportedLanguage;
 }): Promise<{
   revokedUid: string;
   revokedAtIso: string;
   previousUids: string[];
 }> {
   const { companyId, adminUids, employee, actor } = params;
+  const en = params.language === 'en';
   if (employee.companyId !== companyId) {
-    throw new Error('Funcionário não pertence à empresa selecionada.');
+    throw new Error(
+      en
+        ? 'Employee does not belong to the selected company.'
+        : 'Funcionário não pertence à empresa selecionada.'
+    );
   }
   if (!employee.uid || employee.uid.startsWith('pendente-')) {
-    throw new Error('Este funcionário não possui acesso ao aplicativo para excluir.');
+    throw new Error(
+      en
+        ? 'This employee does not have app access to delete.'
+        : 'Este funcionário não possui acesso ao aplicativo para excluir.'
+    );
   }
 
   const revokedUid = employee.uid;
@@ -773,10 +821,16 @@ export async function forceEmployeePasswordChangeOnNextLogin(params: {
   employee: EmployeeRecord;
   force: boolean;
   actor: EmployeeActorContext;
+  language?: SupportedLanguage;
 }): Promise<void> {
   const { companyId, adminUids, employee, force, actor } = params;
+  const en = params.language === 'en';
   if (employee.companyId !== companyId || employee.uid.startsWith('pendente-')) {
-    throw new Error('Funcionário sem conta de acesso ativa para configurar.');
+    throw new Error(
+      en
+        ? 'Employee does not have an active access account to configure.'
+        : 'Funcionário sem conta de acesso ativa para configurar.'
+    );
   }
 
   const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
@@ -820,6 +874,7 @@ export async function resetEmployeePassword(params: {
   confirmNewPassword?: string;
   forcePasswordChange?: boolean;
   actor: EmployeeActorContext;
+  language?: SupportedLanguage;
 }): Promise<{ message: string; username: string | null; temporaryPassword: string | null }> {
   const {
     companyId,
@@ -833,9 +888,15 @@ export async function resetEmployeePassword(params: {
     forcePasswordChange = true,
     actor,
   } = params;
+  const lang = params.language ?? 'pt';
+  const en = lang === 'en';
 
   if (employee.companyId !== companyId || employee.uid.startsWith('pendente-')) {
-    throw new Error('Este funcionário não tem conta de acesso criada.');
+    throw new Error(
+      en
+        ? 'This employee does not have an access account created.'
+        : 'Este funcionário não tem conta de acesso criada.'
+    );
   }
 
   const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
@@ -847,9 +908,12 @@ export async function resetEmployeePassword(params: {
       employee,
       force: true,
       actor,
+      language: lang,
     });
     return {
-      message: `O colaborador "${employee.fullName}" será obrigado a definir uma nova palavra-passe no próximo início de sessão.`,
+      message: en
+        ? `Employee "${employee.fullName}" will be required to set a new password on next sign-in.`
+        : `O colaborador "${employee.fullName}" será obrigado a definir uma nova palavra-passe no próximo início de sessão.`,
       username: employee.username ?? null,
       temporaryPassword: employee.temporaryPassword ?? null,
     };
@@ -859,13 +923,15 @@ export async function resetEmployeePassword(params: {
     const email = employee.email?.trim().toLowerCase() ?? '';
     if (!email || isSyntheticAuthEmail(email)) {
       throw new Error(
-        'Este colaborador não tem um e-mail pessoal associado à autenticação. Utilize "Criar nova senha e/ou utilizador".'
+        en
+          ? 'This employee does not have a personal email associated with authentication. Use "Create new password and/or username".'
+          : 'Este colaborador não tem um e-mail pessoal associado à autenticação. Utilize "Criar nova senha e/ou utilizador".'
       );
     }
     try {
       await sendPasswordResetEmail(auth, email);
     } catch (err) {
-      throw new Error(mapFirebaseAuthError(err, 'PASSWORD_RESET'));
+      throw new Error(mapFirebaseAuthError(err, 'PASSWORD_RESET', lang));
     }
     await recordAuditEntry({
       companyId,
@@ -880,7 +946,9 @@ export async function resetEmployeePassword(params: {
       adminUids: normalizedAdmins,
     });
     return {
-      message: `E-mail de reposição de palavra-passe enviado para ${email}.`,
+      message: en
+        ? `Password reset email sent to ${email}.`
+        : `E-mail de reposição de palavra-passe enviado para ${email}.`,
       username: employee.username ?? null,
       temporaryPassword: employee.temporaryPassword ?? null,
     };
@@ -892,13 +960,25 @@ export async function resetEmployeePassword(params: {
     : (employee.temporaryPassword ?? '');
 
   if (!effectiveCurrentPassword || !newPassword || !confirmNewPassword) {
-    throw new Error('Preencha a palavra-passe atual, a nova palavra-passe e a confirmação.');
+    throw new Error(
+      en
+        ? 'Fill in the current password, new password, and confirmation.'
+        : 'Preencha a palavra-passe atual, a nova palavra-passe e a confirmação.'
+    );
   }
   if (newPassword.length < 6) {
-    throw new Error('A nova palavra-passe deve ter pelo menos 6 carateres.');
+    throw new Error(
+      en
+        ? 'The new password must be at least 6 characters.'
+        : 'A nova palavra-passe deve ter pelo menos 6 carateres.'
+    );
   }
   if (newPassword !== confirmNewPassword) {
-    throw new Error('A confirmação da nova palavra-passe não coincide.');
+    throw new Error(
+      en
+        ? 'New password confirmation does not match.'
+        : 'A confirmação da nova palavra-passe não coincide.'
+    );
   }
 
   const currentUsername = employee.username ? normalizeEmployeeUsername(employee.username) : null;
@@ -908,7 +988,9 @@ export async function resetEmployeePassword(params: {
 
   if (requestedUsername && !isValidEmployeeUsernameFormat(requestedUsername)) {
     throw new Error(
-      'O nome de utilizador deve ter entre 3 e 40 carateres (letras minúsculas, números, ".", "_" ou "-").'
+      en
+        ? 'Username must be 3 to 40 characters (lowercase letters, numbers, ".", "_" or "-").'
+        : 'O nome de utilizador deve ter entre 3 e 40 carateres (letras minúsculas, números, ".", "_" ou "-").'
     );
   }
 
@@ -917,7 +999,9 @@ export async function resetEmployeePassword(params: {
     const available = await isUsernameGloballyAvailable(requestedUsername);
     if (!available) {
       throw new Error(
-        `O nome de utilizador "@${requestedUsername}" já está em utilização na plataforma.`
+        en
+          ? `Username "@${requestedUsername}" is already in use on the platform.`
+          : `O nome de utilizador "@${requestedUsername}" já está em utilização na plataforma.`
       );
     }
   }
@@ -933,7 +1017,11 @@ export async function resetEmployeePassword(params: {
     '';
 
   if (!authEmail) {
-    throw new Error('Não foi possível identificar a credencial de autenticação do colaborador.');
+    throw new Error(
+      en
+        ? 'Could not identify the employee authentication credential.'
+        : 'Não foi possível identificar a credencial de autenticação do colaborador.'
+    );
   }
 
   const provisioningAuth = await getProvisioningAuth();
@@ -945,7 +1033,7 @@ export async function resetEmployeePassword(params: {
     );
     await updatePassword(cred.user, newPassword);
   } catch (err) {
-    throw new Error(mapFirebaseAuthError(err, 'PASSWORD_UPDATE'));
+    throw new Error(mapFirebaseAuthError(err, 'PASSWORD_UPDATE', lang));
   } finally {
     await signOut(provisioningAuth).catch(() => undefined);
   }
@@ -1008,8 +1096,12 @@ export async function resetEmployeePassword(params: {
   return {
     message:
       usernameChanged && requestedUsername
-        ? `Utilizador (@${requestedUsername}) e palavra-passe de "${employee.fullName}" atualizados com sucesso.`
-        : `Palavra-passe de "${employee.fullName}" atualizada com sucesso.`,
+        ? en
+          ? `Username (@${requestedUsername}) and password for "${employee.fullName}" updated successfully.`
+          : `Utilizador (@${requestedUsername}) e palavra-passe de "${employee.fullName}" atualizados com sucesso.`
+        : en
+          ? `Password for "${employee.fullName}" updated successfully.`
+          : `Palavra-passe de "${employee.fullName}" atualizada com sucesso.`,
     username: requestedUsername ?? currentUsername,
     temporaryPassword: newPassword,
   };
@@ -1033,6 +1125,7 @@ export async function reissueEmployeeCredentials(params: {
   confirmNewPassword: string;
   forcePasswordChange: boolean;
   actor: EmployeeActorContext;
+  language?: SupportedLanguage;
 }): Promise<{
   uid: string;
   username: string;
@@ -1051,12 +1144,22 @@ export async function reissueEmployeeCredentials(params: {
     forcePasswordChange,
     actor,
   } = params;
+  const lang = params.language ?? 'pt';
+  const en = lang === 'en';
 
   if (employee.companyId !== companyId) {
-    throw new Error('Funcionário não pertence à empresa selecionada.');
+    throw new Error(
+      en
+        ? 'Employee does not belong to the selected company.'
+        : 'Funcionário não pertence à empresa selecionada.'
+    );
   }
   if (!employee.uid || employee.uid.startsWith('pendente-')) {
-    throw new Error('Este funcionário ainda não possui acesso criado. Utilize "Criar acesso".');
+    throw new Error(
+      en
+        ? 'This employee does not have app access yet. Use "Create access".'
+        : 'Este funcionário ainda não possui acesso criado. Utilize "Criar acesso".'
+    );
   }
 
   const validation = validateEmployeeAccessInput({
@@ -1064,6 +1167,7 @@ export async function reissueEmployeeCredentials(params: {
     username: newUsername,
     password: newPassword,
     confirmPassword: confirmNewPassword,
+    language: lang,
   });
   if (!validation.ok) {
     throw new Error(validation.error);
@@ -1076,7 +1180,9 @@ export async function reissueEmployeeCredentials(params: {
     const available = await isUsernameGloballyAvailable(targetUsername);
     if (!available) {
       throw new Error(
-        `O nome de utilizador "@${targetUsername}" já está em utilização na plataforma.`
+        en
+          ? `Username "@${targetUsername}" is already in use on the platform.`
+          : `O nome de utilizador "@${targetUsername}" já está em utilização na plataforma.`
       );
     }
   }
@@ -1214,13 +1320,15 @@ export async function reissueEmployeeCredentials(params: {
       temporaryPassword: newPassword,
       accessCreatedAtIso: nowIso,
       previousUids,
-      message: `Novas credenciais criadas para ${employee.fullName} (@${targetUsername}).`,
+      message: en
+        ? `New credentials issued for ${employee.fullName} (@${targetUsername}).`
+        : `Novas credenciais criadas para ${employee.fullName} (@${targetUsername}).`,
     };
   } catch (err) {
     if (provisionedAuthUser) {
       await deleteUser(provisionedAuthUser).catch(() => undefined);
     }
-    throw new Error(mapFirebaseAuthError(err, 'PROVISION'));
+    throw new Error(mapFirebaseAuthError(err, 'PROVISION', lang));
   } finally {
     await signOut(provisioningAuth).catch(() => undefined);
   }

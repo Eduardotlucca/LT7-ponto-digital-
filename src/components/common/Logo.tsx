@@ -98,7 +98,7 @@ export function BrandHeroLockup({ compact = false }: { compact?: boolean }) {
         className={compact ? 'h-36 w-52 sm:h-40 sm:w-56' : 'h-44 w-60 sm:h-52 sm:w-72'}
         viewBox="0 0 360 270"
         fill="none"
-        aria-label="Logotipo LT7 Ponto Digital"
+        aria-label="LT7 Ponto Digital"
       >
         <defs>
           <linearGradient

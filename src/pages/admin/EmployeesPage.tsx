@@ -33,6 +33,7 @@ import { EmployeeAccessModal } from '../../components/admin/EmployeeAccessModal'
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { apiRequest, isApiBackendUnavailableError } from '../../services/api';
 import { recordAuditEntry } from '../../services/audit';
 import { applyCompensationRateUpdate } from '../../services/compensation';
@@ -102,6 +103,7 @@ function buildEmptyEmployeeForm(): EmployeeFormState {
 
 export function EmployeesPage() {
   const { profile, company } = useAuth();
+  const { language, tx } = useLanguage();
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
   const [schedules, setSchedules] = useState<ScheduleRecord[]>([]);
@@ -270,13 +272,23 @@ export function EmployeesPage() {
 
     const fullName = form.fullName.trim();
     if (fullName.length < 2) {
-      setFormError('Indique o nome completo do funcionário (mínimo 2 caracteres).');
+      setFormError(
+        tx(
+          'Indique o nome completo do funcionário (mínimo 2 caracteres).',
+          'Enter the employee full name (minimum 2 characters).'
+        )
+      );
       return;
     }
 
     const nifTrim = form.nif.trim();
     if (nifTrim.length > 0 && !/^\d{9}$/.test(nifTrim)) {
-      setFormError('Se preenchido, o NIF do funcionário deve conter exatamente 9 dígitos.');
+      setFormError(
+        tx(
+          'Se preenchido, o NIF do funcionário deve conter exatamente 9 dígitos.',
+          'If provided, the employee tax ID (NIF) must contain exactly 9 digits.'
+        )
+      );
       return;
     }
 
@@ -285,7 +297,12 @@ export function EmployeesPage() {
       emailLower.length > 0 &&
       (emailLower.length < 5 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLower))
     ) {
-      setFormError('Se preenchido, indique um e-mail válido.');
+      setFormError(
+        tx(
+          'Se preenchido, indique um e-mail válido.',
+          'If provided, enter a valid email address.'
+        )
+      );
       return;
     }
 
@@ -297,9 +314,12 @@ export function EmployeesPage() {
         username: form.username,
         password: form.password,
         confirmPassword: form.confirmPassword,
+        language,
       });
       if (!accessCheck.ok) {
-        setFormError(accessCheck.error ?? 'Dados de acesso inválidos.');
+        setFormError(
+          accessCheck.error ?? tx('Dados de acesso inválidos.', 'Invalid access details.')
+        );
         return;
       }
     }
@@ -317,11 +337,21 @@ export function EmployeesPage() {
         ? Number(form.overtimeHourlyRateEur.replace(',', '.'))
         : (company.overtimeHourlyRateEur ?? 12.75);
       if (!Number.isFinite(n) || n < 0 || n > 5000 || !Number.isFinite(o) || o < 0 || o > 5000) {
-        setFormError('Os valores por hora devem situar-se entre 0,00 € e 5 000,00 €.');
+        setFormError(
+          tx(
+            'Os valores por hora devem situar-se entre 0,00 € e 5 000,00 €.',
+            'Hourly rates must be between €0.00 and €5,000.00.'
+          )
+        );
         return;
       }
       if (!/^\d{4}-\d{2}-\d{2}$/.test(form.rateEffectiveFrom)) {
-        setFormError('Indique a data de início de validade do valor por hora (AAAA-MM-DD).');
+        setFormError(
+          tx(
+            'Indique a data de início de validade do valor por hora (AAAA-MM-DD).',
+            'Enter the effective start date for the hourly rate (YYYY-MM-DD).'
+          )
+        );
         return;
       }
       parsedNormal = Math.round(n * 100) / 100;
@@ -404,7 +434,11 @@ export function EmployeesPage() {
             updatedAt: serverTimestamp(),
           });
         }
-        setFeedbackMessage(`Ficha de ${fullName} atualizada com sucesso.`);
+        setFeedbackMessage(
+          tx('Ficha de {{name}} atualizada com sucesso.', 'Profile for {{name}} updated successfully.', {
+            name: fullName,
+          })
+        );
 
         const wpNames = normalizedWpIds
           .map((id) => workplaces.find((w) => w.id === id)?.name)
@@ -470,6 +504,7 @@ export function EmployeesPage() {
             fullName: profile.fullName,
             username: profile.username,
           },
+          language,
         });
 
         if (created.username && created.temporaryPassword) {
@@ -485,8 +520,20 @@ export function EmployeesPage() {
 
         setFeedbackMessage(
           created.username
-            ? `Funcionário ${fullName} registado com acesso "@${created.username}" (${form.accessActive ? 'ativo' : 'desativado'}).`
-            : `Funcionário ${fullName} registado com sucesso (sem acesso ao aplicativo).`
+            ? tx(
+                'Funcionário {{name}} registado com acesso "@{{username}}" ({{status}}).',
+                'Employee {{name}} registered with access "@{{username}}" ({{status}}).',
+                {
+                  name: fullName,
+                  username: created.username,
+                  status: form.accessActive ? tx('ativo', 'active') : tx('desativado', 'disabled'),
+                }
+              )
+            : tx(
+                'Funcionário {{name}} registado com sucesso (sem acesso ao aplicativo).',
+                'Employee {{name}} registered successfully (without app access).',
+                { name: fullName }
+              )
         );
       }
 
@@ -495,7 +542,7 @@ export function EmployeesPage() {
       setForm(buildEmptyEmployeeForm());
       await loadEmployees();
     } catch (err) {
-      setFormError(mapFirebaseAuthError(err, 'PROVISION'));
+      setFormError(mapFirebaseAuthError(err, 'PROVISION', language));
     } finally {
       setSubmitting(false);
     }
@@ -707,8 +754,11 @@ export function EmployeesPage() {
   return (
     <div>
       <PageHeader
-        title="Funcionários"
-        subtitle="Gestão de colaboradores, acesso ao aplicativo por nome de utilizador, associação a múltiplas obras e remuneração individual."
+        title={tx('Funcionários', 'Employees')}
+        subtitle={tx(
+          'Gestão de colaboradores, acesso ao aplicativo por nome de utilizador, associação a múltiplas obras e remuneração individual.',
+          'Employee management, username-based app access, multi-site assignment, and individual compensation.'
+        )}
         actions={
           <button
             type="button"
@@ -716,7 +766,7 @@ export function EmployeesPage() {
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
           >
             <Plus className="h-4 w-4" />
-            <span>Novo funcionário</span>
+            <span>{tx('Novo funcionário', 'New employee')}</span>
           </button>
         }
       />
@@ -731,7 +781,7 @@ export function EmployeesPage() {
             type="button"
             onClick={() => setFeedbackMessage(null)}
             className="rounded p-1 text-emerald-700 hover:bg-emerald-100"
-            aria-label="Fechar aviso"
+            aria-label={tx('Fechar aviso', 'Dismiss notice')}
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -744,7 +794,9 @@ export function EmployeesPage() {
             <div className="flex items-center gap-2">
               <KeyRound className="h-4 w-4 text-indigo-600" />
               <span className="font-bold text-indigo-950">
-                Credenciais criadas para {lastCreatedCredentials.fullName}
+                {tx('Credenciais criadas para {{name}}', 'Credentials created for {{name}}', {
+                  name: lastCreatedCredentials.fullName,
+                })}
               </span>
             </div>
             <div className="flex items-center gap-1.5">
@@ -756,12 +808,12 @@ export function EmployeesPage() {
                 {showBannerPassword ? (
                   <>
                     <EyeOff className="h-3 w-3" />
-                    <span>Ocultar senha</span>
+                    <span>{tx('Ocultar senha', 'Hide password')}</span>
                   </>
                 ) : (
                   <>
                     <Eye className="h-3 w-3" />
-                    <span>Ver senha</span>
+                    <span>{tx('Ver senha', 'Show password')}</span>
                   </>
                 )}
               </button>
@@ -769,7 +821,7 @@ export function EmployeesPage() {
                 type="button"
                 onClick={() =>
                   void copyCredentialValue(
-                    `Utilizador: @${lastCreatedCredentials.username}\nPalavra-passe: ${lastCreatedCredentials.password}`,
+                    `${tx('Utilizador', 'Username')}: @${lastCreatedCredentials.username}\n${tx('Palavra-passe', 'Password')}: ${lastCreatedCredentials.password}`,
                     'banner-bundle'
                   )
                 }
@@ -778,12 +830,12 @@ export function EmployeesPage() {
                 {copiedCredentialKey === 'banner-bundle' ? (
                   <>
                     <Check className="h-3 w-3 text-emerald-600" />
-                    <span>Copiado</span>
+                    <span>{tx('Copiado', 'Copied')}</span>
                   </>
                 ) : (
                   <>
                     <Copy className="h-3 w-3" />
-                    <span>Copiar tudo</span>
+                    <span>{tx('Copiar tudo', 'Copy all')}</span>
                   </>
                 )}
               </button>
@@ -791,7 +843,7 @@ export function EmployeesPage() {
                 type="button"
                 onClick={() => setLastCreatedCredentials(null)}
                 className="rounded p-1 text-indigo-700 hover:bg-indigo-100"
-                aria-label="Fechar credenciais"
+                aria-label={tx('Fechar credenciais', 'Close credentials')}
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -799,13 +851,13 @@ export function EmployeesPage() {
           </div>
           <div className="mt-2 flex flex-wrap gap-3 text-[11px]">
             <span className="rounded-lg bg-white px-2.5 py-1 text-slate-700">
-              Utilizador:{' '}
+              {tx('Utilizador:', 'Username:')}{' '}
               <strong className="font-mono text-slate-900">
                 @{lastCreatedCredentials.username}
               </strong>
             </span>
             <span className="rounded-lg bg-white px-2.5 py-1 text-slate-700">
-              Palavra-passe:{' '}
+              {tx('Palavra-passe:', 'Password:')}{' '}
               <strong className="font-mono text-slate-900">
                 {showBannerPassword ? lastCreatedCredentials.password : '••••••••••••'}
               </strong>
@@ -820,7 +872,10 @@ export function EmployeesPage() {
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Pesquisar por nome, @utilizador, grupo..."
+          placeholder={tx(
+            'Pesquisar por nome, @utilizador, grupo...',
+            'Search by name, @username, team...'
+          )}
           className="w-full text-sm text-slate-900 outline-none placeholder:text-slate-400"
         />
       </div>
@@ -829,15 +884,19 @@ export function EmployeesPage() {
         {loading ? (
           <div className="flex items-center gap-2 p-6 text-sm text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-            <span>A carregar funcionários...</span>
+            <span>{tx('A carregar funcionários...', 'Loading employees...')}</span>
           </div>
         ) : filtered.length === 0 ? (
           <div className="flex flex-col items-center justify-center p-10 text-center">
             <Users className="h-8 w-8 text-slate-300" />
-            <p className="mt-2 text-sm font-semibold text-slate-700">Sem funcionários registados</p>
+            <p className="mt-2 text-sm font-semibold text-slate-700">
+              {tx('Sem funcionários registados', 'No employees registered')}
+            </p>
             <p className="mt-1 text-xs text-slate-500">
-              Adicione o primeiro colaborador indicando apenas o nome (os restantes dados e acesso
-              ao aplicativo são opcionais).
+              {tx(
+                'Adicione o primeiro colaborador indicando apenas o nome (os restantes dados e acesso ao aplicativo são opcionais).',
+                'Add your first employee with just their name (other details and app access are optional).'
+              )}
             </p>
           </div>
         ) : (
@@ -845,13 +904,13 @@ export function EmployeesPage() {
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500">
                 <tr>
-                  <th className="px-5 py-3">Nome / Grupo</th>
-                  <th className="px-5 py-3">Acesso App</th>
-                  <th className="px-5 py-3">Horário / Jornada</th>
-                  <th className="px-5 py-3">Obras atribuídas (GPS)</th>
-                  <th className="px-5 py-3">Valor hora</th>
-                  <th className="px-5 py-3">Estado</th>
-                  <th className="px-5 py-3 text-right">Ações</th>
+                  <th className="px-5 py-3">{tx('Nome / Grupo', 'Name / Team')}</th>
+                  <th className="px-5 py-3">{tx('Acesso App', 'App Access')}</th>
+                  <th className="px-5 py-3">{tx('Horário / Jornada', 'Schedule / Shift')}</th>
+                  <th className="px-5 py-3">{tx('Obras atribuídas (GPS)', 'Assigned sites (GPS)')}</th>
+                  <th className="px-5 py-3">{tx('Valor hora', 'Hourly rate')}</th>
+                  <th className="px-5 py-3">{tx('Estado', 'Status')}</th>
+                  <th className="px-5 py-3 text-right">{tx('Ações', 'Actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -881,9 +940,11 @@ export function EmployeesPage() {
                       <td className="px-5 py-3.5">
                         <p className="font-semibold text-slate-900">{emp.fullName}</p>
                         <p className="text-xs text-slate-500">
-                          {emp.jobTitle || 'Sem cargo'}
+                          {emp.jobTitle || tx('Sem cargo', 'No role')}
                           {emp.department ? ` · ${emp.department}` : ''}
-                          {emp.employeeGroup ? ` · Grupo: ${emp.employeeGroup}` : ''}
+                          {emp.employeeGroup
+                            ? ` · ${tx('Grupo', 'Team')}: ${emp.employeeGroup}`
+                            : ''}
                         </p>
                         {visiblePersonalEmail && (
                           <p className="text-[11px] text-slate-400">{visiblePersonalEmail}</p>
@@ -895,7 +956,9 @@ export function EmployeesPage() {
                           <div className="space-y-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-mono font-semibold text-slate-900">
-                                {emp.username ? `@${emp.username}` : 'Conta vinculada'}
+                                {emp.username
+                                  ? `@${emp.username}`
+                                  : tx('Conta vinculada', 'Linked account')}
                               </span>
                               <span
                                 className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-bold ${
@@ -904,24 +967,26 @@ export function EmployeesPage() {
                                     : 'bg-rose-50 text-rose-700'
                                 }`}
                               >
-                                {accessStatus === 'ATIVO' ? 'ATIVO' : 'SUSPENSO'}
+                                {accessStatus === 'ATIVO'
+                                  ? tx('ATIVO', 'ACTIVE')
+                                  : tx('SUSPENSO', 'SUSPENDED')}
                               </span>
                               {emp.forcePasswordChange && (
                                 <span className="inline-flex items-center rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                                  Troca passe
+                                  {tx('Troca passe', 'Pwd change')}
                                 </span>
                               )}
                             </div>
                             <p className="text-[11px] text-slate-500 tabular-nums">
                               {emp.lastLoginAtIso
-                                ? `Último login: ${formatDateTimePT(emp.lastLoginAtIso)}`
-                                : 'Nunca iniciou sessão'}
+                                ? `${tx('Último login:', 'Last login:')} ${formatDateTimePT(emp.lastLoginAtIso, language)}`
+                                : tx('Nunca iniciou sessão', 'Never signed in')}
                             </p>
                           </div>
                         ) : (
                           <div className="space-y-1">
                             <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
-                              SEM ACESSO
+                              {tx('SEM ACESSO', 'NO ACCESS')}
                             </span>
                           </div>
                         )}
@@ -929,16 +994,21 @@ export function EmployeesPage() {
 
                       <td className="px-5 py-3.5">
                         <select
-                          aria-label={`Horário de ${emp.fullName}`}
+                          aria-label={tx('Horário de {{name}}', 'Schedule for {{name}}', {
+                            name: emp.fullName,
+                          })}
                           disabled={updatingScheduleId === emp.id}
                           value={emp.scheduleId ?? ''}
                           onChange={(e) => void handleScheduleChange(emp, e.target.value)}
                           className="min-h-[38px] max-w-[200px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-500 disabled:opacity-60"
                         >
-                          <option value="">Sem horário associado</option>
+                          <option value="">
+                            {tx('Sem horário associado', 'No schedule assigned')}
+                          </option>
                           {schedules.map((s) => (
                             <option key={s.id} value={s.id}>
-                              {s.name} ({s.startTime}–{s.endTime}){!s.active ? ' · Inativo' : ''}
+                              {s.name} ({s.startTime}–{s.endTime})
+                              {!s.active ? ` · ${tx('Inativo', 'Inactive')}` : ''}
                             </option>
                           ))}
                         </select>
@@ -947,7 +1017,7 @@ export function EmployeesPage() {
                         <div className="flex flex-wrap items-center gap-1.5">
                           {assignedNames.length === 0 ? (
                             <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                              Sem obra fixa
+                              {tx('Sem obra fixa', 'No fixed site')}
                             </span>
                           ) : (
                             assignedNames.map((wpName, idx) => (
@@ -965,24 +1035,26 @@ export function EmployeesPage() {
                             className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
                           >
                             <HardHat className="h-3 w-3 text-indigo-600" />
-                            <span>Gerir</span>
+                            <span>{tx('Gerir', 'Manage')}</span>
                           </button>
                         </div>
                       </td>
                       <td className="px-5 py-3.5 text-xs tabular-nums">
                         <p className="font-semibold text-slate-900">
-                          {formatCurrencyEUR(normalRate)}/h
+                          {formatCurrencyEUR(normalRate, language)}/h
                         </p>
                         <p className="text-[11px] text-slate-500">
-                          Extra: {formatCurrencyEUR(overtimeRate)}/h{' '}
-                          {!hasIndividualRate && '(padrão)'}
+                          {tx('Extra:', 'Overtime:')} {formatCurrencyEUR(overtimeRate, language)}/h{' '}
+                          {!hasIndividualRate && tx('(padrão)', '(default)')}
                         </p>
                       </td>
                       <td className="px-5 py-3.5 text-xs font-semibold">
                         <span
                           className={emp.status === 'ATIVO' ? 'text-emerald-700' : 'text-slate-400'}
                         >
-                          {emp.status}
+                          {emp.status === 'ATIVO'
+                            ? tx('Ativo', 'Active')
+                            : tx('Inativo', 'Inactive')}
                         </span>
                       </td>
                       <td className="px-5 py-3.5 text-right">
@@ -993,7 +1065,7 @@ export function EmployeesPage() {
                             className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                           >
                             <Pencil className="h-3.5 w-3.5" />
-                            <span>Editar</span>
+                            <span>{tx('Editar', 'Edit')}</span>
                           </button>
                           <button
                             type="button"
@@ -1007,14 +1079,16 @@ export function EmployeesPage() {
                             }`}
                           >
                             <KeyRound className="h-3.5 w-3.5" />
-                            <span>Acesso</span>
+                            <span>{tx('Acesso', 'Access')}</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => void toggleStatus(emp)}
                             className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                           >
-                            {emp.status === 'ATIVO' ? 'Inativar' : 'Reativar'}
+                            {emp.status === 'ATIVO'
+                              ? tx('Inativar', 'Deactivate')
+                              : tx('Reativar', 'Reactivate')}
                           </button>
                         </div>
                       </td>
@@ -1034,16 +1108,21 @@ export function EmployeesPage() {
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h2 className="text-base font-bold text-slate-900">
-                  Obras de {workplacesPickerEmployee.fullName}
+                  {tx('Obras de {{name}}', 'Sites for {{name}}', {
+                    name: workplacesPickerEmployee.fullName,
+                  })}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Associe uma ou várias obras em simultâneo. Sem seleção = qualquer obra ativa.
+                  {tx(
+                    'Associe uma ou várias obras em simultâneo. Sem seleção = qualquer obra ativa.',
+                    'Assign one or more sites simultaneously. None selected = any active site.'
+                  )}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setWorkplacesPickerEmployee(null)}
-                aria-label="Fechar"
+                aria-label={tx('Fechar', 'Close')}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
               >
                 <X className="h-5 w-5" />
@@ -1053,7 +1132,10 @@ export function EmployeesPage() {
             <div className="mt-4 max-h-64 space-y-2 overflow-y-auto pr-1">
               {workplaces.length === 0 ? (
                 <p className="text-xs text-slate-500">
-                  Ainda não existem obras registadas nesta empresa.
+                  {tx(
+                    'Ainda não existem obras registadas nesta empresa.',
+                    'No sites registered in this company yet.'
+                  )}
                 </p>
               ) : (
                 workplaces.map((wp) => {
@@ -1086,7 +1168,11 @@ export function EmployeesPage() {
                         </span>
                       </span>
                       <span className="text-[11px] text-slate-400">
-                        {wp.active ? `Raio ${wp.radiusMeters} m` : 'Inativa'}
+                        {wp.active
+                          ? tx('Raio {{radius}} m', 'Radius {{radius}} m', {
+                              radius: wp.radiusMeters,
+                            })
+                          : tx('Inativa', 'Inactive')}
                       </span>
                     </label>
                   );
@@ -1100,7 +1186,7 @@ export function EmployeesPage() {
                 onClick={() => setPickerWorkplaceIds([])}
                 className="text-xs font-semibold text-slate-500 hover:text-slate-800"
               >
-                Deixar sem obra fixa
+                {tx('Deixar sem obra fixa', 'Leave without fixed site')}
               </button>
               <div className="flex gap-2">
                 <button
@@ -1108,7 +1194,7 @@ export function EmployeesPage() {
                   onClick={() => setWorkplacesPickerEmployee(null)}
                   className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-600"
                 >
-                  Cancelar
+                  {tx('Cancelar', 'Cancel')}
                 </button>
                 <button
                   type="button"
@@ -1116,7 +1202,9 @@ export function EmployeesPage() {
                   onClick={() => void handleSaveWorkplacesPicker()}
                   className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
                 >
-                  {savingWorkplacesPicker ? 'A guardar...' : 'Guardar obras'}
+                  {savingWorkplacesPicker
+                    ? tx('A guardar...', 'Saving...')
+                    : tx('Guardar obras', 'Save sites')}
                 </button>
               </div>
             </div>
@@ -1148,17 +1236,21 @@ export function EmployeesPage() {
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div>
                 <h2 className="text-lg font-bold text-slate-900">
-                  {editingEmployee ? 'Editar funcionário' : 'Registar funcionário'}
+                  {editingEmployee
+                    ? tx('Editar funcionário', 'Edit employee')
+                    : tx('Registar funcionário', 'Register employee')}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Apenas o nome é obrigatório; o acesso ao aplicativo e restantes campos são
-                  opcionais.
+                  {tx(
+                    'Apenas o nome é obrigatório; o acesso ao aplicativo e restantes campos são opcionais.',
+                    'Only the name is required; app access and remaining fields are optional.'
+                  )}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                aria-label="Fechar"
+                aria-label={tx('Fechar', 'Close')}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
               >
                 <X className="h-5 w-5" />
@@ -1174,20 +1266,23 @@ export function EmployeesPage() {
             <form onSubmit={handleSubmit} className="mt-4 grid gap-3.5 sm:grid-cols-2">
               <div className="sm:col-span-2">
                 <label className="text-xs font-semibold text-slate-700">
-                  Nome completo <span className="text-rose-600">*</span>
+                  {tx('Nome completo', 'Full name')} <span className="text-rose-600">*</span>
                 </label>
                 <input
                   required
                   minLength={2}
                   value={form.fullName}
                   onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-                  placeholder="João Ferreira"
+                  placeholder={tx('João Ferreira', 'John Smith')}
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 />
               </div>
               <div className="sm:col-span-2">
                 <label className="text-xs font-semibold text-slate-700">
-                  E-mail de contacto <span className="font-normal text-slate-400">(opcional)</span>
+                  {tx('E-mail de contacto', 'Contact email')}{' '}
+                  <span className="font-normal text-slate-400">
+                    {tx('(opcional)', '(optional)')}
+                  </span>
                 </label>
                 <input
                   disabled={emailLocked}
@@ -1200,7 +1295,10 @@ export function EmployeesPage() {
               </div>
               <div>
                 <label className="text-xs font-semibold text-slate-700">
-                  Telemóvel <span className="font-normal text-slate-400">(opcional)</span>
+                  {tx('Telemóvel', 'Mobile')}{' '}
+                  <span className="font-normal text-slate-400">
+                    {tx('(opcional)', '(optional)')}
+                  </span>
                 </label>
                 <input
                   value={form.phone}
@@ -1211,7 +1309,10 @@ export function EmployeesPage() {
               </div>
               <div>
                 <label className="text-xs font-semibold text-slate-700">
-                  NIF (9 dígitos) <span className="font-normal text-slate-400">(opcional)</span>
+                  {tx('NIF (9 dígitos)', 'Tax ID / NIF (9 digits)')}{' '}
+                  <span className="font-normal text-slate-400">
+                    {tx('(opcional)', '(optional)')}
+                  </span>
                 </label>
                 <input
                   maxLength={9}
@@ -1223,34 +1324,46 @@ export function EmployeesPage() {
               </div>
               <div>
                 <label className="text-xs font-semibold text-slate-700">
-                  Função / Cargo <span className="font-normal text-slate-400">(opcional)</span>
+                  {tx('Função / Cargo', 'Role / Job title')}{' '}
+                  <span className="font-normal text-slate-400">
+                    {tx('(opcional)', '(optional)')}
+                  </span>
                 </label>
                 <input
                   value={form.jobTitle}
                   onChange={(e) => setForm({ ...form, jobTitle: e.target.value })}
-                  placeholder="Técnico de Obra"
+                  placeholder={tx('Técnico de Obra', 'Site Technician')}
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 />
               </div>
               <div>
                 <label className="text-xs font-semibold text-slate-700">
-                  Departamento <span className="font-normal text-slate-400">(opcional)</span>
+                  {tx('Departamento', 'Department')}{' '}
+                  <span className="font-normal text-slate-400">
+                    {tx('(opcional)', '(optional)')}
+                  </span>
                 </label>
                 <input
                   value={form.department}
                   onChange={(e) => setForm({ ...form, department: e.target.value })}
-                  placeholder="Obras / Operações"
+                  placeholder={tx('Obras / Operações', 'Sites / Operations')}
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 />
               </div>
               <div className="sm:col-span-2">
                 <label className="text-xs font-semibold text-slate-700">
-                  Grupo / Equipa <span className="font-normal text-slate-400">(opcional)</span>
+                  {tx('Grupo / Equipa', 'Group / Team')}{' '}
+                  <span className="font-normal text-slate-400">
+                    {tx('(opcional)', '(optional)')}
+                  </span>
                 </label>
                 <input
                   value={form.employeeGroup}
                   onChange={(e) => setForm({ ...form, employeeGroup: e.target.value })}
-                  placeholder="Ex.: Equipa Estruturas, Eletricistas..."
+                  placeholder={tx(
+                    'Ex.: Equipa Estruturas, Eletricistas...',
+                    'E.g. Structural Team, Electricians...'
+                  )}
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 />
               </div>
@@ -1261,7 +1374,7 @@ export function EmployeesPage() {
                   <div className="flex items-center gap-2">
                     <ShieldCheck className="h-4 w-4 text-indigo-600" />
                     <p className="text-xs font-bold uppercase tracking-wider text-slate-800">
-                      ACESSO AO APLICATIVO
+                      {tx('ACESSO AO APLICATIVO', 'APP ACCESS')}
                     </p>
                   </div>
                   {editingEmployee && (
@@ -1273,7 +1386,7 @@ export function EmployeesPage() {
                       }}
                       className="text-[11px] font-semibold text-indigo-600 hover:underline"
                     >
-                      Gerir no botão Acesso
+                      {tx('Gerir no botão Acesso', 'Manage via Access button')}
                     </button>
                   )}
                 </div>
@@ -1281,7 +1394,7 @@ export function EmployeesPage() {
                 {editingEmployee && editingAccessStatus ? (
                   <div className="mt-2.5 space-y-2 text-xs text-slate-700">
                     <p>
-                      Estado atual:{' '}
+                      {tx('Estado atual:', 'Current status:')}{' '}
                       <strong
                         className={
                           editingAccessStatus === 'ATIVO'
@@ -1291,12 +1404,16 @@ export function EmployeesPage() {
                               : 'text-slate-600'
                         }
                       >
-                        {editingAccessStatus === 'SEM_ACESSO' ? 'SEM ACESSO' : editingAccessStatus}
+                        {editingAccessStatus === 'SEM_ACESSO'
+                          ? tx('SEM ACESSO', 'NO ACCESS')
+                          : editingAccessStatus === 'ATIVO'
+                            ? tx('ATIVO', 'ACTIVE')
+                            : tx('SUSPENSO', 'SUSPENDED')}
                       </strong>
                       {editingEmployee.username ? (
                         <>
                           {' '}
-                          · Utilizador:{' '}
+                          · {tx('Utilizador:', 'Username:')}{' '}
                           <strong className="font-mono text-slate-900">
                             @{editingEmployee.username}
                           </strong>
@@ -1310,7 +1427,10 @@ export function EmployeesPage() {
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
                               <span className="text-[10px] font-semibold uppercase text-slate-500">
-                                Palavra-passe criada / temporária
+                                {tx(
+                                  'Palavra-passe criada / temporária',
+                                  'Created / temporary password'
+                                )}
                               </span>
                               <p className="font-mono text-xs font-bold text-slate-900">
                                 {showEditStoredPassword
@@ -1327,12 +1447,12 @@ export function EmployeesPage() {
                                 {showEditStoredPassword ? (
                                   <>
                                     <EyeOff className="h-3 w-3" />
-                                    <span>Ocultar</span>
+                                    <span>{tx('Ocultar', 'Hide')}</span>
                                   </>
                                 ) : (
                                   <>
                                     <Eye className="h-3 w-3" />
-                                    <span>Ver</span>
+                                    <span>{tx('Ver', 'View')}</span>
                                   </>
                                 )}
                               </button>
@@ -1349,12 +1469,12 @@ export function EmployeesPage() {
                                 {copiedCredentialKey === 'edit-pwd' ? (
                                   <>
                                     <Check className="h-3 w-3 text-emerald-600" />
-                                    <span>Copiada</span>
+                                    <span>{tx('Copiada', 'Copied')}</span>
                                   </>
                                 ) : (
                                   <>
                                     <Copy className="h-3 w-3" />
-                                    <span>Copiar</span>
+                                    <span>{tx('Copiar', 'Copy')}</span>
                                   </>
                                 )}
                               </button>
@@ -1363,8 +1483,10 @@ export function EmployeesPage() {
                         ) : (
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-[11px] text-slate-500">
-                              Palavra-passe privada definida pelo colaborador (ou anterior à
-                              atualização).
+                              {tx(
+                                'Palavra-passe privada definida pelo colaborador (ou anterior à atualização).',
+                                'Private password set by the employee (or prior to update).'
+                              )}
                             </span>
                             <button
                               type="button"
@@ -1375,7 +1497,9 @@ export function EmployeesPage() {
                               className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
                             >
                               <KeyRound className="h-3 w-3" />
-                              <span>Criar nova senha / utilizador</span>
+                              <span>
+                                {tx('Criar nova senha / utilizador', 'Create new password / username')}
+                              </span>
                             </button>
                           </div>
                         )}
@@ -1384,10 +1508,16 @@ export function EmployeesPage() {
 
                     <p className="text-[11px] text-slate-500">
                       {editingAccessStatus === 'SEM_ACESSO'
-                        ? 'Para criar credenciais de acesso para este funcionário, utilize o botão Acesso na listagem.'
+                        ? tx(
+                            'Para criar credenciais de acesso para este funcionário, utilize o botão Acesso na listagem.',
+                            'To create access credentials for this employee, use the Access button in the list.'
+                          )
                         : editingEmployee.lastLoginAtIso
-                          ? `Último login: ${formatDateTimePT(editingEmployee.lastLoginAtIso)}`
-                          : 'O funcionário ainda não iniciou sessão no aplicativo.'}
+                          ? `${tx('Último login:', 'Last login:')} ${formatDateTimePT(editingEmployee.lastLoginAtIso, language)}`
+                          : tx(
+                              'O funcionário ainda não iniciou sessão no aplicativo.',
+                              'The employee has not signed in to the app yet.'
+                            )}
                     </p>
                   </div>
                 ) : (
@@ -1399,14 +1529,20 @@ export function EmployeesPage() {
                         onChange={(e) => setForm({ ...form, createAccess: e.target.checked })}
                         className="h-4 w-4 rounded border-slate-300 text-indigo-600"
                       />
-                      <span>Criar acesso ao aplicativo agora (opcional)</span>
+                      <span>
+                        {tx(
+                          'Criar acesso ao aplicativo agora (opcional)',
+                          'Create app access now (optional)'
+                        )}
+                      </span>
                     </label>
 
                     {!form.createAccess && (
                       <p className="text-[11px] text-slate-500">
-                        Se não marcar esta opção, o funcionário fica registado na empresa e poderá
-                        receber credenciais posteriormente através do botão <strong>Acesso</strong>{' '}
-                        na listagem.
+                        {tx(
+                          'Se não marcar esta opção, o funcionário fica registado na empresa e poderá receber credenciais posteriormente através do botão Acesso na listagem.',
+                          'If unchecked, the employee is saved in the company and can receive credentials later via the Access button in the list.'
+                        )}
                       </p>
                     )}
 
@@ -1415,7 +1551,8 @@ export function EmployeesPage() {
                         <div className="sm:col-span-2">
                           <div className="flex items-center justify-between">
                             <label className="text-[11px] font-semibold text-slate-700">
-                              Nome de utilizador <span className="text-rose-600">*</span>
+                              {tx('Nome de utilizador', 'Username')}{' '}
+                              <span className="text-rose-600">*</span>
                             </label>
                             <button
                               type="button"
@@ -1431,7 +1568,9 @@ export function EmployeesPage() {
                               className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50"
                             >
                               <Wand2 className="h-3 w-3" />
-                              <span>Gerar palavra-passe segura</span>
+                              <span>
+                                {tx('Gerar palavra-passe segura', 'Generate secure password')}
+                              </span>
                             </button>
                           </div>
                           <input
@@ -1443,7 +1582,7 @@ export function EmployeesPage() {
                                 username: e.target.value.toLowerCase(),
                               })
                             }
-                            placeholder="ex.: joao.silva"
+                            placeholder={tx('ex.: joao.silva', 'e.g. john.smith')}
                             className={`mt-1 w-full rounded-lg border bg-white px-3 py-1.5 font-mono text-xs outline-none focus:border-indigo-500 ${
                               usernameFormatOk ? 'border-slate-200' : 'border-rose-300'
                             }`}
@@ -1453,14 +1592,17 @@ export function EmployeesPage() {
                               usernameFormatOk ? 'text-slate-500' : 'text-rose-600'
                             }`}
                           >
-                            3 a 40 carateres: letras minúsculas, números, &ldquo;.&rdquo;,
-                            &ldquo;_&rdquo; ou &ldquo;-&rdquo; (único na plataforma).
+                            {tx(
+                              '3 a 40 carateres: letras minúsculas, números, ".", "_" ou "-" (único na plataforma).',
+                              '3 to 40 characters: lowercase letters, numbers, ".", "_" or "-" (unique on the platform).'
+                            )}
                           </p>
                         </div>
 
                         <div>
                           <label className="text-[11px] font-semibold text-slate-700">
-                            Palavra-passe inicial <span className="text-rose-600">*</span>
+                            {tx('Palavra-passe inicial', 'Initial password')}{' '}
+                            <span className="text-rose-600">*</span>
                           </label>
                           <div className="relative mt-1">
                             <input
@@ -1469,14 +1611,16 @@ export function EmployeesPage() {
                               type={showPassword ? 'text' : 'password'}
                               value={form.password}
                               onChange={(e) => setForm({ ...form, password: e.target.value })}
-                              placeholder="Mínimo 6 carateres"
+                              placeholder={tx('Mínimo 6 carateres', 'Minimum 6 characters')}
                               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 pr-8 text-xs outline-none focus:border-indigo-500"
                             />
                             <button
                               type="button"
                               onClick={() => setShowPassword((prev) => !prev)}
                               aria-label={
-                                showPassword ? 'Ocultar palavra-passe' : 'Mostrar palavra-passe'
+                                showPassword
+                                  ? tx('Ocultar palavra-passe', 'Hide password')
+                                  : tx('Mostrar palavra-passe', 'Show password')
                               }
                               className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                             >
@@ -1491,7 +1635,8 @@ export function EmployeesPage() {
 
                         <div>
                           <label className="text-[11px] font-semibold text-slate-700">
-                            Confirmar palavra-passe <span className="text-rose-600">*</span>
+                            {tx('Confirmar palavra-passe', 'Confirm password')}{' '}
+                            <span className="text-rose-600">*</span>
                           </label>
                           <input
                             required
@@ -1499,14 +1644,14 @@ export function EmployeesPage() {
                             type={showPassword ? 'text' : 'password'}
                             value={form.confirmPassword}
                             onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })}
-                            placeholder="Repita a palavra-passe"
+                            placeholder={tx('Repita a palavra-passe', 'Repeat password')}
                             className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-indigo-500"
                           />
                         </div>
 
                         <div>
                           <label className="text-[11px] font-semibold text-slate-700">
-                            Estado do acesso
+                            {tx('Estado do acesso', 'Access status')}
                           </label>
                           <select
                             value={form.accessActive ? 'ATIVO' : 'SUSPENSO'}
@@ -1515,8 +1660,8 @@ export function EmployeesPage() {
                             }
                             className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-indigo-500"
                           >
-                            <option value="ATIVO">Ativo</option>
-                            <option value="SUSPENSO">Suspenso</option>
+                            <option value="ATIVO">{tx('Ativo', 'Active')}</option>
+                            <option value="SUSPENSO">{tx('Suspenso', 'Suspended')}</option>
                           </select>
                         </div>
 
@@ -1530,7 +1675,12 @@ export function EmployeesPage() {
                               }
                               className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
                             />
-                            <span>Exigir alteração de palavra-passe no primeiro acesso</span>
+                            <span>
+                              {tx(
+                                'Exigir alteração de palavra-passe no primeiro acesso',
+                                'Require password change on first login'
+                              )}
+                            </span>
                           </label>
                         </div>
                       </div>
@@ -1542,8 +1692,13 @@ export function EmployeesPage() {
               <div className="sm:col-span-2">
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-semibold text-slate-700">
-                    Obras atribuídas (múltipla escolha){' '}
-                    <span className="font-normal text-slate-400">(opcional)</span>
+                    {tx(
+                      'Obras atribuídas (múltipla escolha)',
+                      'Assigned sites (multiple selection)'
+                    )}{' '}
+                    <span className="font-normal text-slate-400">
+                      {tx('(opcional)', '(optional)')}
+                    </span>
                   </label>
                   {form.workplaceIds.length > 0 && (
                     <button
@@ -1551,14 +1706,17 @@ export function EmployeesPage() {
                       onClick={() => setForm({ ...form, workplaceIds: [] })}
                       className="text-[11px] font-semibold text-indigo-600 hover:underline"
                     >
-                      Limpar seleção
+                      {tx('Limpar seleção', 'Clear selection')}
                     </button>
                   )}
                 </div>
                 <div className="mt-1.5 max-h-36 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/50 p-2.5">
                   {workplaces.length === 0 ? (
                     <p className="text-xs text-slate-500">
-                      Sem obras registadas (regime sem obra fixa).
+                      {tx(
+                        'Sem obras registadas (regime sem obra fixa).',
+                        'No sites registered (unassigned mode).'
+                      )}
                     </p>
                   ) : (
                     workplaces.map((w) => {
@@ -1577,7 +1735,7 @@ export function EmployeesPage() {
                           <span className="font-medium">
                             {w.name}
                             {w.city ? ` (${w.city})` : ''}
-                            {!w.active ? ' · Inativa' : ''}
+                            {!w.active ? ` · ${tx('Inativa', 'Inactive')}` : ''}
                           </span>
                         </label>
                       );
@@ -1585,25 +1743,30 @@ export function EmployeesPage() {
                   )}
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Sem obras selecionadas = regime &ldquo;Sem obra fixa&rdquo; (autorizado em
-                  qualquer obra ativa).
+                  {tx(
+                    'Sem obras selecionadas = regime "Sem obra fixa" (autorizado em qualquer obra ativa).',
+                    'No sites selected = "No fixed site" mode (authorized at any active site).'
+                  )}
                 </p>
               </div>
 
               <div className="sm:col-span-2">
                 <label className="text-xs font-semibold text-slate-700">
-                  Horário / Jornada de trabalho{' '}
-                  <span className="font-normal text-slate-400">(opcional)</span>
+                  {tx('Horário / Jornada de trabalho', 'Work schedule / Shift')}{' '}
+                  <span className="font-normal text-slate-400">
+                    {tx('(opcional)', '(optional)')}
+                  </span>
                 </label>
                 <select
                   value={form.scheduleId}
                   onChange={(e) => setForm({ ...form, scheduleId: e.target.value })}
                   className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 >
-                  <option value="">Sem horário associado</option>
+                  <option value="">{tx('Sem horário associado', 'No schedule assigned')}</option>
                   {schedules.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.name} ({s.startTime} — {s.endTime}){!s.active ? ' · Inativo' : ''}
+                      {s.name} ({s.startTime} — {s.endTime})
+                      {!s.active ? ` · ${tx('Inativo', 'Inactive')}` : ''}
                     </option>
                   ))}
                 </select>
@@ -1611,18 +1774,22 @@ export function EmployeesPage() {
 
               <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3.5 sm:col-span-2">
                 <p className="text-xs font-bold text-slate-800">
-                  Remuneração horária individual (€ / hora){' '}
-                  <span className="font-normal text-slate-500">(opcional)</span>
+                  {tx('Remuneração horária individual (€ / hora)', 'Individual hourly rate (€ / hour)')}{' '}
+                  <span className="font-normal text-slate-500">
+                    {tx('(opcional)', '(optional)')}
+                  </span>
                 </p>
                 <p className="mt-0.5 text-[11px] text-slate-500">
-                  Se vazio, aplica-se o valor padrão da empresa (
-                  {formatCurrencyEUR(defaultCompanyNormal)}/h normal). Alterações preservam sempre
-                  os períodos anteriores.
+                  {tx(
+                    'Se vazio, aplica-se o valor padrão da empresa ({{rate}}/h normal). Alterações preservam sempre os períodos anteriores.',
+                    'If empty, the company default rate ({{rate}}/h normal) applies. Updates always preserve prior periods.',
+                    { rate: formatCurrencyEUR(defaultCompanyNormal, language) }
+                  )}
                 </p>
                 <div className="mt-2.5 grid gap-2.5 sm:grid-cols-3">
                   <div>
                     <label className="text-[11px] font-semibold text-slate-700">
-                      Hora normal (€/h)
+                      {tx('Hora normal (€/h)', 'Normal hour (€/h)')}
                     </label>
                     <input
                       type="number"
@@ -1637,7 +1804,7 @@ export function EmployeesPage() {
                   </div>
                   <div>
                     <label className="text-[11px] font-semibold text-slate-700">
-                      Hora extra (€/h)
+                      {tx('Hora extra (€/h)', 'Overtime hour (€/h)')}
                     </label>
                     <input
                       type="number"
@@ -1651,7 +1818,9 @@ export function EmployeesPage() {
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] font-semibold text-slate-700">Válido desde</label>
+                    <label className="text-[11px] font-semibold text-slate-700">
+                      {tx('Válido desde', 'Effective from')}
+                    </label>
                     <input
                       type="date"
                       value={form.rateEffectiveFrom}
@@ -1668,7 +1837,7 @@ export function EmployeesPage() {
                   onClick={() => setModalOpen(false)}
                   className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600"
                 >
-                  Cancelar
+                  {tx('Cancelar', 'Cancel')}
                 </button>
                 <button
                   type="submit"
@@ -1676,10 +1845,10 @@ export function EmployeesPage() {
                   className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
                 >
                   {submitting
-                    ? 'A guardar...'
+                    ? tx('A guardar...', 'Saving...')
                     : editingEmployee
-                      ? 'Atualizar funcionário'
-                      : 'Guardar funcionário'}
+                      ? tx('Atualizar funcionário', 'Update employee')
+                      : tx('Guardar funcionário', 'Save employee')}
                 </button>
               </div>
             </form>

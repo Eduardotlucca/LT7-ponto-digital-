@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, MapPin, ShieldCheck, X } from 'lucide-react';
+import { useLanguage } from '../../contexts/LanguageContext';
 import {
   GpsPermissionState,
   buildGpsRecoveryInstructions,
@@ -15,6 +16,7 @@ interface LocationPermissionModalProps {
 }
 
 export function LocationPermissionModal({ initialState, onClose }: LocationPermissionModalProps) {
+  const { language, tx } = useLanguage();
   const [step, setStep] = useState<'EXPLAIN' | 'REQUESTING' | 'GRANTED' | 'DENIED'>(
     initialState === 'denied' ? 'DENIED' : 'EXPLAIN'
   );
@@ -22,8 +24,8 @@ export function LocationPermissionModal({ initialState, onClose }: LocationPermi
   const clientPlatform = useMemo(() => detectClientPlatform(), []);
   const isIframe = useMemo(() => isEmbeddedIframeContext(), []);
   const recoveryInstructions = useMemo(
-    () => buildGpsRecoveryInstructions(clientPlatform, isIframe),
-    [clientPlatform, isIframe]
+    () => buildGpsRecoveryInstructions(clientPlatform, isIframe, language),
+    [clientPlatform, isIframe, language]
   );
 
   const handleRequestPermission = async () => {
@@ -75,17 +77,17 @@ export function LocationPermissionModal({ initialState, onClose }: LocationPermi
             </div>
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-600">
-                Localização GPS no registo de ponto
+                {tx('Localização GPS no registo de ponto', 'GPS location for time tracking')}
               </p>
               <h2
                 id="location-onboarding-title"
                 className="mt-0.5 text-base font-bold text-slate-900"
               >
                 {step === 'DENIED'
-                  ? 'Localização desativada ou recusada'
+                  ? tx('Localização desativada ou recusada', 'Location disabled or denied')
                   : step === 'GRANTED'
-                    ? 'Localização autorizada'
-                    : 'Porque precisamos da sua localização'}
+                    ? tx('Localização autorizada', 'Location authorized')
+                    : tx('Porque precisamos da sua localização', 'Why we need your location')}
               </h2>
             </div>
           </div>
@@ -94,7 +96,7 @@ export function LocationPermissionModal({ initialState, onClose }: LocationPermi
             type="button"
             disabled={step === 'REQUESTING'}
             onClick={handleDismiss}
-            aria-label="Fechar aviso de localização"
+            aria-label={tx('Fechar aviso de localização', 'Close location prompt')}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
           >
             <X className="h-5 w-5" />
@@ -105,22 +107,26 @@ export function LocationPermissionModal({ initialState, onClose }: LocationPermi
           {step === 'GRANTED' ? (
             <div className="space-y-4">
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs font-medium text-emerald-950">
-                Permissão de localização confirmada com sucesso. A partir de agora, o GPS só será
-                ativado pontualmente quando tocar num botão de ponto.
+                {tx(
+                  'Permissão de localização confirmada com sucesso. A partir de agora, o GPS só será ativado pontualmente quando tocar num botão de ponto.',
+                  'Location permission confirmed. From now on, GPS will only be accessed briefly when you tap a timeclock button.'
+                )}
               </div>
               <button
                 type="button"
                 onClick={handleDismiss}
                 className="inline-flex min-h-[48px] w-full items-center justify-center rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
               >
-                Continuar
+                {tx('Continuar', 'Continue')}
               </button>
             </div>
           ) : step === 'DENIED' ? (
             <div className="space-y-4">
               <div className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-900">
-                Sem autorização de localização não será possível concluir marcações de ponto quando
-                a empresa exigir validação GPS.
+                {tx(
+                  'Sem autorização de localização não será possível concluir marcações de ponto quando a empresa exigir validação GPS.',
+                  'Without location permission, you may not be able to complete punches when your company requires GPS validation.'
+                )}
               </div>
 
               {recoveryInstructions.iframeNote && (
@@ -143,29 +149,36 @@ export function LocationPermissionModal({ initialState, onClose }: LocationPermi
                 onClick={handleDismiss}
                 className="inline-flex min-h-[48px] w-full items-center justify-center rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
               >
-                Entendi
+                {tx('Entendi', 'Got it')}
               </button>
             </div>
           ) : (
             <>
               <p className="text-sm leading-relaxed text-slate-700">
-                Para comprovar a presença no local de trabalho, a app precisa da sua localização
-                apenas quando registar Entrada, Intervalo, Retorno ou Saída.
+                {tx(
+                  'Para comprovar a presença no local de trabalho, a app precisa da sua localização apenas quando registar Entrada, Intervalo, Retorno ou Saída.',
+                  'To confirm presence at the workplace, the app only uses your location when you record Clock In, Break, Return, or Clock Out.'
+                )}
               </p>
 
               <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-700">
                 <div className="flex items-start gap-2">
                   <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
                   <span>
-                    <strong>Privacidade garantida:</strong> sem rastreamento em segundo plano e sem
-                    monitorização contínua.
+                    <strong>{tx('Privacidade garantida:', 'Privacy guaranteed:')}</strong>{' '}
+                    {tx(
+                      'sem rastreamento em segundo plano e sem monitorização contínua.',
+                      'no background tracking and no continuous monitoring.'
+                    )}
                   </span>
                 </div>
                 <div className="flex items-start gap-2">
                   <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
                   <span>
-                    As coordenadas não são capturadas durante a navegação normal nem guardadas fora
-                    dos registos oficiais de ponto.
+                    {tx(
+                      'As coordenadas não são capturadas durante a navegação normal nem guardadas fora dos registos oficiais de ponto.',
+                      'Coordinates are never captured during normal browsing or stored outside official time entries.'
+                    )}
                   </span>
                 </div>
               </div>
@@ -177,7 +190,7 @@ export function LocationPermissionModal({ initialState, onClose }: LocationPermi
                   onClick={handleDismiss}
                   className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                 >
-                  Agora não
+                  {tx('Agora não', 'Not now')}
                 </button>
                 <button
                   type="button"
@@ -188,10 +201,10 @@ export function LocationPermissionModal({ initialState, onClose }: LocationPermi
                   {step === 'REQUESTING' ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>A solicitar...</span>
+                      <span>{tx('A solicitar...', 'Requesting...')}</span>
                     </>
                   ) : (
-                    <span>Autorizar localização</span>
+                    <span>{tx('Autorizar localização', 'Allow location')}</span>
                   )}
                 </button>
               </div>

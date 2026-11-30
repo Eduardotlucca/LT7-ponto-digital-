@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { TimeEntryRecord, TimeEntryType, WorkplaceRecord } from '../../types/domain';
 import {
   formatCoordinatesPT,
@@ -59,6 +60,7 @@ export function TimeEntryMap({
   showAllFiltered,
   onSelectEntry,
 }: TimeEntryMapProps) {
+  const { language, tx } = useLanguage();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
@@ -139,7 +141,7 @@ export function TimeEntryMap({
       circle.bindPopup(
         `<div style="font-family:sans-serif;font-size:12px;">
           <strong>${escapeHtml(wp.name)}</strong><br/>
-          Perímetro autorizado: ${wp.radiusMeters} m${
+          ${escapeHtml(tx('Perímetro autorizado:', 'Authorized perimeter:'))} ${wp.radiusMeters} m${
             wp.address || wp.city
               ? `<br/>${escapeHtml([wp.address, wp.city].filter(Boolean).join(' · '))}`
               : ''
@@ -181,14 +183,15 @@ export function TimeEntryMap({
       const gpsLabel = formatGpsStatusLabel(
         entry.gpsStatus,
         entry.workplaceName,
-        entry.distanceMeters
+        entry.distanceMeters,
+        language
       );
 
       marker.bindPopup(
         `<div style="font-family:sans-serif;font-size:12px;line-height:1.45;min-width:190px;">
           <div style="font-weight:700;color:#0f172a;">${escapeHtml(entry.employeeName)}</div>
-          <div style="font-weight:600;color:${PIN_COLOR_BY_TYPE[entry.type]};">${escapeHtml(formatTimeEntryLabel(entry.type))}</div>
-          <div style="margin-top:4px;color:#334155;">${escapeHtml(formatDateTimePT(entry.recordedAtIso))}</div>
+          <div style="font-weight:600;color:${PIN_COLOR_BY_TYPE[entry.type]};">${escapeHtml(formatTimeEntryLabel(entry.type, language))}</div>
+          <div style="margin-top:4px;color:#334155;">${escapeHtml(formatDateTimePT(entry.recordedAtIso, language))}</div>
           <div style="font-family:monospace;font-size:11px;color:#475569;">${escapeHtml(formatCoordinatesPT(lat, lng))} (${escapeHtml(accuracyLabel)})</div>
           <div style="margin-top:2px;font-size:11px;color:#475569;">${escapeHtml(gpsLabel)}</div>
         </div>`
@@ -227,7 +230,7 @@ export function TimeEntryMap({
         map.setView([firstWp.latitude, firstWp.longitude], 15);
       }
     }
-  }, [mappableEntries, onSelectEntry, selectedEntry, showAllFiltered, workplaces]);
+  }, [language, mappableEntries, onSelectEntry, selectedEntry, showAllFiltered, tx, workplaces]);
 
   return (
     <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
@@ -235,7 +238,10 @@ export function TimeEntryMap({
       {mappableEntries.length === 0 && (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-slate-900/15 p-4 text-center backdrop-blur-[1px]">
           <div className="rounded-xl border border-slate-200 bg-white/95 px-4 py-3 text-xs font-medium text-slate-700 shadow-sm">
-            Sem marcações com coordenadas GPS para apresentar nos filtros selecionados.
+            {tx(
+              'Sem marcações com coordenadas GPS para apresentar nos filtros selecionados.',
+              'No punches with GPS coordinates found for the selected filters.'
+            )}
           </div>
         </div>
       )}

@@ -4,6 +4,7 @@ import { collection, getDocs, query, where } from 'firebase/firestore';
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { OperationType, TimeEntryRecord } from '../../types/domain';
 import {
   formatCoordinatesPT,
@@ -15,6 +16,7 @@ import {
 
 export function HistoryPage() {
   const { company, effectiveEmployeeUid, effectiveEmployeeName } = useAuth();
+  const { language, t, tx } = useLanguage();
   const [entries, setEntries] = useState<TimeEntryRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -47,11 +49,17 @@ export function HistoryPage() {
     void loadHistory();
   }, [loadHistory]);
 
+  const employeeDisplayName = effectiveEmployeeName || t('employee.defaultName');
+
   return (
     <div>
       <PageHeader
-        title="Meu histórico"
-        subtitle={`Registos imutáveis de ${effectiveEmployeeName || 'colaborador'} (formato DD/MM/AAAA · 24h).`}
+        title={t('history.title')}
+        subtitle={tx(
+          'Registos imutáveis de {name} (formato DD/MM/AAAA · 24h).',
+          'Immutable time entries for {name} (DD/MM/YYYY · 24h format).',
+          { name: employeeDisplayName }
+        )}
         actions={
           <button
             type="button"
@@ -60,7 +68,7 @@ export function HistoryPage() {
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Atualizar</span>
+            <span>{t('app.refresh')}</span>
           </button>
         }
       />
@@ -69,12 +77,12 @@ export function HistoryPage() {
         {loading ? (
           <div className="flex items-center gap-2 p-6 text-sm text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-            <span>A carregar histórico...</span>
+            <span>{tx('A carregar histórico...', 'Loading history...')}</span>
           </div>
         ) : entries.length === 0 ? (
           <div className="flex flex-col items-center justify-center p-10 text-center">
             <History className="h-8 w-8 text-slate-300" />
-            <p className="mt-2 text-sm font-semibold text-slate-700">Sem histórico registado</p>
+            <p className="mt-2 text-sm font-semibold text-slate-700">{t('history.empty')}</p>
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
@@ -88,7 +96,7 @@ export function HistoryPage() {
                 >
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900">
-                      {formatTimeEntryLabel(entry.type)}
+                      {formatTimeEntryLabel(entry.type, language)}
                       {entry.type === 'TRANSFERENCIA_OBRA' && entry.workplaceName ? (
                         <span className="ml-2 inline-block rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700">
                           {entry.previousWorkplaceName ? `${entry.previousWorkplaceName} → ` : ''}
@@ -101,11 +109,12 @@ export function HistoryPage() {
                       ) : null}
                     </p>
                     <p className="text-xs text-slate-600 tabular-nums">
-                      {formatVerificationMethodLabel(entry.verificationMethod)} ·{' '}
+                      {formatVerificationMethodLabel(entry.verificationMethod, language)} ·{' '}
                       {formatGpsStatusLabel(
                         entry.gpsStatus,
                         entry.workplaceName,
-                        entry.distanceMeters
+                        entry.distanceMeters,
+                        language
                       )}
                     </p>
                     {hasCoords && (
@@ -119,7 +128,7 @@ export function HistoryPage() {
                     </p>
                   </div>
                   <span className="shrink-0 font-mono text-xs font-semibold text-slate-700 tabular-nums">
-                    {formatDateTimePT(entry.recordedAtIso)}
+                    {formatDateTimePT(entry.recordedAtIso, language)}
                   </span>
                 </div>
               );

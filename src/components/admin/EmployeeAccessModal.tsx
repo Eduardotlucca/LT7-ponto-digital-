@@ -17,6 +17,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { useLanguage } from '../../contexts/LanguageContext';
 import {
   EmployeeActorContext,
   deleteEmployeeAppAccess,
@@ -55,6 +56,7 @@ export function EmployeeAccessModal({
   onClose,
   onEmployeeUpdated,
 }: EmployeeAccessModalProps) {
+  const { language, tx } = useLanguage();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [localFeedback, setLocalFeedback] = useState<string | null>(null);
@@ -182,6 +184,7 @@ export function EmployeeAccessModal({
         accessActive: true,
         forcePasswordChange: forceChangeOnFirstLogin,
         actor,
+        language,
       });
 
       const updated: EmployeeRecord = {
@@ -195,7 +198,11 @@ export function EmployeeAccessModal({
         accessSuspendedAtIso: null,
         accessRevokedAtIso: null,
       };
-      const msg = `Acesso criado para ${employee.fullName} (@${result.username}).`;
+      const msg = tx(
+        'Acesso criado para {{name}} (@{{username}}).',
+        'Access created for {{name}} (@{{username}}).',
+        { name: employee.fullName, username: result.username }
+      );
       setLastIssuedCredentials({
         username: result.username,
         password: result.temporaryPassword,
@@ -206,7 +213,7 @@ export function EmployeeAccessModal({
       setLocalFeedback(msg);
       onEmployeeUpdated(updated, msg);
     } catch (err) {
-      setError(mapFirebaseAuthError(err, 'PROVISION'));
+      setError(mapFirebaseAuthError(err, 'PROVISION', language));
     } finally {
       setSubmitting(false);
     }
@@ -223,6 +230,7 @@ export function EmployeeAccessModal({
         employee,
         nextAccessActive: nextActive,
         actor,
+        language,
       });
 
       const updated: EmployeeRecord = {
@@ -231,13 +239,25 @@ export function EmployeeAccessModal({
         accessSuspendedAtIso,
       };
       const msg = nextActive
-        ? `Acesso de ${employee.fullName} reativado com o utilizador @${employee.username ?? '—'}.`
-        : `Acesso de ${employee.fullName} suspenso. Novos logins bloqueados e sessão terminada (histórico preservado).`;
+        ? tx(
+            'Acesso de {{name}} reativado com o utilizador @{{username}}.',
+            'Access for {{name}} reactivated with username @{{username}}.',
+            { name: employee.fullName, username: employee.username ?? '—' }
+          )
+        : tx(
+            'Acesso de {{name}} suspenso. Novos logins bloqueados e sessão terminada (histórico preservado).',
+            'Access for {{name}} suspended. New logins blocked and session ended (history preserved).',
+            { name: employee.fullName }
+          );
       setConfirmDeleteOpen(false);
       setLocalFeedback(msg);
       onEmployeeUpdated(updated, msg);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao atualizar estado do acesso.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : tx('Erro ao atualizar estado do acesso.', 'Error updating access status.')
+      );
     } finally {
       setSubmitting(false);
     }
@@ -255,6 +275,7 @@ export function EmployeeAccessModal({
         employee,
         force: nextForce,
         actor,
+        language,
       });
 
       const updated: EmployeeRecord = {
@@ -262,13 +283,26 @@ export function EmployeeAccessModal({
         forcePasswordChange: nextForce,
       };
       const msg = nextForce
-        ? `${employee.fullName} terá de definir uma nova palavra-passe no próximo login.`
-        : `Obrigatoriedade de alteração de palavra-passe removida para ${employee.fullName}.`;
+        ? tx(
+            '{{name}} terá de definir uma nova palavra-passe no próximo login.',
+            '{{name}} will have to set a new password on next login.',
+            { name: employee.fullName }
+          )
+        : tx(
+            'Obrigatoriedade de alteração de palavra-passe removida para {{name}}.',
+            'Mandatory password change removed for {{name}}.',
+            { name: employee.fullName }
+          );
       setLocalFeedback(msg);
       onEmployeeUpdated(updated, msg);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Erro ao atualizar exigência de palavra-passe.'
+        err instanceof Error
+          ? err.message
+          : tx(
+              'Erro ao atualizar exigência de palavra-passe.',
+              'Error updating password requirement.'
+            )
       );
     } finally {
       setSubmitting(false);
@@ -291,6 +325,7 @@ export function EmployeeAccessModal({
           confirmNewPassword,
           forcePasswordChange: resetForceChange,
           actor,
+          language,
         });
 
         const updated: EmployeeRecord = {
@@ -334,6 +369,7 @@ export function EmployeeAccessModal({
         confirmNewPassword,
         forcePasswordChange: resetForceChange,
         actor,
+        language,
       });
 
       const nextForceFlag =
@@ -363,7 +399,7 @@ export function EmployeeAccessModal({
       setLocalFeedback(message);
       onEmployeeUpdated(updated, message);
     } catch (err) {
-      setError(mapFirebaseAuthError(err, 'PASSWORD_UPDATE'));
+      setError(mapFirebaseAuthError(err, 'PASSWORD_UPDATE', language));
     } finally {
       setSubmitting(false);
     }
@@ -379,6 +415,7 @@ export function EmployeeAccessModal({
         adminUids,
         employee,
         actor,
+        language,
       });
 
       const updated: EmployeeRecord = {
@@ -393,14 +430,22 @@ export function EmployeeAccessModal({
         accessRevokedAtIso: res.revokedAtIso,
         previousUids: res.previousUids,
       };
-      const msg = `Acesso excluído para ${employee.fullName}. Ficha do funcionário e todo o histórico de ponto permanecem preservados.`;
+      const msg = tx(
+        'Acesso excluído para {{name}}. Ficha do funcionário e todo o histórico de ponto permanecem preservados.',
+        'Access deleted for {{name}}. Employee profile and full time-tracking history remain preserved.',
+        { name: employee.fullName }
+      );
       setLastIssuedCredentials(null);
       setConfirmDeleteOpen(false);
       setShowPasswordRecovery(false);
       setLocalFeedback(msg);
       onEmployeeUpdated(updated, msg);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Não foi possível excluir o acesso.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : tx('Não foi possível excluir o acesso.', 'Could not delete access.')
+      );
     } finally {
       setSubmitting(false);
     }
@@ -420,20 +465,23 @@ export function EmployeeAccessModal({
         <div className="flex items-start justify-between border-b border-slate-100 pb-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
-              GESTÃO DE ACESSO AO APLICATIVO
+              {tx('GESTÃO DE ACESSO AO APLICATIVO', 'APP ACCESS MANAGEMENT')}
             </p>
             <h2 id="access-modal-title" className="mt-0.5 text-lg font-bold text-slate-900">
               {employee.fullName}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Perfil: <span className="font-semibold text-slate-700">FUNCIONÁRIO</span>
+              {tx('Perfil:', 'Role:')}{' '}
+              <span className="font-semibold text-slate-700">
+                {tx('FUNCIONÁRIO', 'EMPLOYEE')}
+              </span>
               {employee.jobTitle ? ` · ${employee.jobTitle}` : ''}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Fechar janela de acesso"
+            aria-label={tx('Fechar janela de acesso', 'Close access dialog')}
             className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
           >
             <X className="h-5 w-5" />
@@ -458,13 +506,16 @@ export function EmployeeAccessModal({
           <div className="mt-4 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="font-bold text-indigo-950">
-                Credenciais prontas para entregar ao colaborador
+                {tx(
+                  'Credenciais prontas para entregar ao colaborador',
+                  'Credentials ready to share with the employee'
+                )}
               </p>
               <button
                 type="button"
                 onClick={() =>
                   void handleCopyText(
-                    `Utilizador: @${lastIssuedCredentials.username}\nPalavra-passe: ${lastIssuedCredentials.password}`,
+                    `${tx('Utilizador', 'Username')}: @${lastIssuedCredentials.username}\n${tx('Palavra-passe', 'Password')}: ${lastIssuedCredentials.password}`,
                     'bundle'
                   )
                 }
@@ -473,12 +524,12 @@ export function EmployeeAccessModal({
                 {copiedField === 'bundle' ? (
                   <>
                     <Check className="h-3 w-3 text-emerald-600" />
-                    <span>Copiado</span>
+                    <span>{tx('Copiado', 'Copied')}</span>
                   </>
                 ) : (
                   <>
                     <Copy className="h-3 w-3" />
-                    <span>Copiar utilizador e senha</span>
+                    <span>{tx('Copiar utilizador e senha', 'Copy username & password')}</span>
                   </>
                 )}
               </button>
@@ -486,7 +537,7 @@ export function EmployeeAccessModal({
             <div className="mt-2 grid gap-2 sm:grid-cols-2">
               <div className="rounded-lg bg-white px-2.5 py-1.5">
                 <span className="text-[10px] font-semibold uppercase text-slate-500">
-                  Utilizador
+                  {tx('Utilizador', 'Username')}
                 </span>
                 <p className="font-mono font-bold text-slate-900">
                   @{lastIssuedCredentials.username}
@@ -494,7 +545,7 @@ export function EmployeeAccessModal({
               </div>
               <div className="rounded-lg bg-white px-2.5 py-1.5">
                 <span className="text-[10px] font-semibold uppercase text-slate-500">
-                  Palavra-passe
+                  {tx('Palavra-passe', 'Password')}
                 </span>
                 <p className="font-mono font-bold text-slate-900">
                   {lastIssuedCredentials.password}
@@ -511,18 +562,21 @@ export function EmployeeAccessModal({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <p className="text-xs font-bold text-slate-900">
-                    Estado:{' '}
+                    {tx('Estado:', 'Status:')}{' '}
                     <span className="ml-1 inline-flex items-center rounded-md bg-slate-200/80 px-2 py-0.5 text-[11px] font-bold text-slate-700">
-                      SEM ACESSO
+                      {tx('SEM ACESSO', 'NO ACCESS')}
                     </span>
                   </p>
                   <p className="mt-1.5 text-xs text-slate-600">
-                    Este colaborador está registado na empresa, mas ainda não possui credenciais
-                    para iniciar sessão no LT7 Ponto Digital.
+                    {tx(
+                      'Este colaborador está registado na empresa, mas ainda não possui credenciais para iniciar sessão no LT7 Ponto Digital.',
+                      'This employee is registered in the company, but does not yet have credentials to sign in to LT7 Digital Timeclock.'
+                    )}
                   </p>
                   {employee.accessRevokedAtIso && (
                     <p className="mt-1 text-[11px] text-slate-500">
-                      Acesso anterior revogado em: {formatDateTimePT(employee.accessRevokedAtIso)}
+                      {tx('Acesso anterior revogado em:', 'Previous access revoked on:')}{' '}
+                      {formatDateTimePT(employee.accessRevokedAtIso, language)}
                     </p>
                   )}
                 </div>
@@ -533,7 +587,7 @@ export function EmployeeAccessModal({
                     className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
                   >
                     <UserCheck className="h-4 w-4" />
-                    <span>Criar acesso</span>
+                    <span>{tx('Criar acesso', 'Create access')}</span>
                   </button>
                 )}
               </div>
@@ -546,7 +600,7 @@ export function EmployeeAccessModal({
               >
                 <div className="flex items-center justify-between">
                   <p className="text-xs font-bold text-slate-900">
-                    Configurar credenciais de acesso
+                    {tx('Configurar credenciais de acesso', 'Configure access credentials')}
                   </p>
                   <button
                     type="button"
@@ -554,19 +608,19 @@ export function EmployeeAccessModal({
                     className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
                   >
                     <Wand2 className="h-3 w-3" />
-                    <span>Gerar palavra-passe segura</span>
+                    <span>{tx('Gerar palavra-passe segura', 'Generate secure password')}</span>
                   </button>
                 </div>
 
                 <div>
                   <label className="text-[11px] font-semibold text-slate-700">
-                    Nome de utilizador <span className="text-rose-600">*</span>
+                    {tx('Nome de utilizador', 'Username')} <span className="text-rose-600">*</span>
                   </label>
                   <input
                     required
                     value={username}
                     onChange={(e) => setUsername(e.target.value.toLowerCase())}
-                    placeholder="ex.: joao.silva"
+                    placeholder={tx('ex.: joao.silva', 'e.g. john.smith')}
                     className={`mt-1 w-full rounded-lg border bg-white px-3 py-2 font-mono text-xs outline-none focus:border-indigo-500 ${
                       usernameFormatOk ? 'border-slate-200' : 'border-rose-300'
                     }`}
@@ -576,15 +630,18 @@ export function EmployeeAccessModal({
                       usernameFormatOk ? 'text-slate-500' : 'text-rose-600'
                     }`}
                   >
-                    3 a 40 carateres únicos na plataforma (letras minúsculas, números,
-                    &ldquo;.&rdquo;, &ldquo;_&rdquo; ou &ldquo;-&rdquo;).
+                    {tx(
+                      '3 a 40 carateres únicos na plataforma (letras minúsculas, números, ".", "_" ou "-").',
+                      '3 to 40 unique characters on the platform (lowercase letters, numbers, ".", "_" or "-").'
+                    )}
                   </p>
                 </div>
 
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div>
                     <label className="text-[11px] font-semibold text-slate-700">
-                      Palavra-passe inicial <span className="text-rose-600">*</span>
+                      {tx('Palavra-passe inicial', 'Initial password')}{' '}
+                      <span className="text-rose-600">*</span>
                     </label>
                     <div className="relative mt-1">
                       <input
@@ -593,14 +650,16 @@ export function EmployeeAccessModal({
                         type={showCreatePassword ? 'text' : 'password'}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Mínimo 6 carateres"
+                        placeholder={tx('Mínimo 6 carateres', 'Minimum 6 characters')}
                         className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 pr-8 text-xs outline-none focus:border-indigo-500"
                       />
                       <button
                         type="button"
                         onClick={() => setShowCreatePassword((prev) => !prev)}
                         aria-label={
-                          showCreatePassword ? 'Ocultar palavra-passe' : 'Mostrar palavra-passe'
+                          showCreatePassword
+                            ? tx('Ocultar palavra-passe', 'Hide password')
+                            : tx('Mostrar palavra-passe', 'Show password')
                         }
                         className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                       >
@@ -615,7 +674,8 @@ export function EmployeeAccessModal({
 
                   <div>
                     <label className="text-[11px] font-semibold text-slate-700">
-                      Confirmar palavra-passe <span className="text-rose-600">*</span>
+                      {tx('Confirmar palavra-passe', 'Confirm password')}{' '}
+                      <span className="text-rose-600">*</span>
                     </label>
                     <input
                       required
@@ -623,7 +683,7 @@ export function EmployeeAccessModal({
                       type={showCreatePassword ? 'text' : 'password'}
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Repita a palavra-passe"
+                      placeholder={tx('Repita a palavra-passe', 'Repeat password')}
                       className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-indigo-500"
                     />
                   </div>
@@ -636,7 +696,12 @@ export function EmployeeAccessModal({
                     onChange={(e) => setForceChangeOnFirstLogin(e.target.checked)}
                     className="h-4 w-4 rounded border-slate-300 text-indigo-600"
                   />
-                  <span>Exigir alteração da palavra-passe no primeiro acesso</span>
+                  <span>
+                    {tx(
+                      'Exigir alteração da palavra-passe no primeiro acesso',
+                      'Require password change on first login'
+                    )}
+                  </span>
                 </label>
 
                 <div className="flex justify-end gap-2 pt-2">
@@ -645,7 +710,7 @@ export function EmployeeAccessModal({
                     onClick={() => setShowCreateForm(false)}
                     className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-600"
                   >
-                    Cancelar
+                    {tx('Cancelar', 'Cancel')}
                   </button>
                   <button
                     type="submit"
@@ -653,7 +718,11 @@ export function EmployeeAccessModal({
                     className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
                   >
                     {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    <span>{submitting ? 'A criar...' : 'Confirmar criação de acesso'}</span>
+                    <span>
+                      {submitting
+                        ? tx('A criar...', 'Creating...')
+                        : tx('Confirmar criação de acesso', 'Confirm access creation')}
+                    </span>
                   </button>
                 </div>
               </form>
@@ -669,9 +738,9 @@ export function EmployeeAccessModal({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
-                    <span>Utilizador:</span>
+                    <span>{tx('Utilizador:', 'Username:')}</span>
                     <span className="font-mono font-bold text-slate-900">
-                      {employee.username ? `@${employee.username}` : 'Conta vinculada'}
+                      {employee.username ? `@${employee.username}` : tx('Conta vinculada', 'Linked account')}
                     </span>
                     {employee.username && (
                       <button
@@ -684,13 +753,13 @@ export function EmployeeAccessModal({
                         ) : (
                           <Copy className="h-3 w-3" />
                         )}
-                        <span>{copiedField === 'username' ? 'Copiado' : 'Copiar'}</span>
+                        <span>{copiedField === 'username' ? tx('Copiado', 'Copied') : tx('Copiar', 'Copy')}</span>
                       </button>
                     )}
                   </div>
 
                   <p className="text-slate-700">
-                    Estado:{' '}
+                    {tx('Estado:', 'Status:')}{' '}
                     <span
                       className={`ml-1 inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-bold ${
                         accessStatus === 'ATIVO'
@@ -698,11 +767,11 @@ export function EmployeeAccessModal({
                           : 'bg-rose-100 text-rose-800'
                       }`}
                     >
-                      {accessStatus === 'ATIVO' ? 'ATIVO' : 'SUSPENSO'}
+                      {accessStatus === 'ATIVO' ? tx('ATIVO', 'ACTIVE') : tx('SUSPENSO', 'SUSPENDED')}
                     </span>
                     {employee.forcePasswordChange && (
                       <span className="ml-1.5 inline-flex items-center rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                        Troca obrigatória no próximo login
+                        {tx('Troca obrigatória no próximo login', 'Password change required on next login')}
                       </span>
                     )}
                   </p>
@@ -716,7 +785,7 @@ export function EmployeeAccessModal({
                     className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60"
                   >
                     <UserX className="h-3.5 w-3.5" />
-                    <span>Suspender acesso</span>
+                    <span>{tx('Suspender acesso', 'Suspend access')}</span>
                   </button>
                 ) : (
                   <button
@@ -726,7 +795,7 @@ export function EmployeeAccessModal({
                     className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    <span>Reativar acesso</span>
+                    <span>{tx('Reativar acesso', 'Reactivate access')}</span>
                   </button>
                 )}
               </div>
@@ -735,7 +804,7 @@ export function EmployeeAccessModal({
               <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-bold text-slate-700">
-                    Palavra-passe criada / temporária
+                    {tx('Palavra-passe criada / temporária', 'Created / temporary password')}
                   </span>
                   {hasStoredTemporaryPassword ? (
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -747,12 +816,12 @@ export function EmployeeAccessModal({
                         {showStoredPassword ? (
                           <>
                             <EyeOff className="h-3 w-3" />
-                            <span>Ocultar</span>
+                            <span>{tx('Ocultar', 'Hide')}</span>
                           </>
                         ) : (
                           <>
                             <Eye className="h-3 w-3" />
-                            <span>Ver senha</span>
+                            <span>{tx('Ver senha', 'Show password')}</span>
                           </>
                         )}
                       </button>
@@ -766,12 +835,12 @@ export function EmployeeAccessModal({
                         {copiedField === 'password' ? (
                           <>
                             <Check className="h-3 w-3 text-emerald-600" />
-                            <span>Copiada</span>
+                            <span>{tx('Copiada', 'Copied')}</span>
                           </>
                         ) : (
                           <>
                             <Copy className="h-3 w-3" />
-                            <span>Copiar senha</span>
+                            <span>{tx('Copiar senha', 'Copy password')}</span>
                           </>
                         )}
                       </button>
@@ -783,7 +852,7 @@ export function EmployeeAccessModal({
                       className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
                     >
                       <KeyRound className="h-3 w-3" />
-                      <span>Criar nova senha / utilizador</span>
+                      <span>{tx('Criar nova senha / utilizador', 'Create new password / username')}</span>
                     </button>
                   )}
                 </div>
@@ -794,40 +863,50 @@ export function EmployeeAccessModal({
                       {showStoredPassword ? employee.temporaryPassword : '••••••••••••'}
                     </span>
                     <span className="text-[10px] text-slate-500">
-                      Visível apenas para administração até o colaborador definir senha pessoal
+                      {tx(
+                        'Visível apenas para administração até o colaborador definir senha pessoal',
+                        'Visible only to admins until the employee sets a personal password'
+                      )}
                     </span>
                   </div>
                 ) : (
                   <p className="mt-1.5 text-[11px] text-slate-500">
-                    O colaborador já definiu uma palavra-passe pessoal (ou o acesso foi criado antes
-                    desta atualização). Em caso de esquecimento, pode criar uma nova senha e/ou nome
-                    de utilizador abaixo sem precisar da senha antiga.
+                    {tx(
+                      'O colaborador já definiu uma palavra-passe pessoal (ou o acesso foi criado antes desta atualização). Em caso de esquecimento, pode criar uma nova senha e/ou nome de utilizador abaixo sem precisar da senha antiga.',
+                      'The employee has already set a personal password (or access was created before this update). If forgotten, you can create a new password and/or username below without needing the old password.'
+                    )}
                   </p>
                 )}
               </div>
 
               <div className="mt-3 grid gap-2 border-t border-slate-200/80 pt-3 text-[11px] text-slate-600 sm:grid-cols-2">
                 <div>
-                  <span className="font-semibold text-slate-700">Data de criação do acesso:</span>{' '}
+                  <span className="font-semibold text-slate-700">
+                    {tx('Data de criação do acesso:', 'Access created on:')}
+                  </span>{' '}
                   <span className="tabular-nums">
                     {employee.accessCreatedAtIso
-                      ? formatDateTimePT(employee.accessCreatedAtIso)
-                      : 'Registado antes da auditoria'}
+                      ? formatDateTimePT(employee.accessCreatedAtIso, language)
+                      : tx('Registado antes da auditoria', 'Registered before audit')}
                   </span>
                 </div>
                 <div>
-                  <span className="font-semibold text-slate-700">Último login:</span>{' '}
+                  <span className="font-semibold text-slate-700">
+                    {tx('Último login:', 'Last login:')}
+                  </span>{' '}
                   <span className="tabular-nums">
                     {employee.lastLoginAtIso
-                      ? formatDateTimePT(employee.lastLoginAtIso)
-                      : 'Nunca iniciou sessão'}
+                      ? formatDateTimePT(employee.lastLoginAtIso, language)
+                      : tx('Nunca iniciou sessão', 'Never signed in')}
                   </span>
                 </div>
                 {accessStatus === 'SUSPENSO' && employee.accessSuspendedAtIso && (
                   <div className="sm:col-span-2">
-                    <span className="font-semibold text-rose-700">Suspenso em:</span>{' '}
+                    <span className="font-semibold text-rose-700">
+                      {tx('Suspenso em:', 'Suspended on:')}
+                    </span>{' '}
                     <span className="tabular-nums">
-                      {formatDateTimePT(employee.accessSuspendedAtIso)}
+                      {formatDateTimePT(employee.accessSuspendedAtIso, language)}
                     </span>
                   </div>
                 )}
@@ -835,9 +914,11 @@ export function EmployeeAccessModal({
 
               {accessStatus === 'SUSPENSO' && (
                 <p className="mt-2.5 rounded-lg bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900">
-                  O acesso está suspenso: novos inícios de sessão estão bloqueados, mas o utilizador{' '}
-                  <span className="font-mono">@{employee.username}</span>, o vínculo com o
-                  funcionário e todos os registos de ponto foram preservados.
+                  {tx(
+                    'O acesso está suspenso: novos inícios de sessão estão bloqueados, mas o utilizador @{{username}}, o vínculo com o funcionário e todos os registos de ponto foram preservados.',
+                    'Access is suspended: new sign-ins are blocked, while username @{{username}}, the employee link, and all time-tracking records remain preserved.',
+                    { username: employee.username ?? '—' }
+                  )}
                 </p>
               )}
             </div>
@@ -846,11 +927,18 @@ export function EmployeeAccessModal({
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5">
                 <div>
                   <p className="text-xs font-bold text-slate-900">
-                    Alteração obrigatória no próximo login
+                    {tx(
+                      'Alteração obrigatória no próximo login',
+                      'Mandatory change on next login'
+                    )}
                   </p>
                   <p className="mt-0.5 text-[11px] text-slate-500">
-                    Estado atual:{' '}
-                    <strong>{employee.forcePasswordChange ? 'Exigida' : 'Não exigida'}</strong>
+                    {tx('Estado atual:', 'Current status:')}{' '}
+                    <strong>
+                      {employee.forcePasswordChange
+                        ? tx('Exigida', 'Required')
+                        : tx('Não exigida', 'Not required')}
+                    </strong>
                   </p>
                 </div>
                 <button
@@ -859,7 +947,9 @@ export function EmployeeAccessModal({
                   onClick={() => void handleToggleForcePasswordChange()}
                   className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-60"
                 >
-                  {employee.forcePasswordChange ? 'Remover exigência' : 'Exigir no próximo login'}
+                  {employee.forcePasswordChange
+                    ? tx('Remover exigência', 'Remove requirement')
+                    : tx('Exigir no próximo login', 'Require on next login')}
                 </button>
               </div>
             )}
@@ -870,7 +960,7 @@ export function EmployeeAccessModal({
                 <div className="flex items-center gap-2">
                   <KeyRound className="h-4 w-4 text-indigo-600" />
                   <p className="text-xs font-bold text-slate-900">
-                    Recuperar palavra-passe e utilizador
+                    {tx('Recuperar palavra-passe e utilizador', 'Recover password and username')}
                   </p>
                 </div>
                 <button
@@ -884,15 +974,18 @@ export function EmployeeAccessModal({
                   }}
                   className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
                 >
-                  {showPasswordRecovery ? 'Ocultar opções' : 'Criar nova senha / utilizador'}
+                  {showPasswordRecovery
+                    ? tx('Ocultar opções', 'Hide options')
+                    : tx('Criar nova senha / utilizador', 'Create new password / username')}
                 </button>
               </div>
 
               {!showPasswordRecovery ? (
                 <p className="mt-1.5 text-[11px] text-slate-600">
-                  Caso o colaborador esqueça os dados de acesso, o administrador pode emitir
-                  imediatamente uma nova palavra-passe e/ou alterar o nome de utilizador, sem
-                  depender da senha antiga.
+                  {tx(
+                    'Caso o colaborador esqueça os dados de acesso, o administrador pode emitir imediatamente uma nova palavra-passe e/ou alterar o nome de utilizador, sem depender da senha antiga.',
+                    'If the employee forgets their credentials, the administrator can immediately issue a new password and/or change the username without relying on the old password.'
+                  )}
                 </p>
               ) : (
                 <form
@@ -910,8 +1003,17 @@ export function EmployeeAccessModal({
                           className="mt-0.5 text-indigo-600"
                         />
                         <span>
-                          <strong>Atualizar palavra-passe e/ou utilizador</strong> — usa
-                          automaticamente a senha temporária conhecida e mantém o mesmo ID de conta.
+                          <strong>
+                            {tx(
+                              'Atualizar palavra-passe e/ou utilizador',
+                              'Update password and/or username'
+                            )}
+                          </strong>{' '}
+                          —{' '}
+                          {tx(
+                            'usa automaticamente a senha temporária conhecida e mantém o mesmo ID de conta.',
+                            'automatically uses the known temporary password and keeps the same account ID.'
+                          )}
                         </span>
                       </label>
                     )}
@@ -925,9 +1027,17 @@ export function EmployeeAccessModal({
                         className="mt-0.5 text-indigo-600"
                       />
                       <span>
-                        <strong>Criar nova palavra-passe e/ou utilizador agora</strong> — ideal em
-                        recuperação quando a senha antiga foi esquecida (preserva toda a ficha e
-                        registos da empresa).
+                        <strong>
+                          {tx(
+                            'Criar nova palavra-passe e/ou utilizador agora',
+                            'Create new password and/or username now'
+                          )}
+                        </strong>{' '}
+                        —{' '}
+                        {tx(
+                          'ideal em recuperação quando a senha antiga foi esquecida (preserva toda a ficha e registos da empresa).',
+                          'ideal for recovery when the old password was forgotten (preserves the entire profile and company records).'
+                        )}
                       </span>
                     </label>
 
@@ -941,8 +1051,17 @@ export function EmployeeAccessModal({
                           className="mt-0.5 text-indigo-600"
                         />
                         <span>
-                          <strong>Atualizar informando a palavra-passe atual</strong> — mantém o
-                          mesmo ID de acesso se o colaborador souber a senha atual.
+                          <strong>
+                            {tx(
+                              'Atualizar informando a palavra-passe atual',
+                              'Update using current password'
+                            )}
+                          </strong>{' '}
+                          —{' '}
+                          {tx(
+                            'mantém o mesmo ID de acesso se o colaborador souber a senha atual.',
+                            'keeps the same access ID if the employee knows their current password.'
+                          )}
                         </span>
                       </label>
                     )}
@@ -957,8 +1076,14 @@ export function EmployeeAccessModal({
                           className="mt-0.5 text-indigo-600"
                         />
                         <span>
-                          <strong>Exigir troca no próximo login</strong> — o colaborador escolhe uma
-                          nova palavra-passe ao entrar.
+                          <strong>
+                            {tx('Exigir troca no próximo login', 'Require change on next login')}
+                          </strong>{' '}
+                          —{' '}
+                          {tx(
+                            'o colaborador escolhe uma nova palavra-passe ao entrar.',
+                            'the employee chooses a new password when signing in.'
+                          )}
                         </span>
                       </label>
                     )}
@@ -973,7 +1098,10 @@ export function EmployeeAccessModal({
                           className="mt-0.5 text-indigo-600"
                         />
                         <span>
-                          <strong>Enviar e-mail de reposição</strong> para {employee.email}.
+                          <strong>
+                            {tx('Enviar e-mail de reposição', 'Send reset email')}
+                          </strong>{' '}
+                          {tx('para', 'to')} {employee.email}.
                         </span>
                       </label>
                     )}
@@ -983,7 +1111,7 @@ export function EmployeeAccessModal({
                     <div className="space-y-2.5 pt-1">
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-[11px] font-semibold text-indigo-900">
-                          Novas credenciais de acesso
+                          {tx('Novas credenciais de acesso', 'New access credentials')}
                         </p>
                         <button
                           type="button"
@@ -991,19 +1119,20 @@ export function EmployeeAccessModal({
                           className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
                         >
                           <Wand2 className="h-3 w-3" />
-                          <span>Gerar palavra-passe segura</span>
+                          <span>{tx('Gerar palavra-passe segura', 'Generate secure password')}</span>
                         </button>
                       </div>
 
                       <div>
                         <label className="text-[11px] font-semibold text-slate-700">
-                          Nome de utilizador (@) <span className="text-rose-600">*</span>
+                          {tx('Nome de utilizador (@)', 'Username (@)')}{' '}
+                          <span className="text-rose-600">*</span>
                         </label>
                         <input
                           required
                           value={recoveryUsername}
                           onChange={(e) => setRecoveryUsername(e.target.value.toLowerCase())}
-                          placeholder="ex.: joao.silva"
+                          placeholder={tx('ex.: joao.silva', 'e.g. john.smith')}
                           className={`mt-1 w-full rounded-lg border bg-white px-3 py-1.5 font-mono text-xs outline-none focus:border-indigo-500 ${
                             recoveryUsernameFormatOk ? 'border-slate-200' : 'border-rose-300'
                           }`}
@@ -1013,15 +1142,17 @@ export function EmployeeAccessModal({
                             recoveryUsernameFormatOk ? 'text-slate-500' : 'text-rose-600'
                           }`}
                         >
-                          Mantenha o mesmo utilizador ou altere caso o colaborador também o tenha
-                          esquecido.
+                          {tx(
+                            'Mantenha o mesmo utilizador ou altere caso o colaborador também o tenha esquecido.',
+                            'Keep the same username or change it if the employee forgot it too.'
+                          )}
                         </p>
                       </div>
 
                       {resetMode === 'WITH_CURRENT_PASSWORD' && !hasStoredTemporaryPassword && (
                         <div>
                           <label className="text-[11px] font-semibold text-slate-700">
-                            Palavra-passe atual
+                            {tx('Palavra-passe atual', 'Current password')}
                           </label>
                           <input
                             type="password"
@@ -1035,15 +1166,18 @@ export function EmployeeAccessModal({
 
                       {resetMode === 'WITH_CURRENT_PASSWORD' && hasStoredTemporaryPassword && (
                         <p className="rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-800">
-                          A usar automaticamente a palavra-passe temporária atual para validar a
-                          alteração.
+                          {tx(
+                            'A usar automaticamente a palavra-passe temporária atual para validar a alteração.',
+                            'Automatically using the current temporary password to validate the change.'
+                          )}
                         </p>
                       )}
 
                       <div className="grid gap-2.5 sm:grid-cols-2">
                         <div>
                           <label className="text-[11px] font-semibold text-slate-700">
-                            Nova palavra-passe (mín. 6) <span className="text-rose-600">*</span>
+                            {tx('Nova palavra-passe (mín. 6)', 'New password (min. 6)')}{' '}
+                            <span className="text-rose-600">*</span>
                           </label>
                           <div className="relative mt-1">
                             <input
@@ -1059,8 +1193,8 @@ export function EmployeeAccessModal({
                               onClick={() => setShowRecoveryPassword((prev) => !prev)}
                               aria-label={
                                 showRecoveryPassword
-                                  ? 'Ocultar palavra-passe'
-                                  : 'Mostrar palavra-passe'
+                                  ? tx('Ocultar palavra-passe', 'Hide password')
+                                  : tx('Mostrar palavra-passe', 'Show password')
                               }
                               className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                             >
@@ -1074,7 +1208,8 @@ export function EmployeeAccessModal({
                         </div>
                         <div>
                           <label className="text-[11px] font-semibold text-slate-700">
-                            Confirmar nova palavra-passe <span className="text-rose-600">*</span>
+                            {tx('Confirmar nova palavra-passe', 'Confirm new password')}{' '}
+                            <span className="text-rose-600">*</span>
                           </label>
                           <input
                             type={showRecoveryPassword ? 'text' : 'password'}
@@ -1094,7 +1229,12 @@ export function EmployeeAccessModal({
                           onChange={(e) => setResetForceChange(e.target.checked)}
                           className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
                         />
-                        <span>Exigir alteração para nova palavra-passe no primeiro login</span>
+                        <span>
+                          {tx(
+                            'Exigir alteração para nova palavra-passe no primeiro login',
+                            'Require change to new password on first login'
+                          )}
+                        </span>
                       </label>
                     </div>
                   )}
@@ -1105,7 +1245,7 @@ export function EmployeeAccessModal({
                       onClick={() => setShowPasswordRecovery(false)}
                       className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600"
                     >
-                      Cancelar
+                      {tx('Cancelar', 'Cancel')}
                     </button>
                     <button
                       type="submit"
@@ -1115,8 +1255,8 @@ export function EmployeeAccessModal({
                       {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                       <span>
                         {resetMode === 'REISSUE_CREDENTIALS'
-                          ? 'Criar novas credenciais'
-                          : 'Confirmar recuperação'}
+                          ? tx('Criar novas credenciais', 'Create new credentials')
+                          : tx('Confirmar recuperação', 'Confirm recovery')}
                       </span>
                     </button>
                   </div>
@@ -1129,9 +1269,14 @@ export function EmployeeAccessModal({
               {!confirmDeleteOpen ? (
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <p className="text-xs font-bold text-rose-900">Excluir acesso ao aplicativo</p>
+                    <p className="text-xs font-bold text-rose-900">
+                      {tx('Excluir acesso ao aplicativo', 'Delete app access')}
+                    </p>
                     <p className="mt-0.5 text-[11px] text-rose-800/80">
-                      Revoga as credenciais de login sem apagar o funcionário nem o seu histórico.
+                      {tx(
+                        'Revoga as credenciais de login sem apagar o funcionário nem o seu histórico.',
+                        'Revokes login credentials without deleting the employee or their history.'
+                      )}
                     </p>
                   </div>
                   <button
@@ -1141,7 +1286,7 @@ export function EmployeeAccessModal({
                     className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-white px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    <span>Excluir acesso</span>
+                    <span>{tx('Excluir acesso', 'Delete access')}</span>
                   </button>
                 </div>
               ) : (
@@ -1150,16 +1295,23 @@ export function EmployeeAccessModal({
                     <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
                     <div>
                       <p className="font-bold">
-                        Confirmar exclusão do acesso de {employee.fullName}?
+                        {tx(
+                          'Confirmar exclusão do acesso de {{name}}?',
+                          'Confirm deleting access for {{name}}?',
+                          { name: employee.fullName }
+                        )}
                       </p>
                       <p className="mt-1 text-[11px] leading-relaxed text-rose-800">
-                        O utilizador <span className="font-mono">@{employee.username}</span> deixará
-                        de poder iniciar sessão imediatamente e qualquer sessão ativa será
-                        terminada.{' '}
+                        {tx(
+                          'O utilizador @{{username}} deixará de poder iniciar sessão imediatamente e qualquer sessão ativa será terminada.',
+                          'User @{{username}} will immediately lose sign-in access and any active session will be terminated.',
+                          { username: employee.username ?? '—' }
+                        )}{' '}
                         <strong>
-                          A ficha do funcionário, registos de ponto, espelhos, assinaturas,
-                          ocorrências, transferências de obra e histórico salarial serão 100%
-                          preservados.
+                          {tx(
+                            'A ficha do funcionário, registos de ponto, espelhos, assinaturas, ocorrências, transferências de obra e histórico salarial serão 100% preservados.',
+                            'The employee profile, time entries, timesheets, signatures, occurrences, site transfers, and salary history will be 100% preserved.'
+                          )}
                         </strong>
                       </p>
                     </div>
@@ -1171,7 +1323,7 @@ export function EmployeeAccessModal({
                       onClick={() => setConfirmDeleteOpen(false)}
                       className="rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700"
                     >
-                      Cancelar
+                      {tx('Cancelar', 'Cancel')}
                     </button>
                     <button
                       type="button"
@@ -1180,7 +1332,7 @@ export function EmployeeAccessModal({
                       className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
                     >
                       {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                      <span>Confirmar exclusão do acesso</span>
+                      <span>{tx('Confirmar exclusão do acesso', 'Confirm access deletion')}</span>
                     </button>
                   </div>
                 </div>
@@ -1192,14 +1344,19 @@ export function EmployeeAccessModal({
         <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-4">
           <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-500">
             <ShieldCheck className="h-3.5 w-3.5 text-indigo-600" />
-            <span>Todas as alterações de acesso ficam registadas na auditoria.</span>
+            <span>
+              {tx(
+                'Todas as alterações de acesso ficam registadas na auditoria.',
+                'All access changes are recorded in the audit log.'
+              )}
+            </span>
           </span>
           <button
             type="button"
             onClick={onClose}
             className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
-            Fechar
+            {tx('Fechar', 'Close')}
           </button>
         </div>
       </div>

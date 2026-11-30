@@ -2,13 +2,16 @@ import React, { useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { AlertCircle, Eye, EyeOff, Loader2, Lock, Mail } from 'lucide-react';
 import { BrandHeroLockup, Logo } from '../../components/common/Logo';
+import { UserLanguageCorner } from '../../components/common/UserLanguageCorner';
 import { PWAInstallButton } from '../../components/pwa/PWAInstallButton';
 import { getHomePathForRole } from '../../components/routing/ProtectedRoute';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { mapFirebaseAuthError } from '../../utils/firebaseAuthErrors';
 
 export function LoginPage() {
   const { profile, loading, authError, loginWithGoogle, loginWithIdentifier } = useAuth();
+  const { language, t, tx } = useLanguage();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -26,7 +29,7 @@ export function LoginPage() {
     try {
       await loginWithGoogle();
     } catch (err) {
-      setErrorMessage(mapFirebaseAuthError(err, 'LOGIN'));
+      setErrorMessage(mapFirebaseAuthError(err, 'LOGIN', language));
     } finally {
       setGoogleSubmitting(false);
     }
@@ -39,7 +42,7 @@ export function LoginPage() {
     try {
       await loginWithIdentifier(identifier, password);
     } catch (err) {
-      setErrorMessage(mapFirebaseAuthError(err, 'LOGIN'));
+      setErrorMessage(mapFirebaseAuthError(err, 'LOGIN', language));
     } finally {
       setSubmitting(false);
     }
@@ -87,21 +90,27 @@ export function LoginPage() {
             Portugal · Europe/Lisbon · EUR (€)
           </p>
           <h1 className="mt-3 text-3xl font-bold leading-tight tracking-tight text-white [text-wrap:balance]">
-            Registe o seu ponto com segurança e precisão.
+            {tx(
+              'Registe o seu ponto com segurança e precisão.',
+              'Clock in safely and accurately every shift.'
+            )}
           </h1>
           <p className="mt-3 text-sm leading-relaxed text-sky-100/80">
-            Plataforma multiempresa com marcação GPS de alta precisão, registos imutáveis e
-            aplicação PWA instalável para equipas e obras.
+            {tx(
+              'Plataforma multiempresa com marcação GPS de alta precisão, registos imutáveis e aplicação PWA instalável para equipas e obras.',
+              'Multi-company platform with high-accuracy GPS clock-in, immutable time logs, and an installable PWA for teams and field sites.'
+            )}
           </p>
         </div>
 
         <p className="relative z-10 text-xs text-sky-200/70">
-          © {new Date().getFullYear()} LT7 Ponto Digital · Gestão de Jornada Laboral
+          © {new Date().getFullYear()} {t('app.name')} ·{' '}
+          {tx('Gestão de Jornada Laboral', 'Workforce Time Management')}
         </p>
       </div>
 
       {/* Área de autenticação */}
-      <div className="flex flex-1 flex-col items-center justify-center px-safe py-6 pt-safe pb-safe sm:p-10">
+      <div className="flex flex-1 flex-col items-center justify-center px-safe py-6 pt-safe pb-16 sm:p-10">
         <div className="w-full max-w-md">
           {/* Cabeçalho da marca para dispositivos móveis e tablets retrato */}
           <div
@@ -116,9 +125,14 @@ export function LoginPage() {
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-8">
-            <h2 className="text-2xl font-bold tracking-tight text-slate-900">Iniciar sessão</h2>
+            <h2 className="text-2xl font-bold tracking-tight text-slate-900">
+              {tx('Iniciar sessão', 'Sign in')}
+            </h2>
             <p className="mt-1.5 text-sm text-slate-500">
-              Aceda ao painel LT7 Ponto Digital ou ao portal do colaborador.
+              {tx(
+                'Aceda ao painel LT7 Ponto Digital ou ao portal do colaborador.',
+                'Access the LT7 management panel or the employee portal.'
+              )}
             </p>
 
             {(errorMessage || authError) && (
@@ -156,13 +170,16 @@ export function LoginPage() {
                   />
                 </svg>
               )}
-              <span>Continuar com Google</span>
+              <span>{t('auth.login.googleSubmit')}</span>
             </button>
 
             <div className="my-5 flex items-center gap-3">
               <div className="h-px flex-1 bg-slate-200" />
               <span className="text-xs font-medium text-slate-400">
-                ou com nome de utilizador e palavra-passe
+                {tx(
+                  'ou com nome de utilizador e palavra-passe',
+                  'or with username and password'
+                )}
               </span>
               <div className="h-px flex-1 bg-slate-200" />
             </div>
@@ -170,7 +187,7 @@ export function LoginPage() {
             <form onSubmit={handleIdentifierSubmit} className="space-y-4">
               <div>
                 <label htmlFor="email" className="block text-sm font-medium text-slate-700">
-                  Nome de utilizador (ou e-mail)
+                  {t('auth.login.identifierLabel')}
                 </label>
                 <div className="relative mt-1.5">
                   <Mail className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
@@ -181,25 +198,28 @@ export function LoginPage() {
                     autoComplete="username"
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="ex.: joao.silva"
+                    placeholder={t('auth.login.identifierPlaceholder')}
                     className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-3.5 text-sm text-slate-900 outline-none transition focus:border-sky-600 focus:ring-2 focus:ring-sky-500/20"
                   />
                 </div>
                 <p className="mt-1 text-[11px] text-slate-400">
-                  Colaboradores entram diretamente com o nome de utilizador definido pela empresa.
+                  {tx(
+                    'Colaboradores entram diretamente com o nome de utilizador definido pela empresa.',
+                    'Employees sign in directly with the username defined by their company.'
+                  )}
                 </p>
               </div>
 
               <div>
                 <div className="flex items-center justify-between">
                   <label htmlFor="password" className="block text-sm font-medium text-slate-700">
-                    Palavra-passe
+                    {t('auth.login.passwordLabel')}
                   </label>
                   <Link
                     to="/recuperar-palavra-passe"
                     className="text-xs font-semibold text-sky-700 hover:text-sky-800"
                   >
-                    Esqueceu-se da palavra-passe?
+                    {t('auth.login.forgotPassword')}
                   </Link>
                 </div>
                 <div className="relative mt-1.5">
@@ -217,7 +237,7 @@ export function LoginPage() {
                   <button
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label="Mostrar ou ocultar palavra-passe"
+                    aria-label={tx('Mostrar ou ocultar palavra-passe', 'Show or hide password')}
                     className="absolute right-2.5 top-2 flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:text-slate-700"
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -231,12 +251,14 @@ export function LoginPage() {
                 className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#062463] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#0B3B8C] disabled:opacity-60"
               >
                 {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                <span>{submitting ? 'A iniciar sessão...' : 'Entrar na conta'}</span>
+                <span>{submitting ? t('auth.login.submitting') : t('auth.login.submit')}</span>
               </button>
             </form>
           </div>
         </div>
       </div>
+
+      <UserLanguageCorner />
     </div>
   );
 }

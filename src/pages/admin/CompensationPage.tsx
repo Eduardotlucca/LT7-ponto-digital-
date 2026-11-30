@@ -13,6 +13,7 @@ import { getCurrentLisbonDateKey } from '../../../shared/workdayEngine';
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { applyCompensationRateUpdate } from '../../services/compensation';
 import {
   CompensationChangeScope,
@@ -26,6 +27,7 @@ import { formatCurrencyEUR, formatDateTimePT } from '../../utils/formatters';
 
 export function CompensationPage() {
   const { profile, company } = useAuth();
+  const { language, tx } = useLanguage();
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
   const [ratesHistory, setRatesHistory] = useState<CompensationRateRecord[]>([]);
@@ -153,15 +155,30 @@ export function CompensationPage() {
     const parsedNormal = Number(normalRateInput.replace(',', '.'));
     const parsedOvertime = Number(overtimeRateInput.replace(',', '.'));
     if (!Number.isFinite(parsedNormal) || parsedNormal < 0 || parsedNormal > 5000) {
-      setErrorMsg('Indique um valor de hora normal válido entre 0,00 € e 5 000,00 €.');
+      setErrorMsg(
+        tx(
+          'Indique um valor de hora normal válido entre 0,00 € e 5 000,00 €.',
+          'Enter a valid regular hourly rate between €0.00 and €5,000.00.'
+        )
+      );
       return;
     }
     if (!Number.isFinite(parsedOvertime) || parsedOvertime < 0 || parsedOvertime > 5000) {
-      setErrorMsg('Indique um valor de hora extra válido entre 0,00 € e 5 000,00 €.');
+      setErrorMsg(
+        tx(
+          'Indique um valor de hora extra válido entre 0,00 € e 5 000,00 €.',
+          'Enter a valid overtime hourly rate between €0.00 and €5,000.00.'
+        )
+      );
       return;
     }
     if (targetEmployees.length === 0) {
-      setErrorMsg('Selecione pelo menos um colaborador abrangido pela alteração.');
+      setErrorMsg(
+        tx(
+          'Selecione pelo menos um colaborador abrangido pela alteração.',
+          'Select at least one employee affected by this change.'
+        )
+      );
       return;
     }
 
@@ -204,13 +221,19 @@ export function CompensationPage() {
       });
 
       setSuccessMsg(
-        `Remuneração atualizada para ${updatedCount} colaborador(es) com validade a partir de ${effectiveFromDate}. Os períodos anteriores permanecem inalterados.`
+        tx(
+          'Remuneração atualizada para {count} colaborador(es) com validade a partir de {date}. Os períodos anteriores permanecem inalterados.',
+          'Compensation updated for {count} employee(s) effective from {date}. Previous periods remain unchanged.',
+          { count: updatedCount, date: effectiveFromDate }
+        )
       );
       setReason('');
       await loadData();
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Não foi possível guardar a alteração salarial.'
+        err instanceof Error
+          ? err.message
+          : tx('Não foi possível guardar a alteração salarial.', 'Could not save salary change.')
       );
     } finally {
       setSubmitting(false);
@@ -226,20 +249,42 @@ export function CompensationPage() {
   const companyNormalDefault = company?.normalHourlyRateEur ?? 8.5;
   const companyOvertimeDefault = company?.overtimeHourlyRateEur ?? 12.75;
 
+  const formatScopeLabel = (s: CompensationChangeScope) => {
+    switch (s) {
+      case 'INDIVIDUAL':
+        return tx('Individual', 'Individual');
+      case 'LOTE':
+        return tx('Lote', 'Batch');
+      case 'GRUPO':
+        return tx('Grupo', 'Group');
+      case 'OBRA':
+        return tx('Obra', 'Site');
+      default:
+        return s;
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Remunerações por hora"
-        subtitle="Gestão de valor da hora normal e hora extra por funcionário, em lote, por grupo ou por obra, com histórico imutável."
+        title={tx('Remunerações por hora', 'Hourly compensation')}
+        subtitle={tx(
+          'Gestão de valor da hora normal e hora extra por funcionário, em lote, por grupo ou por obra, com histórico imutável.',
+          'Manage regular and overtime hourly rates per employee, in batch, by group, or by site, with an immutable history.'
+        )}
       />
 
       <div className="flex items-start gap-2.5 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-xs text-indigo-950">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
         <div>
-          <p className="font-bold">Preservação rigorosa do histórico salarial</p>
+          <p className="font-bold">
+            {tx('Preservação rigorosa do histórico salarial', 'Strict salary history preservation')}
+          </p>
           <p className="mt-0.5 text-indigo-900">
-            Todas as alterações exigem uma data de início de validade. Os dias trabalhados antes
-            dessa data mantêm sempre o valor por hora aplicável à época.
+            {tx(
+              'Todas as alterações exigem uma data de início de validade. Os dias trabalhados antes dessa data mantêm sempre o valor por hora aplicável à época.',
+              'All changes require an effective start date. Days worked before that date always keep the hourly rate applicable at that time.'
+            )}
           </p>
         </div>
       </div>
@@ -252,7 +297,7 @@ export function CompensationPage() {
         <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
           <Euro className="h-4 w-4 text-indigo-600" />
           <h2 className="text-sm font-bold text-slate-900">
-            Aplicar novo valor hora (Remuneração)
+            {tx('Aplicar novo valor hora (Remuneração)', 'Apply new hourly rate (Compensation)')}
           </h2>
         </div>
 
@@ -271,14 +316,16 @@ export function CompensationPage() {
         )}
 
         <div>
-          <p className="mb-2 text-xs font-semibold text-slate-700">Modo de aplicação</p>
+          <p className="mb-2 text-xs font-semibold text-slate-700">
+            {tx('Modo de aplicação', 'Application scope')}
+          </p>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {(
               [
-                { id: 'INDIVIDUAL', label: 'Individual' },
-                { id: 'LOTE', label: 'Em lote (seleção)' },
-                { id: 'GRUPO', label: 'Por grupo / equipa' },
-                { id: 'OBRA', label: 'Por obra atribuída' },
+                { id: 'INDIVIDUAL', label: tx('Individual', 'Individual') },
+                { id: 'LOTE', label: tx('Em lote (seleção)', 'Batch (selection)') },
+                { id: 'GRUPO', label: tx('Por grupo / equipa', 'By group / team') },
+                { id: 'OBRA', label: tx('Por obra atribuída', 'By assigned site') },
               ] as const
             ).map((opt) => (
               <button
@@ -308,8 +355,12 @@ export function CompensationPage() {
             <div className="flex items-center justify-between">
               <label className="text-xs font-semibold text-slate-700">
                 {scope === 'INDIVIDUAL'
-                  ? 'Selecione o funcionário'
-                  : `Selecione os funcionários (${selectedEmployeeIds.length} selecionado(s))`}
+                  ? tx('Selecione o funcionário', 'Select employee')
+                  : tx(
+                      'Selecione os funcionários ({count} selecionado(s))',
+                      'Select employees ({count} selected)',
+                      { count: selectedEmployeeIds.length }
+                    )}
               </label>
               {scope === 'LOTE' && activeEmployees.length > 0 && (
                 <button
@@ -324,8 +375,8 @@ export function CompensationPage() {
                   className="text-xs font-semibold text-indigo-600 hover:underline"
                 >
                   {selectedEmployeeIds.length === activeEmployees.length
-                    ? 'Desmarcar todos'
-                    : 'Selecionar todos'}
+                    ? tx('Desmarcar todos', 'Deselect all')
+                    : tx('Selecionar todos', 'Select all')}
                 </button>
               )}
             </div>
@@ -352,7 +403,11 @@ export function CompensationPage() {
                       <span className="truncate">{emp.fullName}</span>
                     </span>
                     <span className="ml-2 shrink-0 font-mono text-[11px] text-slate-500">
-                      {formatCurrencyEUR(emp.normalHourlyRateEur ?? companyNormalDefault)}/h
+                      {formatCurrencyEUR(
+                        emp.normalHourlyRateEur ?? companyNormalDefault,
+                        language
+                      )}
+                      /h
                     </span>
                   </label>
                 );
@@ -364,14 +419,16 @@ export function CompensationPage() {
         {scope === 'GRUPO' && (
           <div>
             <label className="text-xs font-semibold text-slate-700">
-              Grupo / Equipa ou Departamento
+              {tx('Grupo / Equipa ou Departamento', 'Group / Team or Department')}
             </label>
             <select
               value={selectedGroup}
               onChange={(e) => setSelectedGroup(e.target.value)}
               className="mt-1.5 min-h-[42px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500 sm:max-w-md"
             >
-              <option value="">Selecione um grupo ou departamento...</option>
+              <option value="">
+                {tx('Selecione um grupo ou departamento...', 'Select a group or department...')}
+              </option>
               {availableGroups.map((g) => (
                 <option key={g} value={g}>
                   {g}
@@ -380,8 +437,10 @@ export function CompensationPage() {
             </select>
             {availableGroups.length === 0 && (
               <p className="mt-1 text-[11px] text-slate-500">
-                Defina o campo &ldquo;Grupo / Equipa&rdquo; ou &ldquo;Departamento&rdquo; na ficha
-                dos funcionários para filtrar por grupo.
+                {tx(
+                  'Defina o campo “Grupo / Equipa” ou “Departamento” na ficha dos funcionários para filtrar por grupo.',
+                  'Set the “Group / Team” or “Department” field in employee profiles to filter by group.'
+                )}
               </p>
             )}
           </div>
@@ -389,14 +448,16 @@ export function CompensationPage() {
 
         {scope === 'OBRA' && (
           <div>
-            <label className="text-xs font-semibold text-slate-700">Obra atribuída</label>
+            <label className="text-xs font-semibold text-slate-700">
+              {tx('Obra atribuída', 'Assigned site')}
+            </label>
             <select
               value={selectedWorkplaceId}
               onChange={(e) => setSelectedWorkplaceId(e.target.value)}
               className="mt-1.5 min-h-[42px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500 sm:max-w-md"
             >
-              <option value="">Selecione uma obra...</option>
-              <option value="__NO_FIXED__">Sem obra fixa</option>
+              <option value="">{tx('Selecione uma obra...', 'Select a site...')}</option>
+              <option value="__NO_FIXED__">{tx('Sem obra fixa', 'No fixed site')}</option>
               {workplaces.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name}
@@ -410,7 +471,8 @@ export function CompensationPage() {
         <div className="grid gap-4 sm:grid-cols-3">
           <div>
             <label className="text-xs font-semibold text-slate-700">
-              Novo valor hora normal (€/h) <span className="text-rose-600">*</span>
+              {tx('Novo valor hora normal (€/h)', 'New regular hourly rate (€/h)')}{' '}
+              <span className="text-rose-600">*</span>
             </label>
             <input
               required
@@ -425,7 +487,8 @@ export function CompensationPage() {
           </div>
           <div>
             <label className="text-xs font-semibold text-slate-700">
-              Novo valor hora extra (€/h) <span className="text-rose-600">*</span>
+              {tx('Novo valor hora extra (€/h)', 'New overtime hourly rate (€/h)')}{' '}
+              <span className="text-rose-600">*</span>
             </label>
             <input
               required
@@ -440,7 +503,7 @@ export function CompensationPage() {
           </div>
           <div>
             <label className="text-xs font-semibold text-slate-700">
-              Início de validade <span className="text-rose-600">*</span>
+              {tx('Início de validade', 'Effective from')} <span className="text-rose-600">*</span>
             </label>
             <input
               required
@@ -454,21 +517,29 @@ export function CompensationPage() {
 
         <div>
           <label className="text-xs font-semibold text-slate-700">
-            Motivo / Observação <span className="font-normal text-slate-400">(opcional)</span>
+            {tx('Motivo / Observação', 'Reason / Note')}{' '}
+            <span className="font-normal text-slate-400">{tx('(opcional)', '(optional)')}</span>
           </label>
           <input
             maxLength={250}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="Ex.: Atualização salarial anual, promoção para encarregado..."
+            placeholder={tx(
+              'Ex.: Atualização salarial anual, promoção para encarregado...',
+              'E.g. Annual salary review, supervisor promotion...'
+            )}
             className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
           />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
           <p className="text-xs text-slate-600">
-            Abrangência atual:{' '}
-            <strong className="text-slate-900">{targetEmployees.length} funcionário(s)</strong>
+            {tx('Abrangência atual:', 'Current scope:')}{' '}
+            <strong className="text-slate-900">
+              {tx('{count} funcionário(s)', '{count} employee(s)', {
+                count: targetEmployees.length,
+              })}
+            </strong>
           </p>
           <button
             type="submit"
@@ -480,7 +551,11 @@ export function CompensationPage() {
             ) : (
               <CalendarCheck className="h-4 w-4" />
             )}
-            <span>{submitting ? 'A registar alteração...' : 'Aplicar alteração salarial'}</span>
+            <span>
+              {submitting
+                ? tx('A registar alteração...', 'Saving change...')
+                : tx('Aplicar alteração salarial', 'Apply compensation change')}
+            </span>
           </button>
         </div>
       </form>
@@ -489,25 +564,27 @@ export function CompensationPage() {
       <section className="rounded-2xl border border-slate-200 bg-white">
         <div className="border-b border-slate-100 px-5 py-4">
           <h2 className="text-sm font-bold text-slate-900">
-            Remuneração atual dos funcionários ({activeEmployees.length})
+            {tx('Remuneração atual dos funcionários ({count})', 'Current employee rates ({count})', {
+              count: activeEmployees.length,
+            })}
           </h2>
         </div>
         {loading ? (
           <div className="flex items-center gap-2 p-6 text-sm text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-            <span>A carregar tabela remuneratória...</span>
+            <span>{tx('A carregar tabela remuneratória...', 'Loading compensation table...')}</span>
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-100 bg-slate-50/70 font-semibold text-slate-500">
                 <tr>
-                  <th className="px-5 py-3">Funcionário</th>
-                  <th className="px-5 py-3">Grupo / Equipa</th>
-                  <th className="px-5 py-3">Obras atribuídas</th>
-                  <th className="px-5 py-3">Hora normal</th>
-                  <th className="px-5 py-3">Hora extra</th>
-                  <th className="px-5 py-3">Em vigor desde</th>
+                  <th className="px-5 py-3">{tx('Funcionário', 'Employee')}</th>
+                  <th className="px-5 py-3">{tx('Grupo / Equipa', 'Group / Team')}</th>
+                  <th className="px-5 py-3">{tx('Obras atribuídas', 'Assigned sites')}</th>
+                  <th className="px-5 py-3">{tx('Hora normal', 'Regular hour')}</th>
+                  <th className="px-5 py-3">{tx('Hora extra', 'Overtime hour')}</th>
+                  <th className="px-5 py-3">{tx('Em vigor desde', 'Effective since')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -524,16 +601,16 @@ export function CompensationPage() {
                         {emp.employeeGroup || emp.department || '—'}
                       </td>
                       <td className="px-5 py-3 text-slate-600">
-                        {wpNames.length > 0 ? wpNames.join(', ') : 'Sem obra fixa'}
+                        {wpNames.length > 0 ? wpNames.join(', ') : tx('Sem obra fixa', 'No fixed site')}
                       </td>
                       <td className="px-5 py-3 font-mono font-bold text-slate-900 tabular-nums">
-                        {formatCurrencyEUR(normalRate)}/h
+                        {formatCurrencyEUR(normalRate, language)}/h
                       </td>
                       <td className="px-5 py-3 font-mono font-bold text-amber-700 tabular-nums">
-                        {formatCurrencyEUR(overtimeRate)}/h
+                        {formatCurrencyEUR(overtimeRate, language)}/h
                       </td>
                       <td className="px-5 py-3 text-slate-500 tabular-nums">
-                        {emp.rateEffectiveFrom ?? 'Valor padrão empresa'}
+                        {emp.rateEffectiveFrom ?? tx('Valor padrão empresa', 'Company default rate')}
                       </td>
                     </tr>
                   );
@@ -550,17 +627,19 @@ export function CompensationPage() {
           <div className="flex items-center gap-2">
             <History className="h-4 w-4 text-slate-500" />
             <h2 className="text-sm font-bold text-slate-900">
-              Histórico completo de alterações ({filteredHistory.length})
+              {tx('Histórico completo de alterações ({count})', 'Full rate change history ({count})', {
+                count: filteredHistory.length,
+              })}
             </h2>
           </div>
 
           <select
-            aria-label="Filtrar histórico por funcionário"
+            aria-label={tx('Filtrar histórico por funcionário', 'Filter history by employee')}
             value={historyFilterEmp}
             onChange={(e) => setHistoryFilterEmp(e.target.value)}
             className="min-h-[36px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-500"
           >
-            <option value="ALL">Todos os funcionários</option>
+            <option value="ALL">{tx('Todos os funcionários', 'All employees')}</option>
             {employees.map((e) => (
               <option key={e.id} value={e.id}>
                 {e.fullName}
@@ -571,19 +650,22 @@ export function CompensationPage() {
 
         {filteredHistory.length === 0 ? (
           <p className="p-6 text-xs text-slate-500">
-            Ainda não foram registadas alterações salariais históricas nesta empresa.
+            {tx(
+              'Ainda não foram registadas alterações salariais históricas nesta empresa.',
+              'No historical rate changes recorded in this company yet.'
+            )}
           </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-100 bg-slate-50/70 font-semibold text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">Início validade</th>
-                  <th className="px-4 py-3">Funcionário</th>
-                  <th className="px-4 py-3">Anterior → Novo (Normal)</th>
-                  <th className="px-4 py-3">Anterior → Novo (Extra)</th>
-                  <th className="px-4 py-3">Âmbito / Motivo</th>
-                  <th className="px-4 py-3">Responsável</th>
+                  <th className="px-4 py-3">{tx('Início validade', 'Effective from')}</th>
+                  <th className="px-4 py-3">{tx('Funcionário', 'Employee')}</th>
+                  <th className="px-4 py-3">{tx('Anterior → Novo (Normal)', 'Previous → New (Regular)')}</th>
+                  <th className="px-4 py-3">{tx('Anterior → Novo (Extra)', 'Previous → New (Overtime)')}</th>
+                  <th className="px-4 py-3">{tx('Âmbito / Motivo', 'Scope / Reason')}</th>
+                  <th className="px-4 py-3">{tx('Responsável', 'Updated by')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -595,22 +677,24 @@ export function CompensationPage() {
                     <td className="px-4 py-3 font-semibold text-slate-800">{item.employeeName}</td>
                     <td className="px-4 py-3 font-mono tabular-nums">
                       {typeof item.previousNormalRateEur === 'number'
-                        ? `${formatCurrencyEUR(item.previousNormalRateEur)} → `
+                        ? `${formatCurrencyEUR(item.previousNormalRateEur, language)} → `
                         : ''}
                       <strong className="text-slate-900">
-                        {formatCurrencyEUR(item.normalHourlyRateEur)}
+                        {formatCurrencyEUR(item.normalHourlyRateEur, language)}
                       </strong>
                     </td>
                     <td className="px-4 py-3 font-mono tabular-nums">
                       {typeof item.previousOvertimeRateEur === 'number'
-                        ? `${formatCurrencyEUR(item.previousOvertimeRateEur)} → `
+                        ? `${formatCurrencyEUR(item.previousOvertimeRateEur, language)} → `
                         : ''}
                       <strong className="text-amber-700">
-                        {formatCurrencyEUR(item.overtimeHourlyRateEur)}
+                        {formatCurrencyEUR(item.overtimeHourlyRateEur, language)}
                       </strong>
                     </td>
                     <td className="px-4 py-3 text-slate-600">
-                      <span className="font-semibold text-slate-700">{item.scope}</span>
+                      <span className="font-semibold text-slate-700">
+                        {formatScopeLabel(item.scope)}
+                      </span>
                       {item.scopeLabel ? ` · ${item.scopeLabel}` : ''}
                       {item.reason ? (
                         <p className="text-[11px] text-slate-500">{item.reason}</p>
@@ -626,7 +710,8 @@ export function CompensationPage() {
                           {formatDateTimePT(
                             typeof (item.createdAt as { toDate?: () => Date }).toDate === 'function'
                               ? (item.createdAt as { toDate: () => Date }).toDate()
-                              : new Date()
+                              : new Date(),
+                            language
                           )}
                         </p>
                       ) : null}

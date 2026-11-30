@@ -18,6 +18,21 @@ const MONTH_NAMES_PT = [
   'Dezembro',
 ];
 
+const MONTH_NAMES_EN = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
 export type CalendarDayStatusKind = 'HAS_PUNCHES' | 'JUSTIFIED' | 'MISSING' | 'REST_OR_FUTURE';
 
 export interface EmployeeCalendarDayCell {
@@ -44,6 +59,7 @@ export interface EmployeeMonthCalendar {
   month: number; // 1..12
   monthKey: string; // YYYY-MM
   monthLabelPT: string; // e.g. "Novembro de 2026"
+  monthLabelEN: string; // e.g. "November 2026"
   leadingEmptyCells: number; // Monday = 0 .. Sunday = 6
   trailingEmptyCells: number;
   days: EmployeeCalendarDayCell[];
@@ -83,10 +99,10 @@ export function shiftMonthKey(monthKey: string, deltaMonths: number): string {
   return getDeviceMonthKey(shifted);
 }
 
-export function formatDeviceTime24PT(iso: string): string {
+export function formatDeviceTime24PT(iso: string, locale: string = 'pt-PT'): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '--:--:--';
-  return new Intl.DateTimeFormat('pt-PT', {
+  return new Intl.DateTimeFormat(locale, {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
@@ -231,6 +247,7 @@ export function buildEmployeeMonthCalendar(params: {
     month,
     monthKey: `${year}-${String(month).padStart(2, '0')}`,
     monthLabelPT: `${MONTH_NAMES_PT[month - 1] ?? ''} de ${year}`,
+    monthLabelEN: `${MONTH_NAMES_EN[month - 1] ?? ''} ${year}`,
     leadingEmptyCells,
     trailingEmptyCells,
     days,

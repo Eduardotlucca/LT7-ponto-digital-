@@ -13,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { PushSubscriptionRecord } from '../../types/domain';
 import {
   DEFAULT_REMINDER_DAYS,
@@ -35,18 +36,18 @@ interface PushNotificationsPanelProps {
   onStatusChange?: (status: ReminderSyncStatus | null) => void;
 }
 
-const WEEKDAY_OPTIONS: Array<{ code: string; label: string }> = [
-  { code: 'SEG', label: 'Seg' },
-  { code: 'TER', label: 'Ter' },
-  { code: 'QUA', label: 'Qua' },
-  { code: 'QUI', label: 'Qui' },
-  { code: 'SEX', label: 'Sex' },
-  { code: 'SAB', label: 'Sáb' },
-  { code: 'DOM', label: 'Dom' },
-];
-
 export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPanelProps) {
   const { profile, company } = useAuth();
+  const { tx } = useLanguage();
+  const weekdayOptions: Array<{ code: string; label: string }> = [
+    { code: 'SEG', label: tx('Seg', 'Mon') },
+    { code: 'TER', label: tx('Ter', 'Tue') },
+    { code: 'QUA', label: tx('Qua', 'Wed') },
+    { code: 'QUI', label: tx('Qui', 'Thu') },
+    { code: 'SEX', label: tx('Sex', 'Fri') },
+    { code: 'SAB', label: tx('Sáb', 'Sat') },
+    { code: 'DOM', label: tx('Dom', 'Sun') },
+  ];
   const [supported] = useState(() => isPushSupported());
   const [permission, setPermission] = useState(() => getNotificationPermission());
   const [subscriptions, setSubscriptions] = useState<PushSubscriptionRecord[]>([]);
@@ -173,12 +174,20 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
       setSubscriptions(subs);
       hydratePreferenceFields(subs, res.endpoint, res.syncStatus);
       setFeedback(
-        'Notificações Push Web ativadas com sucesso. Receberá lembretes diários para bater o ponto.'
+        tx(
+          'Notificações Push Web ativadas com sucesso. Receberá lembretes diários para bater o ponto.',
+          'Web Push notifications enabled successfully. You will receive daily clock-in reminders.'
+        )
       );
     } catch (err) {
       setPermission(getNotificationPermission());
       setErrorMsg(
-        err instanceof Error ? err.message : 'Não foi possível ativar as notificações Push.'
+        err instanceof Error
+          ? err.message
+          : tx(
+              'Não foi possível ativar as notificações Push.',
+              'Could not enable Push notifications.'
+            )
       );
     } finally {
       setEnabling(false);
@@ -206,10 +215,16 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
       }
       const subs = await listMyPushSubscriptions(profile.uid, profile.companyId);
       setSubscriptions(subs);
-      setFeedback(`Notificações desativadas para "${sub.deviceLabel}".`);
+      setFeedback(
+        tx('Notificações desativadas para "{{label}}".', 'Notifications disabled for "{{label}}".', {
+          label: sub.deviceLabel,
+        })
+      );
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Não foi possível remover este dispositivo.'
+        err instanceof Error
+          ? err.message
+          : tx('Não foi possível remover este dispositivo.', 'Could not remove this device.')
       );
     } finally {
       setRemovingId(null);
@@ -252,14 +267,27 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
       setSubscriptions(subs);
       setFeedback(
         dailyReminderEnabled
-          ? `Lembretes diários guardados (${updatedStatus.startTime ?? reminderEntradaTime} / ${updatedStatus.endTime ?? reminderSaidaTime} · Europe/Lisbon).`
-          : 'Lembretes diários automáticos pausados para os seus dispositivos.'
+          ? tx(
+              'Lembretes diários guardados ({{start}} / {{end}} · Europe/Lisbon).',
+              'Daily reminders saved ({{start}} / {{end}} · Europe/Lisbon).',
+              {
+                start: updatedStatus.startTime ?? reminderEntradaTime,
+                end: updatedStatus.endTime ?? reminderSaidaTime,
+              }
+            )
+          : tx(
+              'Lembretes diários automáticos pausados para os seus dispositivos.',
+              'Automatic daily reminders paused for your devices.'
+            )
       );
     } catch (err) {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Não foi possível guardar a configuração de lembretes diários.'
+          : tx(
+              'Não foi possível guardar a configuração de lembretes diários.',
+              'Could not save the daily reminder settings.'
+            )
       );
     } finally {
       setSavingPrefs(false);
@@ -279,15 +307,26 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
       }
       if (res.sentCount > 0) {
         setFeedback(
-          `Notificação de teste enviada para ${res.sentCount} dispositivo(s) ativo(s). Verifique o centro de notificações.`
+          tx(
+            'Notificação de teste enviada para {{count}} dispositivo(s) ativo(s). Verifique o centro de notificações.',
+            'Test notification sent to {{count}} active device(s). Check your notification center.',
+            { count: res.sentCount }
+          )
         );
       } else {
         setErrorMsg(
-          'A subscrição Push deste navegador expirou ou foi revogada. Ative novamente as notificações neste dispositivo.'
+          tx(
+            'A subscrição Push deste navegador expirou ou foi revogada. Ative novamente as notificações neste dispositivo.',
+            'This browser Push subscription expired or was revoked. Enable notifications again on this device.'
+          )
         );
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao enviar notificação Push de teste.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : tx('Erro ao enviar notificação Push de teste.', 'Error sending test Push notification.')
+      );
     } finally {
       setTesting(false);
     }
@@ -302,7 +341,12 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
       {loading ? (
         <div className="flex items-center gap-2.5 text-sm text-slate-500">
           <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-          <span>A verificar estado das notificações Push da PWA...</span>
+          <span>
+            {tx(
+              'A verificar estado das notificações Push da PWA...',
+              'Checking PWA Push notification status...'
+            )}
+          </span>
         </div>
       ) : (
         <div className="space-y-4">
@@ -319,26 +363,65 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
               </div>
               <div className="min-w-0">
                 <h2 className="text-base font-bold text-slate-900">
-                  Lembretes diários de ponto (Web Push VAPID)
+                  {tx(
+                    'Lembretes diários de ponto (Web Push VAPID)',
+                    'Daily clock reminders (Web Push VAPID)'
+                  )}
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
                   {isDeviceActive
-                    ? `Ativas neste dispositivo · ${subscriptions.length} dispositivo(s) registado(s)`
+                    ? tx(
+                        'Ativas neste dispositivo · {{count}} dispositivo(s) registado(s)',
+                        'Active on this device · {{count}} registered device(s)',
+                        { count: subscriptions.length }
+                      )
                     : permission === 'denied'
-                      ? 'Notificações bloqueadas nas definições do navegador.'
-                      : 'Ative para receber lembretes diários automáticos de Entrada e Saída.'}
+                      ? tx(
+                          'Notificações bloqueadas nas definições do navegador.',
+                          'Notifications blocked in browser settings.'
+                        )
+                      : tx(
+                          'Ative para receber lembretes diários automáticos de Entrada e Saída.',
+                          'Enable to receive automatic daily Clock In and Clock Out reminders.'
+                        )}
                 </p>
                 {syncStatus && (
                   <p className="mt-1 text-xs font-medium text-slate-600 tabular-nums">
                     {!syncStatus.vapidConfigured
-                      ? 'Serviço Web Push VAPID temporariamente indisponível no servidor.'
+                      ? tx(
+                          'Serviço Web Push VAPID temporariamente indisponível no servidor.',
+                          'Web Push VAPID service temporarily unavailable on server.'
+                        )
                       : !syncStatus.enabled
-                        ? 'Os lembretes automáticos estão desativados nas configurações da empresa.'
+                        ? tx(
+                            'Os lembretes automáticos estão desativados nas configurações da empresa.',
+                            'Automatic reminders are disabled in company settings.'
+                          )
                         : !syncStatus.dailyReminderEnabled
-                          ? 'Lembretes diários pausados nas suas preferências pessoais.'
+                          ? tx(
+                              'Lembretes diários pausados nas suas preferências pessoais.',
+                              'Daily reminders paused in your personal preferences.'
+                            )
                           : syncStatus.reminderMode === 'SHIFT_SCHEDULE' && syncStatus.scheduleName
-                            ? `Turno associado: ${syncStatus.scheduleName} (${syncStatus.startTime} — ${syncStatus.endTime}) · Lembrete após ${syncStatus.graceMinutes} min`
-                            : `Lembretes diários configurados: Entrada às ${syncStatus.startTime ?? '09:00'} · Saída às ${syncStatus.endTime ?? '18:00'} (${syncStatus.workDays.join(', ')})`}
+                            ? tx(
+                                'Turno associado: {{name}} ({{start}} — {{end}}) · Lembrete após {{grace}} min',
+                                'Assigned shift: {{name}} ({{start}} — {{end}}) · Reminder after {{grace}} min',
+                                {
+                                  name: syncStatus.scheduleName,
+                                  start: syncStatus.startTime ?? '',
+                                  end: syncStatus.endTime ?? '',
+                                  grace: syncStatus.graceMinutes,
+                                }
+                              )
+                            : tx(
+                                'Lembretes diários configurados: Entrada às {{start}} · Saída às {{end}} ({{days}})',
+                                'Daily reminders set: Clock In at {{start}} · Clock Out at {{end}} ({{days}})',
+                                {
+                                  start: syncStatus.startTime ?? '09:00',
+                                  end: syncStatus.endTime ?? '18:00',
+                                  days: syncStatus.workDays.join(', '),
+                                }
+                              )}
                   </p>
                 )}
               </div>
@@ -358,7 +441,7 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                     ) : (
                       <Send className="h-4 w-4 text-indigo-600" />
                     )}
-                    <span>Enviar teste</span>
+                    <span>{tx('Enviar teste', 'Send test')}</span>
                   </button>
                   <button
                     type="button"
@@ -366,8 +449,10 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                     className="inline-flex min-h-[44px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
                   >
                     {showDevices
-                      ? 'Ocultar dispositivos'
-                      : `Dispositivos (${subscriptions.length})`}
+                      ? tx('Ocultar dispositivos', 'Hide devices')
+                      : tx('Dispositivos ({{count}})', 'Devices ({{count}})', {
+                          count: subscriptions.length,
+                        })}
                   </button>
                 </>
               )}
@@ -378,16 +463,20 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
             <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
               <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
               <span>
-                Em dispositivos iOS (iPhone/iPad), instale primeiro a PWA através de Partilhar →
-                &ldquo;Adicionar ao ecrã principal&rdquo; para desbloquear notificações Push.
+                {tx(
+                  'Em dispositivos iOS (iPhone/iPad), instale primeiro a PWA através de Partilhar → "Adicionar ao ecrã principal" para desbloquear notificações Push.',
+                  'On iOS devices (iPhone/iPad), first install the PWA via Share → "Add to Home Screen" to unlock Push notifications.'
+                )}
               </span>
             </div>
           )}
 
           {!supported && !iosInstallNeeded && (
             <p className="text-xs text-slate-500">
-              Este navegador não suporta a API PushManager necessária para receber notificações em
-              segundo plano. Utilize Chrome, Edge, Firefox ou Safari PWA instalada.
+              {tx(
+                'Este navegador não suporta a API PushManager necessária para receber notificações em segundo plano. Utilize Chrome, Edge, Firefox ou Safari PWA instalada.',
+                'This browser does not support the PushManager API required for background notifications. Use Chrome, Edge, Firefox, or an installed Safari PWA.'
+              )}
             </p>
           )}
 
@@ -399,7 +488,7 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                     htmlFor="push-device-label"
                     className="block text-xs font-semibold text-slate-700"
                   >
-                    Nome deste dispositivo
+                    {tx('Nome deste dispositivo', 'Device name')}
                   </label>
                   <input
                     id="push-device-label"
@@ -407,7 +496,7 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                     maxLength={80}
                     value={deviceLabel}
                     onChange={(e) => setDeviceLabel(e.target.value)}
-                    placeholder="Ex.: iPhone · Safari PWA"
+                    placeholder={tx('Ex.: iPhone · Safari PWA', 'e.g. iPhone · Safari PWA')}
                     className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
                   />
                 </div>
@@ -424,10 +513,10 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                   )}
                   <span>
                     {enabling
-                      ? 'A ativar notificações...'
+                      ? tx('A ativar notificações...', 'Enabling notifications...')
                       : permission === 'denied'
-                        ? 'Bloqueadas no navegador'
-                        : 'Ativar notificações Push'}
+                        ? tx('Bloqueadas no navegador', 'Blocked in browser')
+                        : tx('Ativar notificações Push', 'Enable Push notifications')}
                   </span>
                 </button>
               </div>
@@ -444,7 +533,10 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                 <div className="flex items-center gap-2">
                   <Clock className="h-4 w-4 text-indigo-600" />
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                    Horário dos lembretes diários (Europe/Lisbon)
+                    {tx(
+                      'Horário dos lembretes diários (Europe/Lisbon)',
+                      'Daily reminder schedule (Europe/Lisbon)'
+                    )}
                   </h3>
                 </div>
                 <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-800">
@@ -454,7 +546,7 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                     onChange={(e) => setDailyReminderEnabled(e.target.checked)}
                     className="h-4 w-4 rounded border-slate-300 text-indigo-600"
                   />
-                  <span>Receber lembretes diários</span>
+                  <span>{tx('Receber lembretes diários', 'Receive daily reminders')}</span>
                 </label>
               </div>
 
@@ -472,10 +564,16 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                         />
                         <span>
                           <strong className="block text-slate-900">
-                            Seguir horário do turno ({syncStatus.scheduleName})
+                            {tx('Seguir horário do turno ({{name}})', 'Follow shift schedule ({{name}})', {
+                              name: syncStatus.scheduleName ?? '',
+                            })}
                           </strong>
                           <span className="text-slate-500">
-                            Avisa após {syncStatus.graceMinutes} min de atraso em relação ao turno.
+                            {tx(
+                              'Avisa após {{grace}} min de atraso em relação ao turno.',
+                              'Notifies {{grace}} min after the scheduled shift time.',
+                              { grace: syncStatus.graceMinutes }
+                            )}
                           </span>
                         </span>
                       </label>
@@ -489,10 +587,13 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                         />
                         <span>
                           <strong className="block text-slate-900">
-                            Horário diário personalizado
+                            {tx('Horário diário personalizado', 'Custom daily schedule')}
                           </strong>
                           <span className="text-slate-500">
-                            Define horas exatas de aviso para Entrada e Saída.
+                            {tx(
+                              'Define horas exatas de aviso para Entrada e Saída.',
+                              'Set exact reminder times for Clock In and Clock Out.'
+                            )}
                           </span>
                         </span>
                       </label>
@@ -507,7 +608,7 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                             htmlFor="reminder-entrada-time"
                             className="block text-xs font-semibold text-slate-700"
                           >
-                            Hora diária do lembrete de Entrada
+                            {tx('Hora diária do lembrete de Entrada', 'Daily Clock In reminder time')}
                           </label>
                           <input
                             id="reminder-entrada-time"
@@ -523,7 +624,7 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                             htmlFor="reminder-saida-time"
                             className="block text-xs font-semibold text-slate-700"
                           >
-                            Hora diária do lembrete de Saída
+                            {tx('Hora diária do lembrete de Saída', 'Daily Clock Out reminder time')}
                           </label>
                           <input
                             id="reminder-saida-time"
@@ -537,9 +638,11 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                       </div>
 
                       <div>
-                        <p className="text-xs font-semibold text-slate-700">Dias da semana</p>
+                        <p className="text-xs font-semibold text-slate-700">
+                          {tx('Dias da semana', 'Days of the week')}
+                        </p>
                         <div className="mt-1.5 flex flex-wrap gap-1.5">
-                          {WEEKDAY_OPTIONS.map((day) => {
+                          {weekdayOptions.map((day) => {
                             const active = reminderDays.includes(day.code);
                             return (
                               <button
@@ -574,7 +677,7 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                   ) : (
                     <Save className="h-3.5 w-3.5" />
                   )}
-                  <span>Guardar lembrete diário</span>
+                  <span>{tx('Guardar lembrete diário', 'Save daily reminder')}</span>
                 </button>
               </div>
             </form>
@@ -583,7 +686,7 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
           {currentDeviceSub && !showDevices && (
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 text-xs text-slate-600">
               <span>
-                Dispositivo atual:{' '}
+                {tx('Dispositivo atual:', 'Current device:')}{' '}
                 <strong className="text-slate-900">{currentDeviceSub.deviceLabel}</strong>
               </span>
               <button
@@ -597,7 +700,7 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                 ) : (
                   <BellOff className="h-3.5 w-3.5" />
                 )}
-                <span>Desativar neste dispositivo</span>
+                <span>{tx('Desativar neste dispositivo', 'Disable on this device')}</span>
               </button>
             </div>
           )}
@@ -614,10 +717,13 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold text-slate-900">
                         {sub.deviceLabel}
-                        {isThisBrowser ? ' · Este dispositivo' : ''}
+                        {isThisBrowser ? ` · ${tx('Este dispositivo', 'This device')}` : ''}
                       </p>
                       <p className="truncate font-mono text-[11px] text-slate-500">
-                        Subscrição Web Push ativa (VAPID)
+                        {tx(
+                          'Subscrição Web Push ativa (VAPID)',
+                          'Active Web Push subscription (VAPID)'
+                        )}
                       </p>
                     </div>
                     <button
@@ -631,7 +737,7 @@ export function PushNotificationsPanel({ onStatusChange }: PushNotificationsPane
                       ) : (
                         <Trash2 className="h-3.5 w-3.5" />
                       )}
-                      <span>Remover</span>
+                      <span>{tx('Remover', 'Remove')}</span>
                     </button>
                   </div>
                 );

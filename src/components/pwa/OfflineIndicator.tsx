@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { WifiOff } from 'lucide-react';
+import { useLanguage } from '../../contexts/LanguageContext';
 
 export function OfflineIndicator() {
+  const { t } = useLanguage();
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -22,9 +24,9 @@ export function OfflineIndicator() {
   if (isOnline) return null;
 
   return (
-    <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-4 right-4 z-50 flex max-w-sm items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 shadow-md sm:right-auto lg:bottom-4">
+    <div className="fixed bottom-16 left-4 right-4 z-50 flex max-w-sm items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 shadow-md sm:right-auto lg:bottom-4">
       <WifiOff className="h-4 w-4 shrink-0 text-amber-700" />
-      <span>Modo sem ligação — A utilizar dados em cache</span>
+      <span>{t('offline.banner')}</span>
     </div>
   );
 }

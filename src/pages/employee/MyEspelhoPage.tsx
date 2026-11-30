@@ -15,6 +15,8 @@ import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firesto
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
+import { SupportedLanguage, getLocaleForLanguage } from '../../i18n/translations';
 import {
   OccurrenceRecord,
   OperationType,
@@ -31,39 +33,48 @@ import {
 } from '../../utils/employeeCalendar';
 import { formatGpsStatusLabel, formatTimeEntryLabel } from '../../utils/formatters';
 
-const WEEKDAY_HEADERS = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+const WEEKDAY_HEADERS_PT = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+const WEEKDAY_HEADERS_EN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-function formatOccurrenceTypeLabel(type: OccurrenceRecord['type']): string {
+function formatOccurrenceTypeLabel(
+  type: OccurrenceRecord['type'],
+  language: SupportedLanguage
+): string {
+  const en = language === 'en';
   switch (type) {
     case 'FALTA_JUSTIFICADA':
-      return 'Falta justificada';
+      return en ? 'Justified absence' : 'Falta justificada';
     case 'ATRASO':
-      return 'Atraso';
+      return en ? 'Late arrival' : 'Atraso';
     case 'BAIXA_MEDICA':
-      return 'Baixa médica';
+      return en ? 'Medical leave' : 'Baixa médica';
     case 'FERIAS':
-      return 'Férias / Licença';
+      return en ? 'Vacation / Leave' : 'Férias / Licença';
     case 'OUTRO':
-      return 'Outro motivo';
+      return en ? 'Other reason' : 'Outro motivo';
   }
 }
 
-function formatOccurrenceStatusLabel(status: OccurrenceRecord['status']): string {
+function formatOccurrenceStatusLabel(
+  status: OccurrenceRecord['status'],
+  language: SupportedLanguage
+): string {
+  const en = language === 'en';
   switch (status) {
     case 'APROVADA':
-      return 'Aprovada';
+      return en ? 'Approved' : 'Aprovada';
     case 'REJEITADA':
-      return 'Rejeitada';
+      return en ? 'Rejected' : 'Rejeitada';
     case 'PENDENTE':
-      return 'Pendente';
+      return en ? 'Pending' : 'Pendente';
   }
 }
 
-function formatFullDayHeadingPT(dateKey: string): string {
+function formatFullDayHeading(dateKey: string, language: SupportedLanguage): string {
   const [y, m, d] = dateKey.split('-').map(Number);
   if (!y || !m || !d) return dateKey;
   const date = new Date(y, m - 1, d);
-  const formatted = new Intl.DateTimeFormat('pt-PT', {
+  const formatted = new Intl.DateTimeFormat(getLocaleForLanguage(language), {
     weekday: 'long',
     day: 'numeric',
     month: 'long',
@@ -80,6 +91,7 @@ export function MyEspelhoPage() {
     effectiveEmployeeName,
     isImpersonating,
   } = useAuth();
+  const { language, locale, t, tx } = useLanguage();
 
   const [deviceNow, setDeviceNow] = useState<Date>(() => new Date());
   const currentDeviceMonthKey = getDeviceMonthKey(deviceNow);
@@ -96,7 +108,6 @@ export function MyEspelhoPage() {
 
   const isPendingAccount = Boolean(effectiveEmployeeUid?.startsWith('pendente-'));
 
-  // Atualizar conforme a hora e data do aparelho automaticamente
   useEffect(() => {
     const syncDeviceClock = () => {
       const next = new Date();
@@ -168,12 +179,17 @@ export function MyEspelhoPage() {
           : null
       );
     } catch (err) {
-      setLoadError('Não foi possível carregar as marcações do espelho mensal.');
+      setLoadError(
+        tx(
+          'Não foi possível carregar as marcações do espelho mensal.',
+          'Could not load monthly timesheet entries.'
+        )
+      );
       handleFirestoreError(err, OperationType.LIST, 'timeEntries/occurrences');
     } finally {
       setLoading(false);
     }
-  }, [company?.id, effectiveEmployeeRecord?.scheduleId, effectiveEmployeeUid]);
+  }, [company?.id, effectiveEmployeeRecord?.scheduleId, effectiveEmployeeUid, tx]);
 
   useEffect(() => {
     void loadCalendarData();
@@ -216,7 +232,7 @@ export function MyEspelhoPage() {
 
   const deviceClockLabel = useMemo(
     () =>
-      new Intl.DateTimeFormat('pt-PT', {
+      new Intl.DateTimeFormat(locale, {
         day: '2-digit',
         month: '2-digit',
         year: 'numeric',
@@ -224,14 +240,21 @@ export function MyEspelhoPage() {
         minute: '2-digit',
         hour12: false,
       }).format(deviceNow),
-    [deviceNow]
+    [deviceNow, locale]
   );
+
+  const weekdayHeaders = language === 'en' ? WEEKDAY_HEADERS_EN : WEEKDAY_HEADERS_PT;
+  const employeeDisplayName = effectiveEmployeeName || t('employee.defaultName');
 
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Meu espelho de ponto"
-        subtitle={`Calendário mensal de ${effectiveEmployeeName || 'colaborador'} atualizado pela data e hora do aparelho (${deviceClockLabel}).`}
+        title={t('espelho.title')}
+        subtitle={tx(
+          'Calendário mensal de {name} atualizado pela data e hora do aparelho ({clock}).',
+          'Monthly calendar for {name} synced with device date and time ({clock}).',
+          { name: employeeDisplayName, clock: deviceClockLabel }
+        )}
         actions={
           <button
             type="button"
@@ -240,21 +263,26 @@ export function MyEspelhoPage() {
             className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Atualizar</span>
+            <span>{t('app.refresh')}</span>
           </button>
         }
       />
 
       {isImpersonating && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-950">
-          Modo visualização administrativa: consulta das marcações mensais em modo só de leitura.
+          {tx(
+            'Modo visualização administrativa: consulta das marcações mensais em modo só de leitura.',
+            'Administrative view mode: monthly entries are read-only.'
+          )}
         </div>
       )}
 
       {isPendingAccount ? (
         <div className="rounded-2xl border border-indigo-200 bg-indigo-50 p-6 text-sm text-indigo-950">
-          Este funcionário ainda está com acesso pendente de ativação pelo administrador, pelo que
-          não possui marcações apuradas no calendário.
+          {tx(
+            'Este funcionário ainda está com acesso pendente de ativação pelo administrador, pelo que não possui marcações apuradas no calendário.',
+            'This employee account is still pending administrator activation, so there are no entries recorded in the calendar yet.'
+          )}
         </div>
       ) : (
         <>
@@ -271,11 +299,19 @@ export function MyEspelhoPage() {
               <div className="flex items-center gap-2">
                 <Calendar className="h-4 w-4 text-indigo-600" />
                 <div>
-                  <h2 className="text-base font-bold text-slate-900">{calendar.monthLabelPT}</h2>
+                  <h2 className="text-base font-bold text-slate-900">
+                    {language === 'en' ? calendar.monthLabelEN : calendar.monthLabelPT}
+                  </h2>
                   <p className="text-xs text-slate-500 tabular-nums">
-                    {calendar.daysWithPunchesCount} dia(s) com marcação ·{' '}
-                    {calendar.totalPunchesCount} batida(s) · {calendar.asteriskDaysCount} dia(s)
-                    assinalado(s) com *
+                    {tx(
+                      '{days} dia(s) com marcação · {punches} batida(s) · {asterisks} dia(s) assinalado(s) com *',
+                      '{days} day(s) with entries · {punches} punch(es) · {asterisks} day(s) marked with *',
+                      {
+                        days: calendar.daysWithPunchesCount,
+                        punches: calendar.totalPunchesCount,
+                        asterisks: calendar.asteriskDaysCount,
+                      }
+                    )}
                   </p>
                 </div>
               </div>
@@ -283,7 +319,7 @@ export function MyEspelhoPage() {
               <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                 <button
                   type="button"
-                  aria-label="Mês anterior"
+                  aria-label={tx('Mês anterior', 'Previous month')}
                   onClick={() => {
                     setSelectedDayKey(null);
                     setSelectedMonthKey((prev) => shiftMonthKey(prev, -1));
@@ -295,7 +331,7 @@ export function MyEspelhoPage() {
 
                 <input
                   type="month"
-                  aria-label="Selecionar mês do calendário"
+                  aria-label={tx('Selecionar mês do calendário', 'Select calendar month')}
                   value={selectedMonthKey}
                   onChange={(e) => {
                     if (!e.target.value) return;
@@ -307,7 +343,7 @@ export function MyEspelhoPage() {
 
                 <button
                   type="button"
-                  aria-label="Mês seguinte"
+                  aria-label={tx('Mês seguinte', 'Next month')}
                   onClick={() => {
                     setSelectedDayKey(null);
                     setSelectedMonthKey((prev) => shiftMonthKey(prev, 1));
@@ -326,7 +362,7 @@ export function MyEspelhoPage() {
                     }}
                     className="inline-flex min-h-[44px] items-center rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
                   >
-                    Mês atual
+                    {tx('Mês atual', 'Current month')}
                   </button>
                 )}
               </div>
@@ -335,13 +371,13 @@ export function MyEspelhoPage() {
             {loading ? (
               <div className="flex items-center justify-center gap-2 py-14 text-sm text-slate-500">
                 <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-                <span>A carregar calendário mensal...</span>
+                <span>{tx('A carregar calendário mensal...', 'Loading monthly calendar...')}</span>
               </div>
             ) : (
               <>
                 {/* Cabeçalho dos dias da semana */}
                 <div className="mt-4 grid grid-cols-7 gap-1 text-center sm:gap-2">
-                  {WEEKDAY_HEADERS.map((weekday) => (
+                  {weekdayHeaders.map((weekday) => (
                     <div
                       key={weekday}
                       className="py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 sm:text-[11px]"
@@ -380,12 +416,14 @@ export function MyEspelhoPage() {
                     const ariaStatus = [
                       day.dateDisplayPT,
                       day.hasPunches
-                        ? `${day.entries.length} marcação(ões)`
+                        ? tx('{count} marcação(ões)', '{count} punch(es)', {
+                            count: day.entries.length,
+                          })
                         : day.isMissingPunch
-                          ? 'Sem marcação em dia útil'
-                          : 'Sem marcações',
-                      day.hasJustification ? 'Com justificação' : '',
-                      day.showAsterisk ? 'Assinalado com asterisco' : '',
+                          ? tx('Sem marcação em dia útil', 'No punch on scheduled workday')
+                          : tx('Sem marcações', 'No punches'),
+                      day.hasJustification ? tx('Com justificação', 'With justification') : '',
+                      day.showAsterisk ? tx('Assinalado com asterisco', 'Marked with asterisk') : '',
                     ]
                       .filter(Boolean)
                       .join(' · ');
@@ -409,7 +447,10 @@ export function MyEspelhoPage() {
                           </span>
                           {day.showAsterisk && (
                             <span
-                              title="Falta de marcação ou marcação justificada"
+                              title={tx(
+                                'Falta de marcação ou marcação justificada',
+                                'Missing entry or justified day'
+                              )}
                               className="text-sm font-black leading-none text-rose-600 sm:text-base"
                             >
                               *
@@ -420,19 +461,19 @@ export function MyEspelhoPage() {
                         <div className="mt-1 flex w-full items-end justify-between gap-1">
                           {day.hasPunches ? (
                             <span className="truncate text-[10px] font-semibold text-emerald-800 tabular-nums sm:text-[11px]">
-                              {day.entries.length} bat.
+                              {day.entries.length} {tx('bat.', 'ent.')}
                             </span>
                           ) : day.hasJustification ? (
                             <span className="truncate text-[10px] font-semibold text-amber-800 sm:text-[11px]">
-                              Justif.
+                              {tx('Justif.', 'Justif.')}
                             </span>
                           ) : day.isMissingPunch ? (
                             <span className="truncate text-[10px] font-medium text-rose-700 sm:text-[11px]">
-                              Falta
+                              {tx('Falta', 'Missed')}
                             </span>
                           ) : day.isToday ? (
                             <span className="truncate text-[10px] font-semibold text-indigo-700 sm:text-[11px]">
-                              Hoje
+                              {tx('Hoje', 'Today')}
                             </span>
                           ) : (
                             <span className="text-[10px] text-transparent" aria-hidden="true">
@@ -457,18 +498,26 @@ export function MyEspelhoPage() {
                 <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-slate-100 pt-4 text-xs text-slate-600">
                   <span className="inline-flex items-center gap-2">
                     <span className="h-3 w-3 rounded border border-emerald-300 bg-emerald-100" />
-                    <span>Dia com marcação</span>
+                    <span>{tx('Dia com marcação', 'Day with punches')}</span>
                   </span>
                   <span className="inline-flex items-center gap-2">
                     <span className="text-sm font-black leading-none text-rose-600">*</span>
-                    <span>Falta de marcação ou justificação registada</span>
+                    <span>
+                      {tx(
+                        'Falta de marcação ou justificação registada',
+                        'Missing entry or recorded justification'
+                      )}
+                    </span>
                   </span>
                   <span className="inline-flex items-center gap-2">
                     <span className="h-3 w-3 rounded border-2 border-indigo-600 bg-white" />
-                    <span>Dia atual do aparelho</span>
+                    <span>{tx('Dia atual do aparelho', 'Current device day')}</span>
                   </span>
                   <span className="text-slate-400">
-                    Toque num dia para consultar todas as batidas.
+                    {tx(
+                      'Toque num dia para consultar todas as batidas.',
+                      'Tap any day to inspect all punches.'
+                    )}
                   </span>
                 </div>
               </>
@@ -494,18 +543,18 @@ export function MyEspelhoPage() {
             <div className="flex items-start justify-between border-b border-slate-100 pb-4">
               <div>
                 <p className="text-xs font-semibold text-indigo-600">
-                  Batidas do dia · {selectedDayCell.dateDisplayPT}
+                  {tx('Batidas do dia', 'Day punches')} · {selectedDayCell.dateDisplayPT}
                 </p>
                 <h3
                   id="day-punches-dialog-title"
                   className="mt-0.5 text-base font-bold text-slate-900"
                 >
-                  {formatFullDayHeadingPT(selectedDayCell.dateKey)}
+                  {formatFullDayHeading(selectedDayCell.dateKey, language)}
                 </h3>
               </div>
               <button
                 type="button"
-                aria-label="Fechar detalhes do dia"
+                aria-label={tx('Fechar detalhes do dia', 'Close day details')}
                 onClick={() => setSelectedDayKey(null)}
                 className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               >
@@ -518,11 +567,13 @@ export function MyEspelhoPage() {
               <div>
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Marcações registadas ({selectedDayCell.entries.length})
+                    {tx('Marcações registadas ({count})', 'Recorded entries ({count})', {
+                      count: selectedDayCell.entries.length,
+                    })}
                   </h4>
                   {selectedDayCell.hasIncompleteShift && (
                     <span className="text-xs font-semibold text-amber-700">
-                      * Turno sem saída registada
+                      * {tx('Turno sem saída registada', 'Shift without recorded clock-out')}
                     </span>
                   )}
                 </div>
@@ -531,10 +582,14 @@ export function MyEspelhoPage() {
                   <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs text-slate-600">
                     {selectedDayCell.isMissingPunch ? (
                       <p className="font-semibold text-rose-700">
-                        * Sem marcações registadas neste dia previsto de trabalho.
+                        *{' '}
+                        {tx(
+                          'Sem marcações registadas neste dia previsto de trabalho.',
+                          'No punches recorded on this scheduled workday.'
+                        )}
                       </p>
                     ) : (
-                      <p>Sem batidas registadas neste dia.</p>
+                      <p>{tx('Sem batidas registadas neste dia.', 'No punches recorded on this day.')}</p>
                     )}
                   </div>
                 ) : (
@@ -547,7 +602,7 @@ export function MyEspelhoPage() {
                         <div className="min-w-0 space-y-1">
                           <div className="flex items-center gap-1.5 font-bold text-slate-900">
                             <Clock className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
-                            <span>{formatTimeEntryLabel(entry.type)}</span>
+                            <span>{formatTimeEntryLabel(entry.type, language)}</span>
                           </div>
                           {entry.type === 'TRANSFERENCIA_OBRA' && entry.workplaceName ? (
                             <p className="flex items-center gap-1 text-indigo-700">
@@ -566,14 +621,15 @@ export function MyEspelhoPage() {
                                 {formatGpsStatusLabel(
                                   entry.gpsStatus,
                                   entry.workplaceName,
-                                  entry.distanceMeters
+                                  entry.distanceMeters,
+                                  language
                                 )}
                               </span>
                             </p>
                           )}
                         </div>
                         <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">
-                          {formatDeviceTime24PT(entry.recordedAtIso)}
+                          {formatDeviceTime24PT(entry.recordedAtIso, locale)}
                         </span>
                       </li>
                     ))}
@@ -585,17 +641,22 @@ export function MyEspelhoPage() {
               {selectedDayCell.occurrences.length > 0 && (
                 <div>
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    * Marcações / dias justificados ({selectedDayCell.occurrences.length})
+                    *{' '}
+                    {tx(
+                      'Marcações / dias justificados ({count})',
+                      'Justified entries / days ({count})',
+                      { count: selectedDayCell.occurrences.length }
+                    )}
                   </h4>
                   <ul className="mt-2.5 divide-y divide-slate-100 rounded-xl border border-amber-200 bg-amber-50/50">
                     {selectedDayCell.occurrences.map((occ) => (
                       <li key={occ.id} className="space-y-1 px-4 py-3 text-xs">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-bold text-slate-900">
-                            {formatOccurrenceTypeLabel(occ.type)}
+                            {formatOccurrenceTypeLabel(occ.type, language)}
                           </span>
                           <span className="font-semibold text-amber-800">
-                            {formatOccurrenceStatusLabel(occ.status)}
+                            {formatOccurrenceStatusLabel(occ.status, language)}
                           </span>
                         </div>
                         <p className="text-slate-700">{occ.notes}</p>
@@ -612,7 +673,7 @@ export function MyEspelhoPage() {
                 onClick={() => setSelectedDayKey(null)}
                 className="min-h-[44px] rounded-xl bg-slate-900 px-5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
               >
-                Fechar
+                {t('app.close')}
               </button>
             </div>
           </div>

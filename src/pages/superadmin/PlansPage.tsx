@@ -4,12 +4,14 @@ import { collection, doc, getDocs, serverTimestamp, setDoc, updateDoc } from 'fi
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
 import { OperationType, PlanRecord } from '../../types/domain';
 import { formatCurrencyEUR } from '../../utils/formatters';
 
 export function PlansPage() {
   const { profile } = useAuth();
+  const { language, tx } = useLanguage();
   const [plans, setPlans] = useState<PlanRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
@@ -106,8 +108,11 @@ export function PlansPage() {
   return (
     <div>
       <PageHeader
-        title="Planos"
-        subtitle="Gestão de subscrições SaaS e limites operacionais em EUR (€)."
+        title={tx('Planos', 'Plans')}
+        subtitle={tx(
+          'Gestão de subscrições SaaS e limites operacionais em EUR (€).',
+          'SaaS subscription management and operational limits in EUR (€).'
+        )}
         actions={
           <button
             type="button"
@@ -115,7 +120,7 @@ export function PlansPage() {
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
           >
             <Plus className="h-4 w-4" />
-            <span>Novo plano</span>
+            <span>{tx('Novo plano', 'New plan')}</span>
           </button>
         }
       />
@@ -123,7 +128,7 @@ export function PlansPage() {
       {loading ? (
         <div className="flex items-center gap-2 text-sm text-slate-500">
           <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-          <span>A carregar planos...</span>
+          <span>{tx('A carregar planos...', 'Loading plans...')}</span>
         </div>
       ) : (
         <div className="grid gap-4 md:grid-cols-3">
@@ -140,15 +145,20 @@ export function PlansPage() {
                       plan.active ? 'text-emerald-700' : 'text-slate-400'
                     }`}
                   >
-                    {plan.active ? 'Ativo' : 'Inativo'}
+                    {plan.active ? tx('Ativo', 'Active') : tx('Inativo', 'Inactive')}
                   </span>
                 </div>
                 <p className="mt-3 text-3xl font-bold text-slate-900 tabular-nums">
-                  {formatCurrencyEUR(plan.monthlyPriceEur)}
-                  <span className="text-xs font-normal text-slate-500"> / mês</span>
+                  {formatCurrencyEUR(plan.monthlyPriceEur, language)}
+                  <span className="text-xs font-normal text-slate-500">
+                    {' '}
+                    / {tx('mês', 'month')}
+                  </span>
                 </p>
                 <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                  Limite: até {plan.maxEmployees} funcionários
+                  {tx('Limite: até {max} funcionários', 'Limit: up to {max} employees', {
+                    max: plan.maxEmployees,
+                  })}
                 </p>
                 <ul className="mt-4 space-y-2 border-t border-slate-100 pt-4">
                   {plan.features.map((feat) => (
@@ -165,7 +175,7 @@ export function PlansPage() {
                 onClick={() => void togglePlanActive(plan)}
                 className="mt-6 w-full rounded-xl border border-slate-200 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
               >
-                {plan.active ? 'Desativar plano' : 'Ativar plano'}
+                {plan.active ? tx('Desativar plano', 'Deactivate plan') : tx('Ativar plano', 'Activate plan')}
               </button>
             </div>
           ))}
@@ -176,11 +186,13 @@ export function PlansPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-              <h2 className="text-lg font-bold text-slate-900">Criar plano SaaS</h2>
+              <h2 className="text-lg font-bold text-slate-900">
+                {tx('Criar plano SaaS', 'Create SaaS plan')}
+              </h2>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                aria-label="Fechar"
+                aria-label={tx('Fechar', 'Close')}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
               >
                 <X className="h-5 w-5" />
@@ -189,28 +201,34 @@ export function PlansPage() {
 
             <form onSubmit={handleCreate} className="mt-4 space-y-3.5">
               <div>
-                <label className="text-xs font-semibold text-slate-700">Identificador</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Identificador', 'Identifier')}
+                </label>
                 <input
                   required
                   value={form.id}
                   onChange={(e) => setForm({ ...form, id: e.target.value })}
-                  placeholder="ex: escala-plus"
+                  placeholder={tx('ex: escala-plus', 'e.g. scale-plus')}
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono outline-none focus:border-indigo-500"
                 />
               </div>
               <div>
-                <label className="text-xs font-semibold text-slate-700">Nome comercial</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Nome comercial', 'Commercial name')}
+                </label>
                 <input
                   required
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder="Escala Plus"
+                  placeholder={tx('Escala Plus', 'Scale Plus')}
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-semibold text-slate-700">Preço mensal (€)</label>
+                  <label className="text-xs font-semibold text-slate-700">
+                    {tx('Preço mensal (€)', 'Monthly price (€)')}
+                  </label>
                   <input
                     required
                     type="number"
@@ -222,7 +240,9 @@ export function PlansPage() {
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-semibold text-slate-700">Máx. funcionários</label>
+                  <label className="text-xs font-semibold text-slate-700">
+                    {tx('Máx. funcionários', 'Max employees')}
+                  </label>
                   <input
                     required
                     type="number"
@@ -235,7 +255,7 @@ export function PlansPage() {
               </div>
               <div>
                 <label className="text-xs font-semibold text-slate-700">
-                  Funcionalidades (uma por linha)
+                  {tx('Funcionalidades (uma por linha)', 'Features (one per line)')}
                 </label>
                 <textarea
                   rows={3}
@@ -250,14 +270,14 @@ export function PlansPage() {
                   onClick={() => setModalOpen(false)}
                   className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600"
                 >
-                  Cancelar
+                  {tx('Cancelar', 'Cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
                   className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
                 >
-                  {submitting ? 'A guardar...' : 'Guardar plano'}
+                  {submitting ? tx('A guardar...', 'Saving...') : tx('Guardar plano', 'Save plan')}
                 </button>
               </div>
             </form>

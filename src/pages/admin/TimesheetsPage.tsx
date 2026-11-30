@@ -27,6 +27,7 @@ import {
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { apiRequest } from '../../services/api';
 import { recordAuditEntry } from '../../services/audit';
 import { EmployeeRecord, OperationType, TimesheetRecord } from '../../types/domain';
@@ -69,6 +70,7 @@ interface PreparedTimesheetSnapshot {
 
 export function TimesheetsPage() {
   const { profile, company } = useAuth();
+  const { language, tx } = useLanguage();
   const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentLisbonMonthInputValue);
   const [timesheets, setTimesheets] = useState<TimesheetRecord[]>([]);
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
@@ -140,13 +142,16 @@ export function TimesheetsPage() {
       setActionError(
         err instanceof Error
           ? err.message
-          : 'Erro ao executar o motor de cálculo de jornada no servidor.'
+          : tx(
+              'Erro ao executar o motor de cálculo de jornada no servidor.',
+              'Error running the server workday calculation engine.'
+            )
       );
       setCalculation(null);
     } finally {
       setCalculating(false);
     }
-  }, [company, periodLabel, profile?.companyId]);
+  }, [company, periodLabel, profile?.companyId, tx]);
 
   useEffect(() => {
     void loadPersistedRecords();
@@ -188,8 +193,9 @@ export function TimesheetsPage() {
         const persisted = persistedMapForPeriod.get(uid) ?? null;
         return {
           employeeUid: uid,
-          employeeName: summary?.employeeName || emp?.fullName || 'Colaborador',
-          scheduleName: summary?.scheduleName || 'Padrão 8h/dia (Seg–Sex)',
+          employeeName: summary?.employeeName || emp?.fullName || tx('Colaborador', 'Employee'),
+          scheduleName:
+            summary?.scheduleName || tx('Padrão 8h/dia (Seg–Sex)', 'Default 8h/day (Mon–Fri)'),
           daysWorked: summary?.daysWorked ?? 0,
           pausedMinutes: summary?.pausedMinutes ?? 0,
           normalMinutes: summary?.normalMinutes ?? 0,
@@ -204,7 +210,7 @@ export function TimesheetsPage() {
         };
       })
       .sort((a, b) => a.employeeName.localeCompare(b.employeeName, 'pt-PT'));
-  }, [calculation?.employeeSummaries, employees, persistedMapForPeriod]);
+  }, [calculation?.employeeSummaries, employees, persistedMapForPeriod, tx]);
 
   const handlePersistTimesheet = async (
     employeeUid: string,
@@ -284,14 +290,27 @@ export function TimesheetsPage() {
       });
 
       setActionSuccess(
-        `Espelho de ${snapshot.employeeName} (${snapshot.periodLabel}) ${
-          targetStatus === 'FECHADO' ? 'fechado' : 'atualizado'
-        } com validação server-side.`
+        targetStatus === 'FECHADO'
+          ? tx(
+              'Espelho de {name} ({period}) fechado com validação server-side.',
+              'Timesheet for {name} ({period}) closed with server-side validation.',
+              { name: snapshot.employeeName, period: snapshot.periodLabel }
+            )
+          : tx(
+              'Espelho de {name} ({period}) atualizado com validação server-side.',
+              'Timesheet for {name} ({period}) updated with server-side validation.',
+              { name: snapshot.employeeName, period: snapshot.periodLabel }
+            )
       );
       await loadPersistedRecords();
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : 'Erro ao guardar espelho de ponto calculado.'
+        err instanceof Error
+          ? err.message
+          : tx(
+              'Erro ao guardar espelho de ponto calculado.',
+              'Error saving calculated timesheet.'
+            )
       );
     } finally {
       setBusyEmployeeUid(null);
@@ -303,16 +322,32 @@ export function TimesheetsPage() {
     return calculation.dailyBreakdowns.filter((d) => d.employeeUid === detailTarget.employeeUid);
   }, [calculation, detailTarget]);
 
+  const formatTimesheetStatus = (status: TimesheetRecord['status']) => {
+    switch (status) {
+      case 'ABERTO':
+        return tx('ABERTO', 'OPEN');
+      case 'FECHADO':
+        return tx('FECHADO', 'CLOSED');
+      case 'ASSINADO':
+        return tx('ASSINADO', 'SIGNED');
+      default:
+        return status;
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Espelhos de ponto"
-        subtitle="Processamento server-side de entradas, pausas e saídas sobre registos imutáveis com fecho mensal."
+        title={tx('Espelhos de ponto', 'Timesheets')}
+        subtitle={tx(
+          'Processamento server-side de entradas, pausas e saídas sobre registos imutáveis com fecho mensal.',
+          'Server-side processing of clock-ins, breaks, and clock-outs on immutable entries with monthly closing.'
+        )}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <input
               type="month"
-              aria-label="Mês do espelho"
+              aria-label={tx('Mês do espelho', 'Timesheet month')}
               value={selectedMonth}
               onChange={(e) => setSelectedMonth(e.target.value)}
               className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-indigo-500"
@@ -328,7 +363,11 @@ export function TimesheetsPage() {
               ) : (
                 <RefreshCw className="h-4 w-4" />
               )}
-              <span>{calculating ? 'A calcular...' : 'Recalcular jornadas'}</span>
+              <span>
+                {calculating
+                  ? tx('A calcular...', 'Calculating...')
+                  : tx('Recalcular jornadas', 'Recalculate shifts')}
+              </span>
             </button>
           </div>
         }
@@ -354,56 +393,68 @@ export function TimesheetsPage() {
             <div className="rounded-2xl border border-slate-200 bg-white p-5">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
                 <Clock className="h-4 w-4 text-indigo-600" />
-                <span>Horas normais ({calculation.periodLabel})</span>
+                <span>
+                  {tx('Horas normais ({period})', 'Regular hours ({period})', {
+                    period: calculation.periodLabel,
+                  })}
+                </span>
               </div>
               <p className="mt-2 text-xl font-bold text-slate-900 tabular-nums">
                 {formatMinutesAsHoursPT(calculation.totalNormalMinutes)}
               </p>
               <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                {formatCurrencyEUR(calculation.totalNormalPayEur)} (
-                {formatCurrencyEUR(calculation.normalHourlyRateEur)}/h)
+                {formatCurrencyEUR(calculation.totalNormalPayEur, language)} (
+                {formatCurrencyEUR(calculation.normalHourlyRateEur, language)}/h)
               </p>
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-5">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
                 <FileSpreadsheet className="h-4 w-4 text-amber-600" />
-                <span>Horas extras ({calculation.periodLabel})</span>
+                <span>
+                  {tx('Horas extras ({period})', 'Overtime hours ({period})', {
+                    period: calculation.periodLabel,
+                  })}
+                </span>
               </div>
               <p className="mt-2 text-xl font-bold text-amber-700 tabular-nums">
                 {formatMinutesAsHoursPT(calculation.totalOvertimeMinutes)}
               </p>
               <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                {formatCurrencyEUR(calculation.totalOvertimePayEur)} (
-                {formatCurrencyEUR(calculation.overtimeHourlyRateEur)}/h)
+                {formatCurrencyEUR(calculation.totalOvertimePayEur, language)} (
+                {formatCurrencyEUR(calculation.overtimeHourlyRateEur, language)}/h)
               </p>
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-5">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
                 <Coffee className="h-4 w-4 text-sky-600" />
-                <span>Pausas e total trabalhado</span>
+                <span>{tx('Pausas e total trabalhado', 'Breaks & total worked')}</span>
               </div>
               <p className="mt-2 text-xl font-bold text-slate-900 tabular-nums">
                 {formatMinutesAsHoursPT(calculation.totalWorkedMinutes)}
               </p>
               <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                Pausas: {formatMinutesAsHoursPT(calculation.totalPausedMinutes)} ·{' '}
-                {calculation.totalDaysCount} registo(s) diário(s)
+                {tx('Pausas:', 'Breaks:')} {formatMinutesAsHoursPT(calculation.totalPausedMinutes)} ·{' '}
+                {tx('{count} registo(s) diário(s)', '{count} daily record(s)', {
+                  count: calculation.totalDaysCount,
+                })}
               </p>
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-5">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
                 <Euro className="h-4 w-4 text-emerald-600" />
-                <span>Valor total apurado</span>
+                <span>{tx('Valor total apurado', 'Total calculated amount')}</span>
               </div>
               <p className="mt-2 text-xl font-bold text-emerald-700 tabular-nums">
-                {formatCurrencyEUR(calculation.totalPayEur)}
+                {formatCurrencyEUR(calculation.totalPayEur, language)}
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                {calculation.validation.verifiedEntriesCount}/
-                {calculation.validation.totalEntriesCount} registos verificados
+                {tx('{verified}/{total} registos verificados', '{verified}/{total} verified entries', {
+                  verified: calculation.validation.verifiedEntriesCount,
+                  total: calculation.validation.totalEntriesCount,
+                })}
               </p>
             </div>
           </div>
@@ -412,16 +463,17 @@ export function TimesheetsPage() {
             <div className="flex flex-wrap items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-emerald-600" />
               <span className="font-semibold text-slate-800">
-                Motor de cálculo validado no servidor
+                {tx('Motor de cálculo validado no servidor', 'Server-validated calculation engine')}
               </span>
               <span>
-                · Fuso horário <code className="font-mono">Europe/Lisbon</code> · Tolerância{' '}
-                {calculation.toleranceMinutes} min
+                · {tx('Fuso horário', 'Timezone')} <code className="font-mono">Europe/Lisbon</code>{' '}
+                · {tx('Tolerância {min} min', 'Tolerance {min} min', { min: calculation.toleranceMinutes })}
               </span>
             </div>
             {calculation.validation.calculationHash && (
               <span className="font-mono text-[11px] text-slate-500">
-                Assinatura: {calculation.validation.calculationHash.slice(0, 18)}...
+                {tx('Assinatura:', 'Signature:')}{' '}
+                {calculation.validation.calculationHash.slice(0, 18)}...
               </span>
             )}
           </div>
@@ -430,7 +482,9 @@ export function TimesheetsPage() {
             <div className="rounded-2xl border border-slate-200 bg-white">
               <div className="border-b border-slate-100 px-5 py-3.5">
                 <h2 className="text-sm font-bold text-slate-900">
-                  Resumo de horas por obra ({periodLabel})
+                  {tx('Resumo de horas por obra ({period})', 'Hours summary by site ({period})', {
+                    period: periodLabel,
+                  })}
                 </h2>
               </div>
               <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -444,8 +498,8 @@ export function TimesheetsPage() {
                       {formatMinutesAsHoursPT(wp.totalMinutes)}
                     </p>
                     <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-                      {wp.employeesCount} colab. · {wp.segmentsCount} seg. ·{' '}
-                      {formatCurrencyEUR(wp.totalPayEur)}
+                      {wp.employeesCount} {tx('colab.', 'emp.')} · {wp.segmentsCount}{' '}
+                      {tx('seg.', 'segs.')} · {formatCurrencyEUR(wp.totalPayEur, language)}
                     </p>
                   </div>
                 ))}
@@ -459,27 +513,38 @@ export function TimesheetsPage() {
       <div className="rounded-2xl border border-slate-200 bg-white">
         <div className="border-b border-slate-100 px-5 py-4">
           <h2 className="text-sm font-bold text-slate-900">
-            Apuramento mensal por colaborador ({periodLabel})
+            {tx('Apuramento mensal por colaborador ({period})', 'Monthly summary by employee ({period})', {
+              period: periodLabel,
+            })}
           </h2>
           <p className="mt-0.5 text-xs text-slate-500">
-            Consolide o cálculo validado ou feche o período mensal para bloquear alterações.
+            {tx(
+              'Consolide o cálculo validado ou feche o período mensal para bloquear alterações.',
+              'Consolidate the validated calculation or close the monthly period to lock edits.'
+            )}
           </p>
         </div>
 
         {calculating && !calculation ? (
           <div className="flex items-center gap-2 p-6 text-sm text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-            <span>A processar jornadas da empresa...</span>
+            <span>{tx('A processar jornadas da empresa...', 'Processing company shifts...')}</span>
           </div>
         ) : employeeRows.length === 0 ? (
           <div className="flex flex-col items-center justify-center p-10 text-center">
             <FileSpreadsheet className="h-8 w-8 text-slate-300" />
             <p className="mt-2 text-sm font-semibold text-slate-700">
-              Sem colaboradores com conta associada para apurar
+              {tx(
+                'Sem colaboradores com conta associada para apurar',
+                'No employees with linked accounts to calculate'
+              )}
             </p>
             <p className="mt-1 max-w-md text-xs text-slate-500">
-              Assim que os colaboradores tiverem conta vinculada ou marcações no período{' '}
-              {periodLabel}, os totais aparecerão aqui.
+              {tx(
+                'Assim que os colaboradores tiverem conta vinculada ou marcações no período {period}, os totais aparecerão aqui.',
+                'Once employees have linked accounts or entries in {period}, totals will appear here.',
+                { period: periodLabel }
+              )}
             </p>
           </div>
         ) : (
@@ -487,15 +552,15 @@ export function TimesheetsPage() {
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-100 bg-slate-50/70 font-semibold text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">Colaborador / Horário</th>
-                  <th className="px-4 py-3">Dias</th>
-                  <th className="px-4 py-3">Pausas</th>
-                  <th className="px-4 py-3">H. Normais</th>
-                  <th className="px-4 py-3">H. Extras</th>
-                  <th className="px-4 py-3">Total Trab.</th>
-                  <th className="px-4 py-3">Total EUR</th>
-                  <th className="px-4 py-3">Estado</th>
-                  <th className="px-4 py-3 text-right">Ações</th>
+                  <th className="px-4 py-3">{tx('Colaborador / Horário', 'Employee / Schedule')}</th>
+                  <th className="px-4 py-3">{tx('Dias', 'Days')}</th>
+                  <th className="px-4 py-3">{tx('Pausas', 'Breaks')}</th>
+                  <th className="px-4 py-3">{tx('H. Normais', 'Regular')}</th>
+                  <th className="px-4 py-3">{tx('H. Extras', 'Overtime')}</th>
+                  <th className="px-4 py-3">{tx('Total Trab.', 'Total Worked')}</th>
+                  <th className="px-4 py-3">{tx('Total EUR', 'Total EUR')}</th>
+                  <th className="px-4 py-3">{tx('Estado', 'Status')}</th>
+                  <th className="px-4 py-3 text-right">{tx('Ações', 'Actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -526,7 +591,7 @@ export function TimesheetsPage() {
                         {formatMinutesAsHoursPT(row.totalMinutes)}
                       </td>
                       <td className="px-4 py-3.5 font-bold text-emerald-700 tabular-nums">
-                        {formatCurrencyEUR(row.totalPayEur)}
+                        {formatCurrencyEUR(row.totalPayEur, language)}
                       </td>
                       <td className="px-4 py-3.5">
                         <div className="flex flex-col gap-1">
@@ -541,16 +606,22 @@ export function TimesheetsPage() {
                                     : 'bg-slate-100 text-slate-600'
                             }`}
                           >
-                            {row.persisted ? row.persisted.status : 'NÃO GUARDADO'}
+                            {row.persisted
+                              ? formatTimesheetStatus(row.persisted.status)
+                              : tx('NÃO GUARDADO', 'UNSAVED')}
                           </span>
                           {row.incompleteDaysCount > 0 && (
                             <span className="text-[10px] font-semibold text-amber-700">
-                              {row.incompleteDaysCount} turno(s) em aberto
+                              {tx('{count} turno(s) em aberto', '{count} open shift(s)', {
+                                count: row.incompleteDaysCount,
+                              })}
                             </span>
                           )}
                           {row.integrityMismatchCount > 0 && (
                             <span className="text-[10px] font-semibold text-rose-700">
-                              {row.integrityMismatchCount} hash divergente
+                              {tx('{count} hash divergente', '{count} hash mismatch(es)', {
+                                count: row.integrityMismatchCount,
+                              })}
                             </span>
                           )}
                         </div>
@@ -568,7 +639,7 @@ export function TimesheetsPage() {
                             className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
                           >
                             <Eye className="h-3.5 w-3.5" />
-                            <span>Detalhe</span>
+                            <span>{tx('Detalhe', 'Details')}</span>
                           </button>
 
                           {!isSigned && (
@@ -586,7 +657,7 @@ export function TimesheetsPage() {
                                 ) : (
                                   <FileCheck2 className="h-3.5 w-3.5" />
                                 )}
-                                <span>Guardar</span>
+                                <span>{tx('Guardar', 'Save')}</span>
                               </button>
                               <button
                                 type="button"
@@ -597,7 +668,9 @@ export function TimesheetsPage() {
                                 className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
                               >
                                 <Lock className="h-3.5 w-3.5" />
-                                <span>{isClosed ? 'Atualizar fecho' : 'Fechar'}</span>
+                                <span>
+                                  {isClosed ? tx('Atualizar fecho', 'Update close') : tx('Fechar', 'Close')}
+                                </span>
                               </button>
                             </>
                           )}
@@ -616,29 +689,34 @@ export function TimesheetsPage() {
       <div className="rounded-2xl border border-slate-200 bg-white">
         <div className="border-b border-slate-100 px-5 py-4">
           <h3 className="text-sm font-bold text-slate-900">
-            Espelhos mensais guardados ({timesheets.length})
+            {tx('Espelhos mensais guardados ({count})', 'Saved monthly timesheets ({count})', {
+              count: timesheets.length,
+            })}
           </h3>
         </div>
         {loadingTimesheets ? (
           <div className="flex items-center gap-2 p-6 text-sm text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-            <span>A carregar espelhos de ponto...</span>
+            <span>{tx('A carregar espelhos de ponto...', 'Loading timesheets...')}</span>
           </div>
         ) : timesheets.length === 0 ? (
           <p className="p-6 text-xs text-slate-500">
-            Ainda não foram guardados espelhos mensais nesta empresa.
+            {tx(
+              'Ainda não foram guardados espelhos mensais nesta empresa.',
+              'No monthly timesheets saved in this company yet.'
+            )}
           </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-100 bg-slate-50/70 font-semibold text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">Funcionário</th>
-                  <th className="px-4 py-3">Período</th>
-                  <th className="px-4 py-3">H. Normais</th>
-                  <th className="px-4 py-3">H. Extras</th>
-                  <th className="px-4 py-3">Total EUR</th>
-                  <th className="px-4 py-3">Estado</th>
+                  <th className="px-4 py-3">{tx('Funcionário', 'Employee')}</th>
+                  <th className="px-4 py-3">{tx('Período', 'Period')}</th>
+                  <th className="px-4 py-3">{tx('H. Normais', 'Regular')}</th>
+                  <th className="px-4 py-3">{tx('H. Extras', 'Overtime')}</th>
+                  <th className="px-4 py-3">{tx('Total EUR', 'Total EUR')}</th>
+                  <th className="px-4 py-3">{tx('Estado', 'Status')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -657,9 +735,13 @@ export function TimesheetsPage() {
                         : '-'}
                     </td>
                     <td className="px-4 py-3 font-semibold text-emerald-700 tabular-nums">
-                      {typeof ts.totalPayEur === 'number' ? formatCurrencyEUR(ts.totalPayEur) : '-'}
+                      {typeof ts.totalPayEur === 'number'
+                        ? formatCurrencyEUR(ts.totalPayEur, language)
+                        : '-'}
                     </td>
-                    <td className="px-4 py-3 font-semibold text-indigo-700">{ts.status}</td>
+                    <td className="px-4 py-3 font-semibold text-indigo-700">
+                      {formatTimesheetStatus(ts.status)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -675,17 +757,22 @@ export function TimesheetsPage() {
             <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
               <div>
                 <h2 className="text-base font-bold text-slate-900">
-                  Detalhe diário — {detailTarget.employeeName}
+                  {tx('Detalhe diário — {name}', 'Daily breakdown — {name}', {
+                    name: detailTarget.employeeName,
+                  })}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Período {periodLabel} · E = Entrada · IP/FP = Pausa · TR = Transferência · S =
-                  Saída
+                  {tx(
+                    'Período {period} · E = Entrada · IP/FP = Pausa · TR = Transferência · S = Saída',
+                    'Period {period} · E = Clock in · IP/FP = Break · TR = Transfer · S = Clock out',
+                    { period: periodLabel }
+                  )}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setDetailTarget(null)}
-                aria-label="Fechar detalhe"
+                aria-label={tx('Fechar detalhe', 'Close details')}
                 className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               >
                 <X className="h-5 w-5" />
@@ -695,21 +782,25 @@ export function TimesheetsPage() {
             <div className="flex-1 overflow-auto p-5">
               {detailBreakdowns.length === 0 ? (
                 <p className="text-sm text-slate-500">
-                  Este colaborador não tem marcações registadas em {periodLabel}.
+                  {tx(
+                    'Este colaborador não tem marcações registadas em {period}.',
+                    'This employee has no entries recorded in {period}.',
+                    { period: periodLabel }
+                  )}
                 </p>
               ) : (
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-slate-100 bg-slate-50 font-semibold text-slate-500">
                     <tr>
-                      <th className="px-3 py-2.5">Data</th>
-                      <th className="px-3 py-2.5">Obra(s)</th>
-                      <th className="px-3 py-2.5">Marcações</th>
-                      <th className="px-3 py-2.5">Pausa</th>
-                      <th className="px-3 py-2.5">Normais</th>
-                      <th className="px-3 py-2.5">Extras</th>
-                      <th className="px-3 py-2.5">Total</th>
-                      <th className="px-3 py-2.5">Valor (Hist.)</th>
-                      <th className="px-3 py-2.5">Observações</th>
+                      <th className="px-3 py-2.5">{tx('Data', 'Date')}</th>
+                      <th className="px-3 py-2.5">{tx('Obra(s)', 'Site(s)')}</th>
+                      <th className="px-3 py-2.5">{tx('Marcações', 'Entries')}</th>
+                      <th className="px-3 py-2.5">{tx('Pausa', 'Break')}</th>
+                      <th className="px-3 py-2.5">{tx('Normais', 'Regular')}</th>
+                      <th className="px-3 py-2.5">{tx('Extras', 'Overtime')}</th>
+                      <th className="px-3 py-2.5">{tx('Total', 'Total')}</th>
+                      <th className="px-3 py-2.5">{tx('Valor (Hist.)', 'Pay (Hist.)')}</th>
+                      <th className="px-3 py-2.5">{tx('Observações', 'Notes')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -738,9 +829,11 @@ export function TimesheetsPage() {
                           {formatMinutesAsHoursPT(day.totalMinutes)}
                         </td>
                         <td className="px-3 py-2.5 text-emerald-700 tabular-nums">
-                          <p className="font-semibold">{formatCurrencyEUR(day.totalPayEur)}</p>
+                          <p className="font-semibold">
+                            {formatCurrencyEUR(day.totalPayEur, language)}
+                          </p>
                           <p className="text-[10px] text-slate-500">
-                            {formatCurrencyEUR(day.appliedNormalHourlyRateEur)}/h
+                            {formatCurrencyEUR(day.appliedNormalHourlyRateEur, language)}/h
                           </p>
                         </td>
                         <td className="px-3 py-2.5">
@@ -752,10 +845,12 @@ export function TimesheetsPage() {
                             </ul>
                           ) : day.lateMinutes > 0 ? (
                             <span className="text-[11px] text-amber-700">
-                              Atraso: {day.lateMinutes} min
+                              {tx('Atraso: {min} min', 'Delay: {min} min', { min: day.lateMinutes })}
                             </span>
                           ) : (
-                            <span className="text-[11px] text-emerald-700">Regular</span>
+                            <span className="text-[11px] text-emerald-700">
+                              {tx('Regular', 'Regular')}
+                            </span>
                           )}
                         </td>
                       </tr>

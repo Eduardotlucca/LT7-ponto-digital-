@@ -1,3 +1,4 @@
+import { useLanguage } from '../../contexts/LanguageContext';
 import { BrandHeroLockup } from './Logo';
 
 interface SplashScreenProps {
@@ -7,10 +8,13 @@ interface SplashScreenProps {
 }
 
 export function SplashScreen({
-  message = 'A carregar...',
+  message,
   fadingOut = false,
   overlay = false,
 }: SplashScreenProps) {
+  const { t, tx } = useLanguage();
+  const resolvedMessage = message ?? t('app.loading');
+
   return (
     <div
       role="status"
@@ -57,7 +61,10 @@ export function SplashScreen({
           <BrandHeroLockup />
         </div>
         <p className="mt-4 max-w-xs text-sm font-medium leading-relaxed text-sky-100/85">
-          Registe o seu ponto com segurança e precisão
+          {tx(
+            'Registe o seu ponto com segurança e precisão',
+            'Clock in safely and accurately every shift'
+          )}
         </p>
 
         {/* Animação discreta de carregamento */}
@@ -66,14 +73,18 @@ export function SplashScreen({
             aria-hidden="true"
             className="animate-lt7-spin inline-block h-6 w-6 rounded-full border-2 border-cyan-400/25 border-t-cyan-300 border-r-white"
           />
-          <span className="text-sm font-medium tracking-wide text-slate-100">{message}</span>
+          <span className="text-sm font-medium tracking-wide text-slate-100">
+            {resolvedMessage}
+          </span>
         </div>
       </div>
 
       {/* Rodapé discreto da marca */}
       <div className="relative z-10 flex w-full max-w-xs items-center gap-3 text-[10px] font-semibold tracking-[0.22em] text-sky-200/70">
         <span className="h-px flex-1 bg-gradient-to-r from-transparent to-cyan-400/60" />
-        <span className="whitespace-nowrap">TRABALHO MAIS ORGANIZADO</span>
+        <span className="whitespace-nowrap">
+          {tx('TRABALHO MAIS ORGANIZADO', 'BETTER ORGANIZED WORK')}
+        </span>
         <span className="h-px flex-1 bg-gradient-to-l from-transparent to-cyan-400/60" />
       </div>
     </div>

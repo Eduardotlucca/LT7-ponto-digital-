@@ -13,6 +13,7 @@ import {
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
 import {
   EmployeeRecord,
@@ -47,6 +48,7 @@ const EMPTY_FORM: WorkplaceFormState = {
 
 export function WorkplacesPage() {
   const { profile, company, refreshSession } = useAuth();
+  const { tx } = useLanguage();
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -238,7 +240,11 @@ export function WorkplacesPage() {
       }
 
       setAssignFeedback(
-        `Equipa da obra "${assignTarget.name}" guardada (${selectedSet.size} funcionário(s) fixo(s); os restantes permanecem na respetiva obra ou sem obra fixa).`
+        tx(
+          'Equipa da obra "{{name}}" guardada ({{count}} funcionário(s) fixo(s); os restantes permanecem na respetiva obra ou sem obra fixa).',
+          'Site team "{{name}}" saved ({{count}} fixed employee(s); remaining employees stay on their respective site or unassigned).',
+          { name: assignTarget.name, count: selectedSet.size }
+        )
       );
       setAssignTarget(null);
       await loadWorkplaces();
@@ -260,10 +266,21 @@ export function WorkplacesPage() {
         latitude: pos.latitude.toFixed(6),
         longitude: pos.longitude.toFixed(6),
       }));
-      setGpsFeedback(`Coordenadas capturadas com precisão de ±${pos.accuracyMeters} m.`);
+      setGpsFeedback(
+        tx(
+          'Coordenadas capturadas com precisão de ±{{accuracy}} m.',
+          'Coordinates captured with ±{{accuracy}} m accuracy.',
+          { accuracy: pos.accuracyMeters }
+        )
+      );
     } catch (err) {
       setFormError(
-        err instanceof Error ? err.message : 'Não foi possível capturar a localização atual.'
+        err instanceof Error
+          ? err.message
+          : tx(
+              'Não foi possível capturar a localização atual.',
+              'Could not capture the current location.'
+            )
       );
     } finally {
       setCapturingGps(false);
@@ -277,7 +294,12 @@ export function WorkplacesPage() {
 
     const nameTrim = form.name.trim();
     if (nameTrim.length < 2) {
-      setFormError('Indique o nome da obra ou local (mínimo 2 caracteres).');
+      setFormError(
+        tx(
+          'Indique o nome da obra ou local (mínimo 2 caracteres).',
+          'Enter the site or workplace name (minimum 2 characters).'
+        )
+      );
       return;
     }
 
@@ -287,7 +309,12 @@ export function WorkplacesPage() {
     const hasLng = lngRaw.length > 0;
 
     if (hasLat !== hasLng) {
-      setFormError('Indique tanto a latitude como a longitude ou deixe ambas em branco.');
+      setFormError(
+        tx(
+          'Indique tanto a latitude como a longitude ou deixe ambas em branco.',
+          'Enter both latitude and longitude or leave both blank.'
+        )
+      );
       return;
     }
 
@@ -297,11 +324,21 @@ export function WorkplacesPage() {
       const parsedLat = Number(latRaw.replace(',', '.'));
       const parsedLng = Number(lngRaw.replace(',', '.'));
       if (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90) {
-        setFormError('A latitude deve estar entre -90 e 90 graus.');
+        setFormError(
+          tx(
+            'A latitude deve estar entre -90 e 90 graus.',
+            'Latitude must be between -90 and 90 degrees.'
+          )
+        );
         return;
       }
       if (!Number.isFinite(parsedLng) || parsedLng < -180 || parsedLng > 180) {
-        setFormError('A longitude deve estar entre -180 e 180 graus.');
+        setFormError(
+          tx(
+            'A longitude deve estar entre -180 e 180 graus.',
+            'Longitude must be between -180 and 180 degrees.'
+          )
+        );
         return;
       }
       latitude = Number(parsedLat.toFixed(6));
@@ -311,7 +348,12 @@ export function WorkplacesPage() {
     const radiusRaw = form.radiusMeters.trim();
     const radius = radiusRaw === '' ? 150 : Number(radiusRaw);
     if (!Number.isFinite(radius) || radius < 10 || radius > 5000) {
-      setFormError('Se preenchido, o raio de tolerância GPS deve estar entre 10 m e 5000 m.');
+      setFormError(
+        tx(
+          'Se preenchido, o raio de tolerância GPS deve estar entre 10 m e 5000 m.',
+          'When filled, the GPS tolerance radius must be between 10 m and 5000 m.'
+        )
+      );
       return;
     }
 
@@ -411,8 +453,11 @@ export function WorkplacesPage() {
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Obras e locais de trabalho"
-        subtitle="Registe obras e estabelecimentos com perímetro GPS e atribua funcionários a cada obra ou deixe-os sem obra fixa."
+        title={tx('Obras e locais de trabalho', 'Sites and workplaces')}
+        subtitle={tx(
+          'Registe obras e estabelecimentos com perímetro GPS e atribua funcionários a cada obra ou deixe-os sem obra fixa.',
+          'Register construction sites and establishments with GPS perimeter and assign employees to each site or leave them unassigned.'
+        )}
         actions={
           <button
             type="button"
@@ -420,7 +465,7 @@ export function WorkplacesPage() {
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
           >
             <Plus className="h-4 w-4" />
-            <span>Nova obra / local</span>
+            <span>{tx('Nova obra / local', 'New site / workplace')}</span>
           </button>
         }
       />
@@ -430,18 +475,24 @@ export function WorkplacesPage() {
           <div className="flex flex-wrap items-center gap-4">
             <span>
               <strong className="text-slate-900 tabular-nums">{assignedCount}</strong>{' '}
-              funcionário(s) em obra fixa
+              {tx('funcionário(s) em obra fixa', 'employee(s) on a fixed site')}
             </span>
             <span className="text-slate-300" aria-hidden="true">
               ·
             </span>
             <span>
-              <strong className="text-indigo-700 tabular-nums">{unassignedCount}</strong> sem obra
-              fixa (autorizados em qualquer obra ativa)
+              <strong className="text-indigo-700 tabular-nums">{unassignedCount}</strong>{' '}
+              {tx(
+                'sem obra fixa (autorizados em qualquer obra ativa)',
+                'without fixed site (authorized at any active site)'
+              )}
             </span>
           </div>
           <span className="text-[11px] text-slate-500">
-            Clique em &ldquo;Atribuir equipa&rdquo; numa obra para gerir a equipa fixa.
+            {tx(
+              'Clique em "Atribuir equipa" numa obra para gerir a equipa fixa.',
+              'Click "Assign team" on a site to manage the fixed team.'
+            )}
           </span>
         </div>
       )}
@@ -456,17 +507,19 @@ export function WorkplacesPage() {
       {loading ? (
         <div className="flex items-center gap-2 text-sm text-slate-500">
           <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-          <span>A carregar obras e locais...</span>
+          <span>{tx('A carregar obras e locais...', 'Loading sites and workplaces...')}</span>
         </div>
       ) : workplaces.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-10 text-center">
           <HardHat className="h-8 w-8 text-slate-300" />
           <p className="mt-2 text-sm font-semibold text-slate-700">
-            Sem obras ou locais registados
+            {tx('Sem obras ou locais registados', 'No sites or workplaces registered')}
           </p>
           <p className="mt-1 max-w-md text-xs text-slate-500">
-            Adicione as obras ou frentes de trabalho indicando apenas o nome (morada e coordenadas
-            GPS são opcionais).
+            {tx(
+              'Adicione as obras ou frentes de trabalho indicando apenas o nome (morada e coordenadas GPS são opcionais).',
+              'Add sites or workfronts by providing just the name (address and GPS coordinates are optional).'
+            )}
           </p>
         </div>
       ) : (
@@ -487,11 +540,11 @@ export function WorkplacesPage() {
                         w.active ? 'text-emerald-700' : 'text-slate-400'
                       }`}
                     >
-                      {w.active ? 'Ativa' : 'Inativa'}
+                      {w.active ? tx('Ativa', 'Active') : tx('Inativa', 'Inactive')}
                     </span>
                   </div>
                   <p className="mt-2 text-sm text-slate-600">
-                    {w.address || 'Morada não indicada'}
+                    {w.address || tx('Morada não indicada', 'Address not specified')}
                   </p>
                   {(w.postalCode || w.city) && (
                     <p className="text-xs text-slate-500">
@@ -503,11 +556,13 @@ export function WorkplacesPage() {
 
                   <div className="mt-3 rounded-xl border border-slate-100 bg-slate-50/80 px-3 py-2 text-xs">
                     <p className="font-semibold text-slate-700 tabular-nums">
-                      Equipa fixa: {assignedToThis.length} funcionário(s)
+                      {tx('Equipa fixa: {{count}} funcionário(s)', 'Fixed team: {{count}} employee(s)', {
+                        count: assignedToThis.length,
+                      })}
                     </p>
                     <p className="mt-0.5 truncate text-[11px] text-slate-500">
                       {assignedToThis.length === 0
-                        ? 'Sem funcionários fixos atribuídos'
+                        ? tx('Sem funcionários fixos atribuídos', 'No fixed employees assigned')
                         : assignedToThis
                             .slice(0, 3)
                             .map((e) => e.fullName)
@@ -519,7 +574,9 @@ export function WorkplacesPage() {
 
                 <div className="mt-4 border-t border-slate-100 pt-3">
                   <p className="font-mono text-xs text-slate-700 tabular-nums">
-                    Raio autorizado: {w.radiusMeters} m
+                    {tx('Raio autorizado: {{radius}} m', 'Authorized radius: {{radius}} m', {
+                      radius: w.radiusMeters,
+                    })}
                   </p>
                   <p
                     className={`mt-1 font-mono text-xs tabular-nums ${
@@ -528,7 +585,7 @@ export function WorkplacesPage() {
                   >
                     {hasCoords
                       ? `GPS: ${formatCoordinatesPT(w.latitude, w.longitude)}`
-                      : 'Sem coordenadas GPS configuradas'}
+                      : tx('Sem coordenadas GPS configuradas', 'No GPS coordinates configured')}
                   </p>
                   <div className="mt-3 flex flex-wrap justify-end gap-2">
                     <button
@@ -537,7 +594,7 @@ export function WorkplacesPage() {
                       className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
                     >
                       <Users className="h-3.5 w-3.5" />
-                      <span>Atribuir equipa</span>
+                      <span>{tx('Atribuir equipa', 'Assign team')}</span>
                     </button>
                     <button
                       type="button"
@@ -545,7 +602,7 @@ export function WorkplacesPage() {
                       className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                     >
                       <Pencil className="h-3.5 w-3.5" />
-                      <span>Editar</span>
+                      <span>{tx('Editar', 'Edit')}</span>
                     </button>
                   </div>
                 </div>
@@ -562,16 +619,21 @@ export function WorkplacesPage() {
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div>
                 <h2 className="text-lg font-bold text-slate-900">
-                  {editingWorkplace ? 'Editar obra / local' : 'Nova obra / local'}
+                  {editingWorkplace
+                    ? tx('Editar obra / local', 'Edit site / workplace')
+                    : tx('Nova obra / local', 'New site / workplace')}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Apenas o nome da obra é obrigatório; os restantes campos são opcionais.
+                  {tx(
+                    'Apenas o nome da obra é obrigatório; os restantes campos são opcionais.',
+                    'Only the site name is required; remaining fields are optional.'
+                  )}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                aria-label="Fechar"
+                aria-label={tx('Fechar', 'Close')}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
               >
                 <X className="h-5 w-5" />
@@ -593,20 +655,22 @@ export function WorkplacesPage() {
             <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
               <div>
                 <label className="text-xs font-semibold text-slate-700">
-                  Nome da obra / local <span className="text-rose-600">*</span>
+                  {tx('Nome da obra / local', 'Site / workplace name')}{' '}
+                  <span className="text-rose-600">*</span>
                 </label>
                 <input
                   required
                   minLength={2}
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder="Obra Parque das Nações"
+                  placeholder={tx('Obra Parque das Nações', 'Parque das Nações Site')}
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 />
               </div>
               <div>
                 <label className="text-xs font-semibold text-slate-700">
-                  Morada <span className="font-normal text-slate-400">(opcional)</span>
+                  {tx('Morada', 'Address')}{' '}
+                  <span className="font-normal text-slate-400">{tx('(opcional)', '(optional)')}</span>
                 </label>
                 <input
                   value={form.address}
@@ -618,7 +682,10 @@ export function WorkplacesPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-slate-700">
-                    Código postal <span className="font-normal text-slate-400">(opcional)</span>
+                    {tx('Código postal', 'Postal code')}{' '}
+                    <span className="font-normal text-slate-400">
+                      {tx('(opcional)', '(optional)')}
+                    </span>
                   </label>
                   <input
                     value={form.postalCode}
@@ -629,12 +696,15 @@ export function WorkplacesPage() {
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-slate-700">
-                    Localidade <span className="font-normal text-slate-400">(opcional)</span>
+                    {tx('Localidade', 'City')}{' '}
+                    <span className="font-normal text-slate-400">
+                      {tx('(opcional)', '(optional)')}
+                    </span>
                   </label>
                   <input
                     value={form.city}
                     onChange={(e) => setForm({ ...form, city: e.target.value })}
-                    placeholder="Lisboa"
+                    placeholder={tx('Lisboa', 'Lisbon')}
                     className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                   />
                 </div>
@@ -644,11 +714,16 @@ export function WorkplacesPage() {
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <p className="text-xs font-bold text-slate-800">
-                      Coordenadas GPS do perímetro{' '}
-                      <span className="font-normal text-slate-400">(opcional)</span>
+                      {tx('Coordenadas GPS do perímetro', 'Perimeter GPS coordinates')}{' '}
+                      <span className="font-normal text-slate-400">
+                        {tx('(opcional)', '(optional)')}
+                      </span>
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      Opcional para obras sem perímetro fixo; necessário se pretender geofence GPS.
+                      {tx(
+                        'Opcional para obras sem perímetro fixo; necessário se pretender geofence GPS.',
+                        'Optional for sites without fixed perimeter; required for GPS geofencing.'
+                      )}
                     </p>
                   </div>
                   <button
@@ -662,13 +737,19 @@ export function WorkplacesPage() {
                     ) : (
                       <Crosshair className="h-3.5 w-3.5 text-indigo-600" />
                     )}
-                    <span>{capturingGps ? 'A obter GPS...' : 'Capturar coordenadas atuais'}</span>
+                    <span>
+                      {capturingGps
+                        ? tx('A obter GPS...', 'Getting GPS...')
+                        : tx('Capturar coordenadas atuais', 'Capture current coordinates')}
+                    </span>
                   </button>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="text-xs font-semibold text-slate-700">Latitude</label>
+                    <label className="text-xs font-semibold text-slate-700">
+                      {tx('Latitude', 'Latitude')}
+                    </label>
                     <input
                       type="text"
                       inputMode="decimal"
@@ -679,7 +760,9 @@ export function WorkplacesPage() {
                     />
                   </div>
                   <div>
-                    <label className="text-xs font-semibold text-slate-700">Longitude</label>
+                    <label className="text-xs font-semibold text-slate-700">
+                      {tx('Longitude', 'Longitude')}
+                    </label>
                     <input
                       type="text"
                       inputMode="decimal"
@@ -694,9 +777,9 @@ export function WorkplacesPage() {
 
               <div>
                 <label className="text-xs font-semibold text-slate-700">
-                  Raio de tolerância GPS (metros){' '}
+                  {tx('Raio de tolerância GPS (metros)', 'GPS tolerance radius (meters)')}{' '}
                   <span className="font-normal text-slate-400">
-                    (opcional · predefinição 150 m)
+                    {tx('(opcional · predefinição 150 m)', '(optional · default 150 m)')}
                   </span>
                 </label>
                 <input
@@ -709,7 +792,10 @@ export function WorkplacesPage() {
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums outline-none focus:border-indigo-500"
                 />
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Se deixar em branco será assumido 150 m (intervalo permitido: 10 m a 5000 m).
+                  {tx(
+                    'Se deixar em branco será assumido 150 m (intervalo permitido: 10 m a 5000 m).',
+                    'If left blank, 150 m will be used (allowed range: 10 m to 5000 m).'
+                  )}
                 </p>
               </div>
 
@@ -721,7 +807,10 @@ export function WorkplacesPage() {
                   className="h-4 w-4 rounded border-slate-300 text-indigo-600"
                 />
                 <span className="text-xs font-semibold text-slate-800">
-                  Obra / local ativo para autorização de marcações
+                  {tx(
+                    'Obra / local ativo para autorização de marcações',
+                    'Active site / workplace for clock-in authorization'
+                  )}
                 </span>
               </label>
 
@@ -731,7 +820,7 @@ export function WorkplacesPage() {
                   onClick={() => setModalOpen(false)}
                   className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600"
                 >
-                  Cancelar
+                  {tx('Cancelar', 'Cancel')}
                 </button>
                 <button
                   type="submit"
@@ -739,10 +828,10 @@ export function WorkplacesPage() {
                   className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
                 >
                   {submitting
-                    ? 'A guardar...'
+                    ? tx('A guardar...', 'Saving...')
                     : editingWorkplace
-                      ? 'Atualizar obra'
-                      : 'Guardar obra'}
+                      ? tx('Atualizar obra', 'Update site')
+                      : tx('Guardar obra', 'Save site')}
                 </button>
               </div>
             </form>
@@ -757,17 +846,21 @@ export function WorkplacesPage() {
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div>
                 <h2 className="text-lg font-bold text-slate-900">
-                  Atribuir equipa · {assignTarget.name}
+                  {tx('Atribuir equipa · {{name}}', 'Assign team · {{name}}', {
+                    name: assignTarget.name,
+                  })}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Marque os funcionários fixos nesta obra. Se desmarcar um funcionário desta obra,
-                  ele passa a ficar &ldquo;Sem obra fixa&rdquo;.
+                  {tx(
+                    'Marque os funcionários fixos nesta obra. Se desmarcar um funcionário desta obra, ele passa a ficar "Sem obra fixa".',
+                    'Check fixed employees on this site. Unchecking an employee sets them to "No fixed site".'
+                  )}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setAssignTarget(null)}
-                aria-label="Fechar"
+                aria-label={tx('Fechar', 'Close')}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
               >
                 <X className="h-5 w-5" />
@@ -777,8 +870,10 @@ export function WorkplacesPage() {
             <form onSubmit={handleSaveAssignments} className="mt-4 space-y-3">
               {employees.length === 0 ? (
                 <p className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
-                  Ainda não existem funcionários registados nesta empresa. Registe colaboradores no
-                  menu Funcionários.
+                  {tx(
+                    'Ainda não existem funcionários registados nesta empresa. Registe colaboradores no menu Funcionários.',
+                    'No employees registered in this company yet. Register employees under the Employees menu.'
+                  )}
                 </p>
               ) : (
                 <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">
@@ -805,16 +900,19 @@ export function WorkplacesPage() {
                               {emp.fullName}
                             </p>
                             <p className="truncate text-xs text-slate-500">
-                              {emp.jobTitle || 'Colaborador'} · {emp.department || 'Geral'}
+                              {emp.jobTitle || tx('Colaborador', 'Employee')} ·{' '}
+                              {emp.department || tx('Geral', 'General')}
                             </p>
                           </div>
                         </div>
                         <span className="shrink-0 text-[11px] font-medium text-slate-500">
                           {checked
-                            ? 'Fixo nesta obra'
+                            ? tx('Fixo nesta obra', 'Fixed on this site')
                             : otherWorkplace
-                              ? `Noutra obra: ${otherWorkplace.name}`
-                              : 'Sem obra fixa'}
+                              ? tx('Noutra obra: {{name}}', 'On another site: {{name}}', {
+                                  name: otherWorkplace.name,
+                                })
+                              : tx('Sem obra fixa', 'No fixed site')}
                         </span>
                       </label>
                     );
@@ -828,7 +926,7 @@ export function WorkplacesPage() {
                   onClick={() => setAssignTarget(null)}
                   className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600"
                 >
-                  Cancelar
+                  {tx('Cancelar', 'Cancel')}
                 </button>
                 <button
                   type="submit"
@@ -836,7 +934,7 @@ export function WorkplacesPage() {
                   className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
                 >
                   {savingAssign && <Loader2 className="h-4 w-4 animate-spin" />}
-                  <span>Guardar atribuição</span>
+                  <span>{tx('Guardar atribuição', 'Save assignment')}</span>
                 </button>
               </div>
             </form>

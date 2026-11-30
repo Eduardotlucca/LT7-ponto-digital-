@@ -4,11 +4,13 @@ import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
 import { GlobalSettingsRecord, OperationType } from '../../types/domain';
 
 export function GlobalSettingsPage() {
   const { profile } = useAuth();
+  const { tx } = useLanguage();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedMessage, setSavedMessage] = useState(false);
@@ -70,14 +72,17 @@ export function GlobalSettingsPage() {
   return (
     <div>
       <PageHeader
-        title="Configurações globais"
-        subtitle="Parâmetros regionais, auditoria e políticas predefinidas da plataforma."
+        title={tx('Configurações globais', 'Global settings')}
+        subtitle={tx(
+          'Parâmetros regionais, auditoria e políticas predefinidas da plataforma.',
+          'Regional parameters, audit retention, and default platform policies.'
+        )}
       />
 
       {loading ? (
         <div className="flex items-center gap-2 text-sm text-slate-500">
           <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-          <span>A carregar configurações...</span>
+          <span>{tx('A carregar configurações...', 'Loading settings...')}</span>
         </div>
       ) : (
         <form
@@ -86,7 +91,9 @@ export function GlobalSettingsPage() {
         >
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="text-xs font-semibold text-slate-600">Fuso horário padrão</label>
+              <label className="text-xs font-semibold text-slate-600">
+                {tx('Fuso horário padrão', 'Default timezone')}
+              </label>
               <input
                 disabled
                 value="Europe/Lisbon"
@@ -94,7 +101,9 @@ export function GlobalSettingsPage() {
               />
             </div>
             <div>
-              <label className="text-xs font-semibold text-slate-600">Moeda da plataforma</label>
+              <label className="text-xs font-semibold text-slate-600">
+                {tx('Moeda da plataforma', 'Platform currency')}
+              </label>
               <input
                 disabled
                 value="EUR (€)"
@@ -105,7 +114,10 @@ export function GlobalSettingsPage() {
 
           <div>
             <label className="text-xs font-semibold text-slate-700">
-              Retenção de registos de auditoria (dias)
+              {tx(
+                'Retenção de registos de auditoria (dias)',
+                'Audit log retention (days)'
+              )}
             </label>
             <input
               type="number"
@@ -127,11 +139,16 @@ export function GlobalSettingsPage() {
             />
             <div>
               <p className="text-sm font-semibold text-slate-900">
-                Exigir captura de GPS por omissão
+                {tx(
+                  'Capturar GPS por omissão (informativo)',
+                  'Capture GPS by default (informational)'
+                )}
               </p>
               <p className="text-xs text-slate-500">
-                Prepara novas empresas com validação geográfica ativa quando o módulo GPS for
-                ativado.
+                {tx(
+                  'Tenta capturar coordenadas silenciosamente no momento da batida sem bloquear registos se indisponível.',
+                  'Silently attempts to capture coordinates at punch time without blocking entries if unavailable.'
+                )}
               </p>
             </div>
           </label>
@@ -139,7 +156,12 @@ export function GlobalSettingsPage() {
           {savedMessage && (
             <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
               <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-              <span>Configurações globais guardadas com sucesso.</span>
+              <span>
+                {tx(
+                  'Configurações globais guardadas com sucesso.',
+                  'Global settings saved successfully.'
+                )}
+              </span>
             </div>
           )}
 
@@ -149,7 +171,7 @@ export function GlobalSettingsPage() {
             className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            <span>Guardar alterações</span>
+            <span>{tx('Guardar alterações', 'Save changes')}</span>
           </button>
         </form>
       )}

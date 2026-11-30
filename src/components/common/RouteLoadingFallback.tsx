@@ -1,6 +1,10 @@
+import { useLanguage } from '../../contexts/LanguageContext';
 import { BrandSymbolSvg } from './Logo';
 
-export function RouteLoadingFallback({ message = 'A carregar módulo...' }: { message?: string }) {
+export function RouteLoadingFallback({ message }: { message?: string }) {
+  const { tx } = useLanguage();
+  const displayMessage = message ?? tx('A carregar módulo...', 'Loading module...');
+
   return (
     <div
       role="status"
@@ -15,7 +19,7 @@ export function RouteLoadingFallback({ message = 'A carregar módulo...' }: { me
           aria-hidden="true"
           className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-indigo-200 border-t-indigo-600"
         />
-        <span>{message}</span>
+        <span>{displayMessage}</span>
       </div>
     </div>
   );

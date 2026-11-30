@@ -14,6 +14,7 @@ import { PageHeader } from '../../components/common/PageHeader';
 import { PdfPreviewModal } from '../../components/reports/PdfPreviewModal';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { apiRequest } from '../../services/api';
 import { recordAuditEntry } from '../../services/audit';
 import { EmployeeRecord, OperationType, ReportRecord, WorkplaceRecord } from '../../types/domain';
@@ -34,6 +35,7 @@ interface PdfPreviewState {
 
 export function ReportsPage() {
   const { profile, company } = useAuth();
+  const { language, tx } = useLanguage();
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
@@ -114,7 +116,12 @@ export function ReportsPage() {
       filterWorkplaceId?: string | null
     ) => {
       if (!profile?.companyId || !profile.uid || !company) {
-        throw new Error('Selecione uma empresa ativa para gerar o relatório PDF.');
+        throw new Error(
+          tx(
+            'Selecione uma empresa ativa para gerar o relatório PDF.',
+            'Select an active company to generate the PDF report.'
+          )
+        );
       }
 
       const summary = await apiRequest<MonthlyReportData>('/api/workday/calculate', {
@@ -128,10 +135,10 @@ export function ReportsPage() {
       });
 
       const { generateMonthlyReportPdf } = await import('../../utils/pdfReportGenerator');
-      const generated = generateMonthlyReportPdf(title, summary);
+      const generated = generateMonthlyReportPdf(title, summary, language);
       return { generated, summary };
     },
-    [company, profile?.companyId, profile?.uid]
+    [company, language, profile?.companyId, profile?.uid, tx]
   );
 
   const handleOpenReport = async (rep: ReportRecord, downloadOnly = false) => {
@@ -166,7 +173,11 @@ export function ReportsPage() {
         });
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Não foi possível abrir o PDF.');
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : tx('Não foi possível abrir o PDF.', 'Could not open the PDF.')
+      );
     } finally {
       setOpeningReportId(null);
     }
@@ -189,13 +200,29 @@ export function ReportsPage() {
       const filterUid = targetEmp && !targetEmp.uid.startsWith('pendente-') ? targetEmp.uid : null;
       const filterWpId = targetWp ? targetWp.id : null;
 
-      let reportTitle = `Mapa Mensal de Assiduidade — ${periodLabel}`;
+      let reportTitle = tx(
+        'Mapa Mensal de Assiduidade — {{period}}',
+        'Monthly Attendance Report — {{period}}',
+        { period: periodLabel }
+      );
       if (targetEmp && targetWp) {
-        reportTitle = `Mapa Mensal — ${targetEmp.fullName} · ${targetWp.name} (${periodLabel})`;
+        reportTitle = tx(
+          'Mapa Mensal — {{emp}} · {{wp}} ({{period}})',
+          'Monthly Report — {{emp}} · {{wp}} ({{period}})',
+          { emp: targetEmp.fullName, wp: targetWp.name, period: periodLabel }
+        );
       } else if (targetEmp) {
-        reportTitle = `Mapa Mensal de Ponto — ${targetEmp.fullName} (${periodLabel})`;
+        reportTitle = tx(
+          'Mapa Mensal de Ponto — {{emp}} ({{period}})',
+          'Monthly Timesheet Report — {{emp}} ({{period}})',
+          { emp: targetEmp.fullName, period: periodLabel }
+        );
       } else if (targetWp) {
-        reportTitle = `Mapa Mensal por Obra — ${targetWp.name} (${periodLabel})`;
+        reportTitle = tx(
+          'Mapa Mensal por Obra — {{wp}} ({{period}})',
+          'Monthly Site Report — {{wp}} ({{period}})',
+          { wp: targetWp.name, period: periodLabel }
+        );
       }
 
       const prepared = await apiRequest<{
@@ -266,7 +293,11 @@ export function ReportsPage() {
 
       await loadReportsAndEmployees();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Erro ao gerar relatório mensal PDF.');
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : tx('Erro ao gerar relatório mensal PDF.', 'Error generating monthly PDF report.')
+      );
     } finally {
       setCreating(false);
     }
@@ -280,8 +311,11 @@ export function ReportsPage() {
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Relatórios mensais PDF"
-        subtitle="Apuramento por empresa, colaborador e obra com taxas históricas preservadas e abertura imediata em PDF."
+        title={tx('Relatórios mensais PDF', 'Monthly PDF reports')}
+        subtitle={tx(
+          'Apuramento por empresa, colaborador e obra com taxas históricas preservadas e abertura imediata em PDF.',
+          'Breakdown by company, employee, and site with preserved historical rates and instant PDF preview.'
+        )}
         actions={
           <button
             type="button"
@@ -290,7 +324,11 @@ export function ReportsPage() {
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
           >
             {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-            <span>{creating ? 'A gerar PDF...' : 'Gerar e abrir PDF mensal'}</span>
+            <span>
+              {creating
+                ? tx('A gerar PDF...', 'Generating PDF...')
+                : tx('Gerar e abrir PDF mensal', 'Generate & open monthly PDF')}
+            </span>
           </button>
         }
       />
@@ -298,7 +336,9 @@ export function ReportsPage() {
       {/* Parâmetros de apuramento e taxas da empresa */}
       <div className="grid gap-4 rounded-2xl border border-slate-200 bg-white p-5 lg:grid-cols-4">
         <div>
-          <label className="text-xs font-semibold text-slate-700">Mês / Ano do relatório</label>
+          <label className="text-xs font-semibold text-slate-700">
+            {tx('Mês / Ano do relatório', 'Report month / year')}
+          </label>
           <input
             type="month"
             value={selectedMonth}
@@ -308,13 +348,15 @@ export function ReportsPage() {
         </div>
 
         <div>
-          <label className="text-xs font-semibold text-slate-700">Colaborador</label>
+          <label className="text-xs font-semibold text-slate-700">
+            {tx('Colaborador', 'Employee')}
+          </label>
           <select
             value={selectedEmployeeUid}
             onChange={(e) => setSelectedEmployeeUid(e.target.value)}
             className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500"
           >
-            <option value="ALL">Todos os colaboradores</option>
+            <option value="ALL">{tx('Todos os colaboradores', 'All employees')}</option>
             {employees
               .filter((e) => !e.uid.startsWith('pendente-'))
               .map((emp) => (
@@ -326,13 +368,15 @@ export function ReportsPage() {
         </div>
 
         <div>
-          <label className="text-xs font-semibold text-slate-700">Obra / Local</label>
+          <label className="text-xs font-semibold text-slate-700">
+            {tx('Obra / Local', 'Site / Workplace')}
+          </label>
           <select
             value={selectedWorkplaceId}
             onChange={(e) => setSelectedWorkplaceId(e.target.value)}
             className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500"
           >
-            <option value="ALL">Todas as obras</option>
+            <option value="ALL">{tx('Todas as obras', 'All sites')}</option>
             {workplaces.map((wp) => (
               <option key={wp.id} value={wp.id}>
                 {wp.name}
@@ -345,18 +389,20 @@ export function ReportsPage() {
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
               <Euro className="h-3.5 w-3.5 text-indigo-600" />
-              Remunerações
+              {tx('Remunerações', 'Compensation')}
             </span>
             <Link
               to="/admin/remuneracoes"
               className="text-[11px] font-semibold text-indigo-700 hover:underline"
             >
-              Gerir taxas
+              {tx('Gerir taxas', 'Manage rates')}
             </Link>
           </div>
           <p className="mt-1 text-xs text-slate-600 tabular-nums">
-            Base: <strong className="text-slate-900">{formatCurrencyEUR(normalRate)}/h</strong> ·
-            Extra: <strong className="text-amber-700">{formatCurrencyEUR(overtimeRate)}/h</strong>
+            {tx('Base:', 'Regular:')}{' '}
+            <strong className="text-slate-900">{formatCurrencyEUR(normalRate, language)}/h</strong> ·{' '}
+            {tx('Extra:', 'Overtime:')}{' '}
+            <strong className="text-amber-700">{formatCurrencyEUR(overtimeRate, language)}/h</strong>
           </p>
         </div>
       </div>
@@ -371,15 +417,19 @@ export function ReportsPage() {
         {loading ? (
           <div className="flex items-center gap-2 p-6 text-sm text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-            <span>A carregar relatórios...</span>
+            <span>{tx('A carregar relatórios...', 'Loading reports...')}</span>
           </div>
         ) : reports.length === 0 ? (
           <div className="flex flex-col items-center justify-center p-10 text-center">
             <BarChart3 className="h-8 w-8 text-slate-300" />
-            <p className="mt-2 text-sm font-semibold text-slate-700">Sem relatórios gerados</p>
+            <p className="mt-2 text-sm font-semibold text-slate-700">
+              {tx('Sem relatórios gerados', 'No reports generated yet')}
+            </p>
             <p className="mt-1 text-xs text-slate-500">
-              Selecione o mês, colaborador ou obra acima e clique em &ldquo;Gerar e abrir PDF
-              mensal&rdquo;.
+              {tx(
+                'Selecione o mês, colaborador ou obra acima e clique em “Gerar e abrir PDF mensal”.',
+                'Select a month, employee, or site above and click “Generate & open monthly PDF”.'
+              )}
             </p>
           </div>
         ) : (
@@ -398,8 +448,14 @@ export function ReportsPage() {
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold text-slate-900">{rep.title}</p>
                       <p className="text-xs text-slate-500">
-                        Período {rep.periodLabel} · Formato {rep.format} ·{' '}
-                        <span className="font-semibold text-emerald-700">{rep.status}</span>
+                        {tx('Período {period} · Formato {fmt}', 'Period {period} · Format {fmt}', {
+                          period: rep.periodLabel,
+                          fmt: rep.format,
+                        })}{' '}
+                        ·{' '}
+                        <span className="font-semibold text-emerald-700">
+                          {rep.status === 'GERADO' ? tx('GERADO', 'GENERATED') : rep.status}
+                        </span>
                       </p>
                     </div>
                   </div>
@@ -416,7 +472,7 @@ export function ReportsPage() {
                       ) : (
                         <Eye className="h-3.5 w-3.5" />
                       )}
-                      <span>Abrir PDF</span>
+                      <span>{tx('Abrir PDF', 'Open PDF')}</span>
                     </button>
                     <button
                       type="button"
@@ -425,7 +481,7 @@ export function ReportsPage() {
                       className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      <span>Descarregar</span>
+                      <span>{tx('Descarregar', 'Download')}</span>
                     </button>
                   </div>
                 </div>

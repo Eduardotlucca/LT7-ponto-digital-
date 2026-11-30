@@ -629,7 +629,7 @@ export interface SilentGpsCaptureOutcome {
  * - Se permissão já estiver 'granted', captura silenciosamente sem diálogos adicionais.
  * - Se estiver 'prompt', solicita uma única vez no momento da batida.
  * - Se estiver 'denied', 'unsupported' ou insegura (ou se falhar/timeout), devolve gps: null sem bloquear o ponto.
- * A captura é pontual e não contínua.
+ * Nunca utiliza monitorização contínua em segundo plano.
  */
 export async function tryCaptureGpsSilently(options?: {
   timeoutMs?: number;
@@ -657,8 +657,7 @@ export async function tryCaptureGpsSilently(options?: {
     if (err instanceof GpsCaptureError) {
       return {
         gps: null,
-        permissionState:
-          err.permissionState ?? (err.code === 'PERMISSION_DENIED' ? 'denied' : effectiveState),
+        permissionState: err.permissionState ?? (err.code === 'PERMISSION_DENIED' ? 'denied' : effectiveState),
         errorCode: err.code,
       };
     }

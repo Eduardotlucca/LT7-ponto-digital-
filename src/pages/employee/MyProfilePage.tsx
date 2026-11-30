@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, KeyRound, Loader2, Lock, LogOut, Save } from 'lucide-react';
+import { CheckCircle2, Globe, KeyRound, Loader2, Lock, LogOut, Save } from 'lucide-react';
 import { EmailAuthProvider, reauthenticateWithCredential, updatePassword } from 'firebase/auth';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { PageHeader } from '../../components/common/PageHeader';
 import { PWAInstallButton } from '../../components/pwa/PWAInstallButton';
 import { auth, db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
 import { isSyntheticAuthEmail } from '../../services/employeeAccess';
 import { isRealMutationAllowed } from '../../services/impersonation';
@@ -23,6 +24,7 @@ export function MyProfilePage() {
     logout,
     refreshSession,
   } = useAuth();
+  const { language, setLanguage, savingLanguage, t, tx } = useLanguage();
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [saving, setSaving] = useState(false);
@@ -53,7 +55,7 @@ export function MyProfilePage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isRealMutationAllowed(isImpersonating).allowed || !profile) return;
+    if (!isRealMutationAllowed(isImpersonating, language).allowed || !profile) return;
     setSaving(true);
     setSaved(false);
     try {
@@ -77,16 +79,16 @@ export function MyProfilePage() {
 
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isRealMutationAllowed(isImpersonating).allowed) return;
+    if (!isRealMutationAllowed(isImpersonating, language).allowed) return;
     setPasswordError(null);
     setPasswordSaved(false);
 
     if (newPassword.length < 6) {
-      setPasswordError('A nova palavra-passe deve ter pelo menos 6 carateres.');
+      setPasswordError(t('auth.forcePassword.minLength'));
       return;
     }
     if (newPassword !== confirmPassword) {
-      setPasswordError('A confirmação da palavra-passe não coincide.');
+      setPasswordError(t('auth.forcePassword.mismatch'));
       return;
     }
 
@@ -119,7 +121,7 @@ export function MyProfilePage() {
       setConfirmPassword('');
       setPasswordSaved(true);
     } catch (err) {
-      setPasswordError(mapFirebaseAuthError(err, 'PASSWORD_UPDATE'));
+      setPasswordError(mapFirebaseAuthError(err, 'PASSWORD_UPDATE', language));
     } finally {
       setUpdatingPassword(false);
     }
@@ -139,8 +141,11 @@ export function MyProfilePage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Minha conta"
-        subtitle="Dados pessoais, associação empresarial e instalação PWA."
+        title={t('profile.title')}
+        subtitle={tx(
+          'Dados pessoais, associação empresarial, idioma e instalação PWA.',
+          'Personal details, company association, language, and PWA installation.'
+        )}
         actions={<PWAInstallButton />}
       />
 
@@ -148,8 +153,11 @@ export function MyProfilePage() {
         <div className="flex max-w-xl items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs font-medium text-amber-950">
           <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
           <span>
-            Visualização administrativa — os dados da conta de {effectiveEmployeeName} estão em modo
-            só de leitura para proteção da identidade e credenciais originais.
+            {tx(
+              'Visualização administrativa — os dados da conta de {name} estão em modo só de leitura para proteção da identidade e credenciais originais.',
+              'Administrative view — account details for {name} are read-only to protect identity and credentials.',
+              { name: effectiveEmployeeName || t('employee.defaultName') }
+            )}
           </span>
         </div>
       )}
@@ -159,7 +167,7 @@ export function MyProfilePage() {
         className="max-w-xl space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6"
       >
         <div>
-          <label className="text-xs font-semibold text-slate-700">Nome completo</label>
+          <label className="text-xs font-semibold text-slate-700">{t('profile.fullName')}</label>
           <input
             required
             disabled={isImpersonating}
@@ -170,7 +178,7 @@ export function MyProfilePage() {
         </div>
 
         <div>
-          <label className="text-xs font-semibold text-slate-700">Telemóvel</label>
+          <label className="text-xs font-semibold text-slate-700">{t('profile.phone')}</label>
           <input
             disabled={isImpersonating}
             value={phone}
@@ -183,34 +191,34 @@ export function MyProfilePage() {
         <div className="grid gap-4 border-t border-slate-100 pt-4 text-sm sm:grid-cols-2">
           {displayedUsername && (
             <div className="min-w-0">
-              <p className="text-xs text-slate-500">Nome de utilizador</p>
+              <p className="text-xs text-slate-500">{t('profile.username')}</p>
               <p className="break-all font-mono font-semibold text-slate-900">
                 @{displayedUsername}
               </p>
             </div>
           )}
           <div className="min-w-0">
-            <p className="text-xs text-slate-500">E-mail</p>
+            <p className="text-xs text-slate-500">{t('profile.email')}</p>
             <p className="break-words font-medium text-slate-900">
-              {visibleEmail ?? 'Não associado'}
+              {visibleEmail ?? tx('Não associado', 'Not associated')}
             </p>
           </div>
           <div className="min-w-0">
-            <p className="text-xs text-slate-500">Perfil</p>
+            <p className="text-xs text-slate-500">{tx('Perfil', 'Role')}</p>
             <p className="font-medium text-slate-900">
               {isImpersonating
-                ? formatRoleLabel('FUNCIONARIO')
+                ? formatRoleLabel('FUNCIONARIO', language)
                 : profile
-                  ? formatRoleLabel(profile.role)
+                  ? formatRoleLabel(profile.role, language)
                   : '—'}
             </p>
           </div>
           <div className="min-w-0">
-            <p className="text-xs text-slate-500">Empresa</p>
+            <p className="text-xs text-slate-500">{t('profile.company')}</p>
             <p className="break-words font-medium text-slate-900">{company?.name ?? '—'}</p>
           </div>
           <div>
-            <p className="text-xs text-slate-500">Fuso horário</p>
+            <p className="text-xs text-slate-500">{tx('Fuso horário', 'Time zone')}</p>
             <p className="font-medium text-slate-900">Europe/Lisbon</p>
           </div>
         </div>
@@ -218,7 +226,7 @@ export function MyProfilePage() {
         {saved && (
           <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
             <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-            <span>Perfil atualizado com sucesso.</span>
+            <span>{tx('Perfil atualizado com sucesso.', 'Profile updated successfully.')}</span>
           </div>
         )}
 
@@ -230,7 +238,7 @@ export function MyProfilePage() {
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
             >
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-              <span>Guardar perfil</span>
+              <span>{tx('Guardar perfil', 'Save profile')}</span>
             </button>
           )}
 
@@ -240,10 +248,50 @@ export function MyProfilePage() {
             className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-rose-600 hover:bg-rose-50"
           >
             <LogOut className="h-4 w-4" />
-            <span>Terminar sessão</span>
+            <span>{t('app.logout')}</span>
           </button>
         </div>
       </form>
+
+      {/* Preferência persistente de idioma do utilizador */}
+      <section className="max-w-xl rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
+        <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+          <Globe className="h-4 w-4 text-indigo-600" />
+          <h2 className="text-sm font-bold text-slate-900">{t('profile.languageCard')}</h2>
+        </div>
+        <p className="mt-2 text-xs text-slate-500">
+          {tx(
+            'A preferência de idioma é guardada na sua conta e aplicada automaticamente em cada sessão.',
+            'Your language preference is saved to your account and applied automatically on every session.'
+          )}
+        </p>
+        <div className="mt-3 grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            disabled={savingLanguage}
+            onClick={() => void setLanguage('pt')}
+            className={`min-h-[44px] rounded-xl border px-4 py-2 text-xs font-bold transition ${
+              language === 'pt'
+                ? 'border-[#020D2B] bg-[#020D2B] text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            {t('app.language.portuguese')} (PT)
+          </button>
+          <button
+            type="button"
+            disabled={savingLanguage}
+            onClick={() => void setLanguage('en')}
+            className={`min-h-[44px] rounded-xl border px-4 py-2 text-xs font-bold transition ${
+              language === 'en'
+                ? 'border-[#020D2B] bg-[#020D2B] text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            {t('app.language.english')} (EN)
+          </button>
+        </div>
+      </section>
 
       {canChangePassword && (
         <form
@@ -252,7 +300,7 @@ export function MyProfilePage() {
         >
           <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
             <KeyRound className="h-4 w-4 text-indigo-600" />
-            <h2 className="text-sm font-bold text-slate-900">Alterar palavra-passe</h2>
+            <h2 className="text-sm font-bold text-slate-900">{t('profile.passwordCard')}</h2>
           </div>
 
           {passwordError && (
@@ -263,13 +311,18 @@ export function MyProfilePage() {
           {passwordSaved && (
             <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800">
               <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-              <span>Palavra-passe atualizada com sucesso.</span>
+              <span>
+                {tx('Palavra-passe atualizada com sucesso.', 'Password updated successfully.')}
+              </span>
             </div>
           )}
 
           <div>
             <label className="text-xs font-semibold text-slate-700">
-              Palavra-passe atual <span className="font-normal text-slate-400">(recomendado)</span>
+              {tx('Palavra-passe atual', 'Current password')}{' '}
+              <span className="font-normal text-slate-400">
+                ({tx('recomendado', 'recommended')})
+              </span>
             </label>
             <input
               type="password"
@@ -283,7 +336,9 @@ export function MyProfilePage() {
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="text-xs font-semibold text-slate-700">Nova palavra-passe</label>
+              <label className="text-xs font-semibold text-slate-700">
+                {t('auth.forcePassword.newLabel')}
+              </label>
               <input
                 required
                 minLength={6}
@@ -291,12 +346,14 @@ export function MyProfilePage() {
                 autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Mín. 6 carateres"
+                placeholder={tx('Mín. 6 carateres', 'Min. 6 characters')}
                 className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
               />
             </div>
             <div>
-              <label className="text-xs font-semibold text-slate-700">Confirmar nova passe</label>
+              <label className="text-xs font-semibold text-slate-700">
+                {t('auth.forcePassword.confirmLabel')}
+              </label>
               <input
                 required
                 minLength={6}
@@ -304,7 +361,7 @@ export function MyProfilePage() {
                 autoComplete="new-password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Repetir palavra-passe"
+                placeholder={tx('Repetir palavra-passe', 'Repeat password')}
                 className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
               />
             </div>
@@ -320,7 +377,11 @@ export function MyProfilePage() {
             ) : (
               <KeyRound className="h-4 w-4" />
             )}
-            <span>{updatingPassword ? 'A atualizar...' : 'Atualizar palavra-passe'}</span>
+            <span>
+              {updatingPassword
+                ? tx('A atualizar...', 'Updating...')
+                : tx('Atualizar palavra-passe', 'Update password')}
+            </span>
           </button>
         </form>
       )}

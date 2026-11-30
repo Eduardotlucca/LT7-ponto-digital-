@@ -1,3 +1,4 @@
+import { SupportedLanguage } from '../i18n/translations';
 import { CompanyRecord, EmployeeRecord, UserProfileRecord } from '../types/domain';
 import { recordAuditEntry } from './audit';
 
@@ -17,14 +18,20 @@ export interface ImpersonationSession {
   startedByName: string;
 }
 
-export function buildAdministrativeAccessBannerText(employeeName: string): string {
-  const safeName = employeeName.trim() || 'Funcionário';
-  return `ACESSO ADMINISTRATIVO — Você está visualizando o ambiente de ${safeName}`;
+export function buildAdministrativeAccessBannerText(
+  employeeName: string,
+  language: SupportedLanguage = 'pt'
+): string {
+  const safeName = employeeName.trim() || (language === 'en' ? 'Employee' : 'Funcionário');
+  return language === 'en'
+    ? `ADMINISTRATIVE ACCESS — You are viewing ${safeName}'s environment`
+    : `ACESSO ADMINISTRATIVO — Você está visualizando o ambiente de ${safeName}`;
 }
 
 export function formatImpersonationDuration(
   startedAtIso: string,
-  endedAtMs: number = Date.now()
+  endedAtMs: number = Date.now(),
+  language: SupportedLanguage = 'pt'
 ): { durationSeconds: number; label: string } {
   const startMs = Date.parse(startedAtIso);
   if (!Number.isFinite(startMs)) {
@@ -39,11 +46,12 @@ export function formatImpersonationDuration(
   const hours = Math.floor(diffSeconds / 3600);
   const minutes = Math.floor((diffSeconds % 3600) / 60);
   const seconds = diffSeconds % 60;
+  const hourUnit = language === 'en' ? 'h' : 'h';
 
   if (hours > 0) {
     return {
       durationSeconds: diffSeconds,
-      label: `${hours} h ${String(minutes).padStart(2, '0')} min ${String(seconds).padStart(2, '0')} s`,
+      label: `${hours} ${hourUnit} ${String(minutes).padStart(2, '0')} min ${String(seconds).padStart(2, '0')} s`,
     };
   }
 
@@ -53,7 +61,10 @@ export function formatImpersonationDuration(
   };
 }
 
-export function isRealMutationAllowed(isImpersonating: boolean): {
+export function isRealMutationAllowed(
+  isImpersonating: boolean,
+  language: SupportedLanguage = 'pt'
+): {
   allowed: boolean;
   reason: string | null;
 } {
@@ -61,7 +72,9 @@ export function isRealMutationAllowed(isImpersonating: boolean): {
     return {
       allowed: false,
       reason:
-        'Modo visualização administrativa: ações reais em nome do funcionário estão bloqueadas. Utilize o modo de teste local ou entre com a conta do funcionário.',
+        language === 'en'
+          ? 'Administrative view mode: real actions on behalf of the employee are blocked. Use local test mode or sign in with the employee account.'
+          : 'Modo visualização administrativa: ações reais em nome do funcionário estão bloqueadas. Utilize o modo de teste local ou entre com a conta do funcionário.',
     };
   }
   return { allowed: true, reason: null };

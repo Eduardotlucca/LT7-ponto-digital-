@@ -4,24 +4,30 @@ import { addDoc, collection, getDocs, query, serverTimestamp, where } from 'fire
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
+import { SupportedLanguage } from '../../i18n/translations';
 import { recordAuditEntry } from '../../services/audit';
 import { isRealMutationAllowed } from '../../services/impersonation';
 import { OccurrenceRecord, OperationType } from '../../types/domain';
 import { getLisbonDateKey } from '../../utils/geolocation';
 
-const OCCURRENCE_TYPE_OPTIONS: Array<{
-  value: OccurrenceRecord['type'];
-  label: string;
-}> = [
-  { value: 'FALTA_JUSTIFICADA', label: 'Falta justificada' },
-  { value: 'ATRASO', label: 'Atraso' },
-  { value: 'BAIXA_MEDICA', label: 'Baixa médica' },
-  { value: 'FERIAS', label: 'Férias / Licença' },
-  { value: 'OUTRO', label: 'Outro motivo' },
-];
-
-function formatOccurrenceTypeLabel(type: OccurrenceRecord['type']): string {
-  return OCCURRENCE_TYPE_OPTIONS.find((item) => item.value === type)?.label ?? type;
+function formatOccurrenceTypeLabel(
+  type: OccurrenceRecord['type'],
+  language: SupportedLanguage
+): string {
+  const en = language === 'en';
+  switch (type) {
+    case 'FALTA_JUSTIFICADA':
+      return en ? 'Justified absence' : 'Falta justificada';
+    case 'ATRASO':
+      return en ? 'Late arrival' : 'Atraso';
+    case 'BAIXA_MEDICA':
+      return en ? 'Medical leave' : 'Baixa médica';
+    case 'FERIAS':
+      return en ? 'Vacation / Leave' : 'Férias / Licença';
+    case 'OUTRO':
+      return en ? 'Other reason' : 'Outro motivo';
+  }
 }
 
 function formatDateInputToPT(isoDate: string): string {
@@ -33,6 +39,7 @@ function formatDateInputToPT(isoDate: string): string {
 export function MyJustificationsPage() {
   const { profile, company, effectiveEmployeeUid, effectiveEmployeeName, isImpersonating } =
     useAuth();
+  const { language, t, tx } = useLanguage();
 
   const [occurrences, setOccurrences] = useState<OccurrenceRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -44,6 +51,17 @@ export function MyJustificationsPage() {
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const isPendingAccount = Boolean(effectiveEmployeeUid?.startsWith('pendente-'));
+
+  const typeOptions: Array<{ value: OccurrenceRecord['type']; label: string }> = [
+    {
+      value: 'FALTA_JUSTIFICADA',
+      label: formatOccurrenceTypeLabel('FALTA_JUSTIFICADA', language),
+    },
+    { value: 'ATRASO', label: formatOccurrenceTypeLabel('ATRASO', language) },
+    { value: 'BAIXA_MEDICA', label: formatOccurrenceTypeLabel('BAIXA_MEDICA', language) },
+    { value: 'FERIAS', label: formatOccurrenceTypeLabel('FERIAS', language) },
+    { value: 'OUTRO', label: formatOccurrenceTypeLabel('OUTRO', language) },
+  ];
 
   const loadMyOccurrences = useCallback(async () => {
     if (!effectiveEmployeeUid || !company?.id || effectiveEmployeeUid.startsWith('pendente-')) {
@@ -77,13 +95,16 @@ export function MyJustificationsPage() {
     e.preventDefault();
     setFeedback(null);
 
-    const mutationCheck = isRealMutationAllowed(isImpersonating);
+    const mutationCheck = isRealMutationAllowed(isImpersonating, language);
     if (!mutationCheck.allowed) {
       setFeedback({
         kind: 'err',
         text:
           mutationCheck.reason ??
-          'Envio de justificações bloqueado em modo de visualização administrativa.',
+          tx(
+            'Envio de justificações bloqueado em modo de visualização administrativa.',
+            'Submitting justifications is blocked in administrative view mode.'
+          ),
       });
       return;
     }
@@ -94,7 +115,10 @@ export function MyJustificationsPage() {
     if (cleanNotes.length < 3) {
       setFeedback({
         kind: 'err',
-        text: 'Descreva o motivo da justificação com pelo menos 3 carateres.',
+        text: tx(
+          'Descreva o motivo da justificação com pelo menos 3 carateres.',
+          'Please describe the reason with at least 3 characters.'
+        ),
       });
       return;
     }
@@ -103,7 +127,7 @@ export function MyJustificationsPage() {
     if (dateLabel.length < 4 || dateLabel.length > 40) {
       setFeedback({
         kind: 'err',
-        text: 'Indique uma data válida para a justificação.',
+        text: tx('Indique uma data válida para a justificação.', 'Enter a valid date.'),
       });
       return;
     }
@@ -134,7 +158,7 @@ export function MyJustificationsPage() {
         targetCollection: 'occurrences',
         targetId: ref.id,
         summary:
-          `Justificação (${formatOccurrenceTypeLabel(type)}) para ${dateLabel} submetida por ${profile.fullName}.`.slice(
+          `Justificação (${formatOccurrenceTypeLabel(type, 'pt')}) para ${dateLabel} submetida por ${profile.fullName}.`.slice(
             0,
             295
           ),
@@ -144,7 +168,10 @@ export function MyJustificationsPage() {
       setNotes('');
       setFeedback({
         kind: 'ok',
-        text: 'Justificação submetida com sucesso para análise do administrador da empresa.',
+        text: tx(
+          'Justificação submetida com sucesso para análise do administrador da empresa.',
+          'Justification submitted successfully for company administrator review.'
+        ),
       });
       await loadMyOccurrences();
     } catch (err) {
@@ -154,19 +181,27 @@ export function MyJustificationsPage() {
     }
   };
 
+  const employeeDisplayName = effectiveEmployeeName || t('employee.defaultName');
+
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Justificações"
-        subtitle={`Submissão e acompanhamento de ausências, atrasos e baixas de ${effectiveEmployeeName || 'colaborador'}.`}
+        title={t('justifications.title')}
+        subtitle={tx(
+          'Submissão e acompanhamento de ausências, atrasos e baixas de {name}.',
+          'Submit and track absences, delays, and medical leaves for {name}.',
+          { name: employeeDisplayName }
+        )}
       />
 
       {isImpersonating && (
         <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs font-medium text-amber-950">
           <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
           <span>
-            Modo visualização administrativa: consulta apenas em modo só de leitura. O envio de
-            novas justificações só pode ser feito pelo próprio funcionário autenticado.
+            {tx(
+              'Modo visualização administrativa: consulta apenas em modo só de leitura. O envio de novas justificações só pode ser feito pelo próprio funcionário autenticado.',
+              'Administrative view mode: read-only access. New justifications can only be submitted by the authenticated employee.'
+            )}
           </span>
         </div>
       )}
@@ -176,12 +211,12 @@ export function MyJustificationsPage() {
           onSubmit={(e) => void handleSubmit(e)}
           className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6"
         >
-          <h2 className="text-sm font-bold text-slate-900">Nova justificação</h2>
+          <h2 className="text-sm font-bold text-slate-900">{t('justifications.new')}</h2>
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="min-w-0">
               <label htmlFor="just-type" className="text-xs font-semibold text-slate-700">
-                Tipo de ocorrência
+                {tx('Tipo de ocorrência', 'Occurrence type')}
               </label>
               <select
                 id="just-type"
@@ -189,7 +224,7 @@ export function MyJustificationsPage() {
                 onChange={(e) => setType(e.target.value as OccurrenceRecord['type'])}
                 className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500"
               >
-                {OCCURRENCE_TYPE_OPTIONS.map((opt) => (
+                {typeOptions.map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
                   </option>
@@ -199,7 +234,7 @@ export function MyJustificationsPage() {
 
             <div className="min-w-0">
               <label htmlFor="just-date" className="text-xs font-semibold text-slate-700">
-                Data da ocorrência
+                {tx('Data da ocorrência', 'Occurrence date')}
               </label>
               <input
                 id="just-date"
@@ -214,7 +249,7 @@ export function MyJustificationsPage() {
 
           <div>
             <label htmlFor="just-notes" className="text-xs font-semibold text-slate-700">
-              Motivo / observações
+              {tx('Motivo / observações', 'Reason / notes')}
             </label>
             <textarea
               id="just-notes"
@@ -224,7 +259,10 @@ export function MyJustificationsPage() {
               maxLength={500}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Ex.: Consulta médica de urgência entre as 09:00 e as 11:00."
+              placeholder={tx(
+                'Ex.: Consulta médica de urgência entre as 09:00 e as 11:00.',
+                'e.g. Urgent medical appointment between 09:00 and 11:00.'
+              )}
               className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500"
             />
           </div>
@@ -256,7 +294,9 @@ export function MyJustificationsPage() {
             ) : (
               <Send className="h-4 w-4" />
             )}
-            <span>{submitting ? 'A submeter...' : 'Submeter justificação'}</span>
+            <span>
+              {submitting ? tx('A submeter...', 'Submitting...') : t('justifications.submit')}
+            </span>
           </button>
         </form>
       )}
@@ -264,23 +304,28 @@ export function MyJustificationsPage() {
       <div className="rounded-2xl border border-slate-200 bg-white">
         <div className="border-b border-slate-100 px-4 py-4 sm:px-5">
           <h2 className="text-sm font-bold text-slate-900">
-            Histórico de justificações ({occurrences.length})
+            {tx('Histórico de justificações ({count})', 'Justification history ({count})', {
+              count: occurrences.length,
+            })}
           </h2>
         </div>
 
         {loading ? (
           <div className="flex items-center gap-2 p-6 text-sm text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-            <span>A carregar justificações...</span>
+            <span>{tx('A carregar justificações...', 'Loading justifications...')}</span>
           </div>
         ) : occurrences.length === 0 ? (
           <div className="flex flex-col items-center justify-center p-8 text-center sm:p-10">
             <ClipboardCheck className="h-8 w-8 text-slate-300" />
             <p className="mt-2 text-sm font-semibold text-slate-700">
-              Sem justificações registadas
+              {t('justifications.empty')}
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Quando enviar uma justificação de falta ou atraso, o estado de aprovação surgirá aqui.
+              {tx(
+                'Quando enviar uma justificação de falta ou atraso, o estado de aprovação surgirá aqui.',
+                'When you submit a justification for an absence or delay, its approval status will appear here.'
+              )}
             </p>
           </div>
         ) : (
@@ -292,7 +337,7 @@ export function MyJustificationsPage() {
               >
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-slate-900">
-                    {formatOccurrenceTypeLabel(occ.type)}{' '}
+                    {formatOccurrenceTypeLabel(occ.type, language)}{' '}
                     <span className="font-mono text-xs font-medium text-slate-500 tabular-nums">
                       · {occ.dateLabel}
                     </span>
@@ -309,10 +354,10 @@ export function MyJustificationsPage() {
                   }`}
                 >
                   {occ.status === 'APROVADA'
-                    ? 'Aprovada'
+                    ? tx('Aprovada', 'Approved')
                     : occ.status === 'REJEITADA'
-                      ? 'Rejeitada'
-                      : 'Pendente'}
+                      ? tx('Rejeitada', 'Rejected')
+                      : tx('Pendente', 'Pending')}
                 </span>
               </li>
             ))}

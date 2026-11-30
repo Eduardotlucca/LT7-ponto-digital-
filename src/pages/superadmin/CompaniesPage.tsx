@@ -17,6 +17,7 @@ import { PageHeader } from '../../components/common/PageHeader';
 import { SidebarAvatar } from '../../components/common/SidebarAvatar';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
 import { CompanyRecord, CompanyStatus, OperationType, PlanRecord } from '../../types/domain';
 import { formatCurrencyEUR } from '../../utils/formatters';
@@ -28,6 +29,7 @@ import {
 
 export function CompaniesPage() {
   const { profile, selectCompany, startCompanyAdminAccess, reloadCompanies } = useAuth();
+  const { language, tx } = useLanguage();
   const navigate = useNavigate();
   const [companies, setCompanies] = useState<CompanyRecord[]>([]);
   const [plans, setPlans] = useState<PlanRecord[]>([]);
@@ -121,7 +123,8 @@ export function CompaniesPage() {
         setEditForm((prev) => ({ ...prev, logoUrl: dataUrl }));
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Erro ao processar logótipo.';
+      const message =
+        err instanceof Error ? err.message : tx('Erro ao processar logótipo.', 'Error processing logo.');
       if (mode === 'create') {
         setFormError(message);
       } else {
@@ -136,22 +139,42 @@ export function CompaniesPage() {
     setFormError(null);
 
     if (!/^\d{9}$/.test(form.nif.trim())) {
-      setFormError('O NIF português deve conter exatamente 9 dígitos.');
+      setFormError(
+        tx(
+          'O NIF português deve conter exatamente 9 dígitos.',
+          'Portuguese tax ID (NIF) must contain exactly 9 digits.'
+        )
+      );
       return;
     }
     if (!/^\d{4}-\d{3}$/.test(form.postalCode.trim())) {
-      setFormError('O código postal deve seguir o formato XXXX-XXX.');
+      setFormError(
+        tx(
+          'O código postal deve seguir o formato XXXX-XXX.',
+          'Postal code must follow the XXXX-XXX format.'
+        )
+      );
       return;
     }
     if (!isValidCompanyLogoInput(form.logoUrl)) {
-      setFormError('O logótipo deve ser uma imagem carregada ou um link HTTPS válido.');
+      setFormError(
+        tx(
+          'O logótipo deve ser uma imagem carregada ou um link HTTPS válido.',
+          'Logo must be an uploaded image or a valid HTTPS link.'
+        )
+      );
       return;
     }
 
     const parsedNormalRate = Number(form.normalHourlyRateEur.replace(',', '.'));
     const parsedOvertimeRate = Number(form.overtimeHourlyRateEur.replace(',', '.'));
     if (!Number.isFinite(parsedNormalRate) || parsedNormalRate < 0 || parsedNormalRate > 5000) {
-      setFormError('O valor da hora normal deve estar entre 0 e 5000 EUR.');
+      setFormError(
+        tx(
+          'O valor da hora normal deve estar entre 0 e 5000 EUR.',
+          'Normal hourly rate must be between 0 and 5000 EUR.'
+        )
+      );
       return;
     }
     if (
@@ -159,7 +182,12 @@ export function CompaniesPage() {
       parsedOvertimeRate < 0 ||
       parsedOvertimeRate > 5000
     ) {
-      setFormError('O valor da hora extra deve estar entre 0 e 5000 EUR.');
+      setFormError(
+        tx(
+          'O valor da hora extra deve estar entre 0 e 5000 EUR.',
+          'Overtime hourly rate must be between 0 and 5000 EUR.'
+        )
+      );
       return;
     }
 
@@ -240,7 +268,9 @@ export function CompaniesPage() {
       });
       await loadData();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Erro ao registar empresa.');
+      setFormError(
+        err instanceof Error ? err.message : tx('Erro ao registar empresa.', 'Error registering company.')
+      );
     } finally {
       setSubmitting(false);
     }
@@ -276,18 +306,33 @@ export function CompaniesPage() {
     setEditError(null);
 
     if (!/^\d{4}-\d{3}$/.test(editForm.postalCode.trim())) {
-      setEditError('O código postal deve seguir o formato XXXX-XXX.');
+      setEditError(
+        tx(
+          'O código postal deve seguir o formato XXXX-XXX.',
+          'Postal code must follow the XXXX-XXX format.'
+        )
+      );
       return;
     }
     if (!isValidCompanyLogoInput(editForm.logoUrl)) {
-      setEditError('O logótipo deve ser uma imagem carregada ou um link HTTPS válido.');
+      setEditError(
+        tx(
+          'O logótipo deve ser uma imagem carregada ou um link HTTPS válido.',
+          'Logo must be an uploaded image or a valid HTTPS link.'
+        )
+      );
       return;
     }
 
     const parsedNormalRate = Number(editForm.normalHourlyRateEur.replace(',', '.'));
     const parsedOvertimeRate = Number(editForm.overtimeHourlyRateEur.replace(',', '.'));
     if (!Number.isFinite(parsedNormalRate) || parsedNormalRate < 0 || parsedNormalRate > 5000) {
-      setEditError('O valor da hora normal deve estar entre 0 e 5000 EUR.');
+      setEditError(
+        tx(
+          'O valor da hora normal deve estar entre 0 e 5000 EUR.',
+          'Normal hourly rate must be between 0 and 5000 EUR.'
+        )
+      );
       return;
     }
     if (
@@ -295,7 +340,12 @@ export function CompaniesPage() {
       parsedOvertimeRate < 0 ||
       parsedOvertimeRate > 5000
     ) {
-      setEditError('O valor da hora extra deve estar entre 0 e 5000 EUR.');
+      setEditError(
+        tx(
+          'O valor da hora extra deve estar entre 0 e 5000 EUR.',
+          'Overtime hourly rate must be between 0 and 5000 EUR.'
+        )
+      );
       return;
     }
 
@@ -332,7 +382,9 @@ export function CompaniesPage() {
       await loadData();
       setEditingCompany(null);
     } catch (err) {
-      setEditError(err instanceof Error ? err.message : 'Erro ao atualizar empresa.');
+      setEditError(
+        err instanceof Error ? err.message : tx('Erro ao atualizar empresa.', 'Error updating company.')
+      );
     } finally {
       setEditSubmitting(false);
     }
@@ -381,11 +433,21 @@ export function CompaniesPage() {
 
   const planMap = new Map(plans.map((p) => [p.id, p]));
 
+  const formatCompanyStatus = (status: CompanyStatus) => {
+    if (status === 'ATIVA') return tx('Ativa', 'Active');
+    if (status === 'TRIAL') return tx('Experimental', 'Trial');
+    if (status === 'SUSPENSA') return tx('Suspensa', 'Suspended');
+    return status;
+  };
+
   return (
     <div>
       <PageHeader
-        title="Empresas"
-        subtitle="Cadastro de clientes SaaS com logótipo, ambiente isolado por companyId, acesso ao painel e teste de ponto."
+        title={tx('Empresas', 'Companies')}
+        subtitle={tx(
+          'Cadastro de clientes SaaS com logótipo, ambiente isolado por companyId, acesso ao painel e teste de ponto.',
+          'SaaS client directory with logo, isolated companyId environment, panel access, and clock-in testing.'
+        )}
         actions={
           <button
             type="button"
@@ -393,7 +455,7 @@ export function CompaniesPage() {
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700"
           >
             <Plus className="h-4 w-4" />
-            <span>Nova empresa</span>
+            <span>{tx('Nova empresa', 'New company')}</span>
           </button>
         }
       />
@@ -404,7 +466,7 @@ export function CompaniesPage() {
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Pesquisar por nome ou NIF..."
+          placeholder={tx('Pesquisar por nome ou NIF...', 'Search by name or NIF...')}
           className="w-full text-sm text-slate-900 outline-none placeholder:text-slate-400"
         />
       </div>
@@ -413,14 +475,19 @@ export function CompaniesPage() {
         {loading ? (
           <div className="flex items-center gap-2 p-6 text-sm text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-            <span>A carregar empresas...</span>
+            <span>{tx('A carregar empresas...', 'Loading companies...')}</span>
           </div>
         ) : filtered.length === 0 ? (
           <div className="flex flex-col items-center justify-center p-10 text-center">
             <Building2 className="h-8 w-8 text-slate-300" />
-            <p className="mt-2 text-sm font-semibold text-slate-700">Sem empresas registadas</p>
+            <p className="mt-2 text-sm font-semibold text-slate-700">
+              {tx('Sem empresas registadas', 'No companies registered')}
+            </p>
             <p className="mt-1 text-xs text-slate-500">
-              Registe uma empresa para gerir obras, funcionários e testar a marcação de ponto.
+              {tx(
+                'Registe uma empresa para gerir obras, funcionários e testar a marcação de ponto.',
+                'Register a company to manage sites, employees, and test time tracking.'
+              )}
             </p>
           </div>
         ) : (
@@ -428,12 +495,12 @@ export function CompaniesPage() {
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500">
                 <tr>
-                  <th className="px-5 py-3">Empresa</th>
-                  <th className="px-5 py-3">NIF</th>
-                  <th className="px-5 py-3">Localidade</th>
-                  <th className="px-5 py-3">Plano</th>
-                  <th className="px-5 py-3">Estado</th>
-                  <th className="px-5 py-3 text-right">Ações</th>
+                  <th className="px-5 py-3">{tx('Empresa', 'Company')}</th>
+                  <th className="px-5 py-3">{tx('NIF', 'Tax ID')}</th>
+                  <th className="px-5 py-3">{tx('Localidade', 'City')}</th>
+                  <th className="px-5 py-3">{tx('Plano', 'Plan')}</th>
+                  <th className="px-5 py-3">{tx('Estado', 'Status')}</th>
+                  <th className="px-5 py-3 text-right">{tx('Ações', 'Actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -464,14 +531,14 @@ export function CompaniesPage() {
                       </td>
                       <td className="px-5 py-3.5 text-xs text-slate-700">
                         {plan
-                          ? `${plan.name} · ${formatCurrencyEUR(plan.monthlyPriceEur)}/mês`
+                          ? `${plan.name} · ${formatCurrencyEUR(plan.monthlyPriceEur, language)}/${tx('mês', 'mo')}`
                           : c.planId}
                       </td>
                       <td className="px-5 py-3.5 text-xs font-semibold">
                         <span
                           className={c.status === 'ATIVA' ? 'text-emerald-700' : 'text-amber-700'}
                         >
-                          {c.status}
+                          {formatCompanyStatus(c.status)}
                         </span>
                       </td>
                       <td className="px-5 py-3.5 text-right">
@@ -482,7 +549,7 @@ export function CompaniesPage() {
                             className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
                           >
                             <Settings2 className="h-3.5 w-3.5 text-indigo-600" />
-                            <span>Configurar</span>
+                            <span>{tx('Configurar', 'Configure')}</span>
                           </button>
                           <button
                             type="button"
@@ -490,7 +557,7 @@ export function CompaniesPage() {
                             className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
                           >
                             <LayoutDashboard className="h-3.5 w-3.5" />
-                            <span>Abrir painel</span>
+                            <span>{tx('Abrir painel', 'Open panel')}</span>
                           </button>
                           <button
                             type="button"
@@ -498,14 +565,14 @@ export function CompaniesPage() {
                             className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
                           >
                             <Fingerprint className="h-3.5 w-3.5" />
-                            <span>Acessar ambiente</span>
+                            <span>{tx('Acessar ambiente', 'Access environment')}</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => void handleToggleStatus(c)}
                             className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
                           >
-                            {c.status === 'ATIVA' ? 'Suspender' : 'Ativar'}
+                            {c.status === 'ATIVA' ? tx('Suspender', 'Suspend') : tx('Ativar', 'Activate')}
                           </button>
                         </div>
                       </td>
@@ -522,11 +589,13 @@ export function CompaniesPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
           <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-              <h2 className="text-lg font-bold text-slate-900">Registar nova empresa</h2>
+              <h2 className="text-lg font-bold text-slate-900">
+                {tx('Registar nova empresa', 'Register new company')}
+              </h2>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                aria-label="Fechar"
+                aria-label={tx('Fechar', 'Close')}
                 className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               >
                 <X className="h-5 w-5" />
@@ -542,12 +611,15 @@ export function CompaniesPage() {
             <form onSubmit={handleCreate} className="mt-4 grid gap-3.5 sm:grid-cols-2">
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 sm:col-span-2">
                 <p className="mb-2.5 text-xs font-semibold text-slate-700">
-                  Logótipo da empresa (exibido na barra lateral web)
+                  {tx(
+                    'Logótipo da empresa (exibido na barra lateral web)',
+                    'Company logo (shown in the web sidebar)'
+                  )}
                 </p>
                 <div className="flex flex-wrap items-center gap-3.5">
                   <SidebarAvatar
                     src={form.logoUrl}
-                    alt={form.name || 'Logótipo da empresa'}
+                    alt={form.name || tx('Logótipo da empresa', 'Company logo')}
                     fallbackLabel={form.name || 'EM'}
                     kind="company"
                     size="lg"
@@ -570,7 +642,7 @@ export function CompaniesPage() {
                         className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
                       >
                         <ImagePlus className="h-3.5 w-3.5" />
-                        <span>Carregar imagem</span>
+                        <span>{tx('Carregar imagem', 'Upload image')}</span>
                       </button>
                       {form.logoUrl && (
                         <button
@@ -579,7 +651,7 @@ export function CompaniesPage() {
                           className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          <span>Remover</span>
+                          <span>{tx('Remover', 'Remove')}</span>
                         </button>
                       )}
                     </div>
@@ -589,8 +661,11 @@ export function CompaniesPage() {
                       onChange={(e) => setForm({ ...form, logoUrl: e.target.value })}
                       placeholder={
                         form.logoUrl.startsWith('data:')
-                          ? 'Imagem carregada localmente'
-                          : 'Ou cole o URL HTTPS da logo (https://...)'
+                          ? tx('Imagem carregada localmente', 'Image uploaded locally')
+                          : tx(
+                              'Ou cole o URL HTTPS da logo (https://...)',
+                              'Or paste the logo HTTPS URL (https://...)'
+                            )
                       }
                       className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
                     />
@@ -599,18 +674,22 @@ export function CompaniesPage() {
               </div>
 
               <div className="sm:col-span-2">
-                <label className="text-xs font-semibold text-slate-700">Denominação social</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Denominação social', 'Company legal name')}
+                </label>
                 <input
                   required
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder="Ex: Lusitana Engenharia, Lda."
+                  placeholder={tx('Ex: Lusitana Engenharia, Lda.', 'E.g. Lusitana Engineering Ltd.')}
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 />
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700">NIF (9 dígitos)</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('NIF (9 dígitos)', 'Tax ID / NIF (9 digits)')}
+                </label>
                 <input
                   required
                   maxLength={9}
@@ -622,7 +701,9 @@ export function CompaniesPage() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700">Telemóvel / Telefone</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Telemóvel / Telefone', 'Mobile / Phone')}
+                </label>
                 <input
                   required
                   value={form.phone}
@@ -633,7 +714,9 @@ export function CompaniesPage() {
               </div>
 
               <div className="sm:col-span-2">
-                <label className="text-xs font-semibold text-slate-700">E-mail corporativo</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('E-mail corporativo', 'Corporate email')}
+                </label>
                 <input
                   required
                   type="email"
@@ -645,7 +728,9 @@ export function CompaniesPage() {
               </div>
 
               <div className="sm:col-span-2">
-                <label className="text-xs font-semibold text-slate-700">Morada</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Morada', 'Address')}
+                </label>
                 <input
                   required
                   value={form.address}
@@ -656,7 +741,9 @@ export function CompaniesPage() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700">Código postal</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Código postal', 'Postal code')}
+                </label>
                 <input
                   required
                   value={form.postalCode}
@@ -667,18 +754,22 @@ export function CompaniesPage() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700">Localidade</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Localidade', 'City')}
+                </label>
                 <input
                   required
                   value={form.city}
                   onChange={(e) => setForm({ ...form, city: e.target.value })}
-                  placeholder="Lisboa"
+                  placeholder={tx('Lisboa', 'Lisbon')}
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 />
               </div>
 
               <div className="sm:col-span-2">
-                <label className="text-xs font-semibold text-slate-700">Plano de subscrição</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Plano de subscrição', 'Subscription plan')}
+                </label>
                 <select
                   value={form.planId}
                   onChange={(e) => setForm({ ...form, planId: e.target.value })}
@@ -686,8 +777,11 @@ export function CompaniesPage() {
                 >
                   {plans.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} — {formatCurrencyEUR(p.monthlyPriceEur)}/mês (até {p.maxEmployees}{' '}
-                      funcionários)
+                      {p.name} — {formatCurrencyEUR(p.monthlyPriceEur, language)}/{tx('mês', 'mo')} (
+                      {tx('até {{max}} funcionários', 'up to {{max}} employees', {
+                        max: p.maxEmployees,
+                      })}
+                      )
                     </option>
                   ))}
                 </select>
@@ -695,7 +789,7 @@ export function CompaniesPage() {
 
               <div>
                 <label className="text-xs font-semibold text-slate-700">
-                  Valor hora normal (€/h)
+                  {tx('Valor hora normal (€/h)', 'Normal hourly rate (€/h)')}
                 </label>
                 <input
                   required
@@ -711,7 +805,7 @@ export function CompaniesPage() {
 
               <div>
                 <label className="text-xs font-semibold text-slate-700">
-                  Valor hora extra (€/h)
+                  {tx('Valor hora extra (€/h)', 'Overtime hourly rate (€/h)')}
                 </label>
                 <input
                   required
@@ -727,12 +821,17 @@ export function CompaniesPage() {
 
               <div className="mt-2 border-t border-slate-100 pt-3 sm:col-span-2">
                 <p className="text-xs font-bold text-slate-700">
-                  Convite ao Administrador Inicial da Empresa
+                  {tx(
+                    'Convite ao Administrador Inicial da Empresa',
+                    'Initial Company Administrator Invitation'
+                  )}
                 </p>
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700">Nome completo</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Nome completo', 'Full name')}
+                </label>
                 <input
                   required
                   value={form.adminName}
@@ -743,7 +842,9 @@ export function CompaniesPage() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700">E-mail de acesso</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('E-mail de acesso', 'Access email')}
+                </label>
                 <input
                   required
                   type="email"
@@ -760,7 +861,7 @@ export function CompaniesPage() {
                   onClick={() => setModalOpen(false)}
                   className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50"
                 >
-                  Cancelar
+                  {tx('Cancelar', 'Cancel')}
                 </button>
                 <button
                   type="submit"
@@ -768,7 +869,11 @@ export function CompaniesPage() {
                   className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
                 >
                   {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                  <span>{submitting ? 'A criar...' : 'Criar empresa e convidar'}</span>
+                  <span>
+                    {submitting
+                      ? tx('A criar...', 'Creating...')
+                      : tx('Criar empresa e convidar', 'Create company & invite')}
+                  </span>
                 </button>
               </div>
             </form>
@@ -781,15 +886,21 @@ export function CompaniesPage() {
           <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div>
-                <h2 className="text-lg font-bold text-slate-900">Configurar empresa</h2>
+                <h2 className="text-lg font-bold text-slate-900">
+                  {tx('Configurar empresa', 'Configure company')}
+                </h2>
                 <p className="text-xs text-slate-500">
-                  NIF {editingCompany.nif} · Defina a logo exibida na barra lateral da empresa
+                  {tx(
+                    'NIF {{nif}} · Defina a logo exibida na barra lateral da empresa',
+                    'Tax ID {{nif}} · Set the logo shown in the company sidebar',
+                    { nif: editingCompany.nif }
+                  )}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setEditingCompany(null)}
-                aria-label="Fechar"
+                aria-label={tx('Fechar', 'Close')}
                 className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               >
                 <X className="h-5 w-5" />
@@ -805,7 +916,7 @@ export function CompaniesPage() {
             <form onSubmit={handleSaveEdit} className="mt-4 grid gap-3.5 sm:grid-cols-2">
               <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3.5 sm:col-span-2">
                 <p className="mb-2.5 text-xs font-bold text-slate-800">
-                  Logo da empresa (barra lateral web)
+                  {tx('Logo da empresa (barra lateral web)', 'Company logo (web sidebar)')}
                 </p>
                 <div className="flex flex-wrap items-center gap-3.5">
                   <SidebarAvatar
@@ -833,7 +944,7 @@ export function CompaniesPage() {
                         className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
                       >
                         <ImagePlus className="h-3.5 w-3.5" />
-                        <span>Carregar logo</span>
+                        <span>{tx('Carregar logo', 'Upload logo')}</span>
                       </button>
                       {editForm.logoUrl && (
                         <button
@@ -842,7 +953,7 @@ export function CompaniesPage() {
                           className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          <span>Remover logo</span>
+                          <span>{tx('Remover logo', 'Remove logo')}</span>
                         </button>
                       )}
                     </div>
@@ -852,8 +963,14 @@ export function CompaniesPage() {
                       onChange={(e) => setEditForm({ ...editForm, logoUrl: e.target.value })}
                       placeholder={
                         editForm.logoUrl.startsWith('data:')
-                          ? 'Imagem carregada (guardada em base64 segura)'
-                          : 'Ou cole o URL HTTPS da logo (https://...)'
+                          ? tx(
+                              'Imagem carregada (guardada em base64 segura)',
+                              'Image uploaded (saved as secure base64)'
+                            )
+                          : tx(
+                              'Ou cole o URL HTTPS da logo (https://...)',
+                              'Or paste the logo HTTPS URL (https://...)'
+                            )
                       }
                       className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
                     />
@@ -862,7 +979,9 @@ export function CompaniesPage() {
               </div>
 
               <div className="sm:col-span-2">
-                <label className="text-xs font-semibold text-slate-700">Denominação social</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Denominação social', 'Company legal name')}
+                </label>
                 <input
                   required
                   value={editForm.name}
@@ -872,7 +991,9 @@ export function CompaniesPage() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700">E-mail corporativo</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('E-mail corporativo', 'Corporate email')}
+                </label>
                 <input
                   required
                   type="email"
@@ -883,7 +1004,9 @@ export function CompaniesPage() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700">Telemóvel / Telefone</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Telemóvel / Telefone', 'Mobile / Phone')}
+                </label>
                 <input
                   required
                   value={editForm.phone}
@@ -893,7 +1016,9 @@ export function CompaniesPage() {
               </div>
 
               <div className="sm:col-span-2">
-                <label className="text-xs font-semibold text-slate-700">Morada</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Morada', 'Address')}
+                </label>
                 <input
                   required
                   value={editForm.address}
@@ -903,7 +1028,9 @@ export function CompaniesPage() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700">Código postal</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Código postal', 'Postal code')}
+                </label>
                 <input
                   required
                   value={editForm.postalCode}
@@ -913,7 +1040,9 @@ export function CompaniesPage() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700">Localidade</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Localidade', 'City')}
+                </label>
                 <input
                   required
                   value={editForm.city}
@@ -923,7 +1052,9 @@ export function CompaniesPage() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700">Plano de subscrição</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Plano de subscrição', 'Subscription plan')}
+                </label>
                 <select
                   value={editForm.planId}
                   onChange={(e) => setEditForm({ ...editForm, planId: e.target.value })}
@@ -931,14 +1062,16 @@ export function CompaniesPage() {
                 >
                   {plans.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} ({formatCurrencyEUR(p.monthlyPriceEur)}/mês)
+                      {p.name} ({formatCurrencyEUR(p.monthlyPriceEur, language)}/{tx('mês', 'mo')})
                     </option>
                   ))}
                 </select>
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700">Estado</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Estado', 'Status')}
+                </label>
                 <select
                   value={editForm.status}
                   onChange={(e) =>
@@ -946,15 +1079,15 @@ export function CompaniesPage() {
                   }
                   className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 >
-                  <option value="ATIVA">ATIVA</option>
-                  <option value="TRIAL">TRIAL</option>
-                  <option value="SUSPENSA">SUSPENSA</option>
+                  <option value="ATIVA">{tx('Ativa', 'Active')}</option>
+                  <option value="TRIAL">{tx('Experimental', 'Trial')}</option>
+                  <option value="SUSPENSA">{tx('Suspensa', 'Suspended')}</option>
                 </select>
               </div>
 
               <div>
                 <label className="text-xs font-semibold text-slate-700">
-                  Valor hora normal (€/h)
+                  {tx('Valor hora normal (€/h)', 'Normal hourly rate (€/h)')}
                 </label>
                 <input
                   required
@@ -972,7 +1105,7 @@ export function CompaniesPage() {
 
               <div>
                 <label className="text-xs font-semibold text-slate-700">
-                  Valor hora extra (€/h)
+                  {tx('Valor hora extra (€/h)', 'Overtime hourly rate (€/h)')}
                 </label>
                 <input
                   required
@@ -994,7 +1127,7 @@ export function CompaniesPage() {
                   onClick={() => setEditingCompany(null)}
                   className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50"
                 >
-                  Cancelar
+                  {tx('Cancelar', 'Cancel')}
                 </button>
                 <button
                   type="submit"
@@ -1002,7 +1135,11 @@ export function CompaniesPage() {
                   className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
                 >
                   {editSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                  <span>{editSubmitting ? 'A guardar...' : 'Guardar configuração'}</span>
+                  <span>
+                    {editSubmitting
+                      ? tx('A guardar...', 'Saving...')
+                      : tx('Guardar configuração', 'Save configuration')}
+                  </span>
                 </button>
               </div>
             </form>

@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { Download, FileText, Printer, X } from 'lucide-react';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { formatCurrencyEUR } from '../../utils/formatters';
 import { formatMinutesAsHoursPT, MonthlyReportData } from '../../utils/monthlyReport';
 
@@ -22,6 +23,7 @@ export function PdfPreviewModal({
   summary,
   onClose,
 }: PdfPreviewModalProps) {
+  const { language, tx } = useLanguage();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   if (!isOpen || !blobUrl) return null;
@@ -46,7 +48,10 @@ export function PdfPreviewModal({
             <div className="min-w-0">
               <h2 className="truncate text-base font-bold text-slate-900">{title}</h2>
               <p className="text-xs text-slate-500">
-                Período {periodLabel} · Ficheiro {filename}
+                {tx('Período {period} · Ficheiro {file}', 'Period {period} · File {file}', {
+                  period: periodLabel,
+                  file: filename,
+                })}
               </p>
             </div>
           </div>
@@ -58,7 +63,7 @@ export function PdfPreviewModal({
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               <Printer className="h-3.5 w-3.5" />
-              <span>Imprimir</span>
+              <span>{tx('Imprimir', 'Print')}</span>
             </button>
             <a
               href={blobUrl}
@@ -66,12 +71,12 @@ export function PdfPreviewModal({
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
             >
               <Download className="h-3.5 w-3.5" />
-              <span>Descarregar PDF</span>
+              <span>{tx('Descarregar PDF', 'Download PDF')}</span>
             </a>
             <button
               type="button"
               onClick={onClose}
-              aria-label="Fechar pré-visualização PDF"
+              aria-label={tx('Fechar pré-visualização PDF', 'Close PDF preview')}
               className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             >
               <X className="h-5 w-5" />
@@ -83,49 +88,64 @@ export function PdfPreviewModal({
           <div className="border-b border-slate-100 bg-slate-50/70 px-5 py-3">
             <div className="grid gap-3 sm:grid-cols-4">
               <div>
-                <p className="text-[11px] font-medium text-slate-500">Horas normais</p>
+                <p className="text-[11px] font-medium text-slate-500">
+                  {tx('Horas normais', 'Regular hours')}
+                </p>
                 <p className="text-sm font-bold text-slate-900 tabular-nums">
                   {formatMinutesAsHoursPT(summary.totalNormalMinutes)} ·{' '}
-                  {formatCurrencyEUR(summary.totalNormalPayEur)}
+                  {formatCurrencyEUR(summary.totalNormalPayEur, language)}
                 </p>
                 <p className="text-[11px] text-slate-400 tabular-nums">
-                  Taxa: {formatCurrencyEUR(summary.normalHourlyRateEur)}/h
+                  {tx('Taxa: {rate}/h', 'Rate: {rate}/h', {
+                    rate: formatCurrencyEUR(summary.normalHourlyRateEur, language),
+                  })}
                 </p>
               </div>
               <div>
-                <p className="text-[11px] font-medium text-slate-500">Horas extras</p>
+                <p className="text-[11px] font-medium text-slate-500">
+                  {tx('Horas extras', 'Overtime hours')}
+                </p>
                 <p className="text-sm font-bold text-amber-700 tabular-nums">
                   {formatMinutesAsHoursPT(summary.totalOvertimeMinutes)} ·{' '}
-                  {formatCurrencyEUR(summary.totalOvertimePayEur)}
+                  {formatCurrencyEUR(summary.totalOvertimePayEur, language)}
                 </p>
                 <p className="text-[11px] text-slate-400 tabular-nums">
-                  Taxa: {formatCurrencyEUR(summary.overtimeHourlyRateEur)}/h
+                  {tx('Taxa: {rate}/h', 'Rate: {rate}/h', {
+                    rate: formatCurrencyEUR(summary.overtimeHourlyRateEur, language),
+                  })}
                 </p>
               </div>
               <div>
-                <p className="text-[11px] font-medium text-slate-500">Jornada e pausas</p>
+                <p className="text-[11px] font-medium text-slate-500">
+                  {tx('Jornada e pausas', 'Shifts & breaks')}
+                </p>
                 <p className="text-sm font-bold text-slate-900 tabular-nums">
-                  {formatMinutesAsHoursPT(summary.totalWorkedMinutes)} ({summary.totalDaysCount}{' '}
-                  dia(s))
+                  {formatMinutesAsHoursPT(summary.totalWorkedMinutes)} (
+                  {tx('{count} dia(s)', '{count} day(s)', { count: summary.totalDaysCount })})
                 </p>
                 <p className="text-[11px] text-slate-400 tabular-nums">
-                  Pausas: {formatMinutesAsHoursPT(summary.totalPausedMinutes ?? 0)} ·{' '}
-                  {summary.employeeSummaries.length} colab. · {summary.workplaceSummaries.length}{' '}
-                  obra(s)
+                  {tx('Pausas:', 'Breaks:')} {formatMinutesAsHoursPT(summary.totalPausedMinutes ?? 0)}{' '}
+                  · {summary.employeeSummaries.length} {tx('colab.', 'emp.')} ·{' '}
+                  {summary.workplaceSummaries.length} {tx('obra(s)', 'site(s)')}
                   {summary.totalTransfersCount > 0
-                    ? ` · ${summary.totalTransfersCount} transf.`
+                    ? ` · ${summary.totalTransfersCount} ${tx('transf.', 'xfer.')}`
                     : ''}
                 </p>
               </div>
               <div>
-                <p className="text-[11px] font-medium text-slate-500">Total apurado</p>
+                <p className="text-[11px] font-medium text-slate-500">
+                  {tx('Total apurado', 'Calculated total')}
+                </p>
                 <p className="text-base font-extrabold text-emerald-700 tabular-nums">
-                  {formatCurrencyEUR(summary.totalPayEur)}
+                  {formatCurrencyEUR(summary.totalPayEur, language)}
                 </p>
                 <p className="text-[11px] text-slate-500">
                   {summary.validation?.validatedByServer
-                    ? 'Validado no servidor (registos imutáveis)'
-                    : 'Apuramento Europe/Lisbon'}
+                    ? tx(
+                        'Validado no servidor (registos imutáveis)',
+                        'Validated on server (immutable records)'
+                      )
+                    : tx('Apuramento Europe/Lisbon', 'Europe/Lisbon calculation')}
                 </p>
               </div>
             </div>
@@ -140,8 +160,10 @@ export function PdfPreviewModal({
             className="h-[58vh] w-full rounded-xl border border-slate-200 bg-white sm:h-[62vh]"
           />
           <p className="mt-2 text-center text-[11px] text-slate-500">
-            Se o seu navegador ou telemóvel não exibir PDFs embutidos, clique em &ldquo;Descarregar
-            PDF&rdquo; para abrir o documento diretamente.
+            {tx(
+              'Se o seu navegador ou telemóvel não exibir PDFs embutidos, clique em “Descarregar PDF” para abrir o documento diretamente.',
+              'If your browser or phone does not display embedded PDFs, click “Download PDF” to open the document directly.'
+            )}
           </p>
         </div>
       </div>

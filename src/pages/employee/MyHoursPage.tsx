@@ -13,6 +13,7 @@ import { collection, getDocs, query, where } from 'firebase/firestore';
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { apiRequest } from '../../services/api';
 import { OperationType, TimeEntryRecord } from '../../types/domain';
 import { formatCurrencyEUR, formatDateTimePT, formatTimeEntryLabel } from '../../utils/formatters';
@@ -25,6 +26,7 @@ import {
 
 export function MyHoursPage() {
   const { profile, company } = useAuth();
+  const { language, tx } = useLanguage();
   const [entries, setEntries] = useState<TimeEntryRecord[]>([]);
   const [monthlySummary, setMonthlySummary] = useState<MonthlyReportData | null>(null);
   const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentLisbonMonthInputValue);
@@ -77,13 +79,16 @@ export function MyHoursPage() {
       setCalcError(
         err instanceof Error
           ? err.message
-          : 'Não foi possível validar o apuramento mensal no servidor.'
+          : tx(
+              'Não foi possível validar o apuramento mensal no servidor.',
+              'Could not validate the monthly calculation on the server.'
+            )
       );
       setMonthlySummary(null);
     } finally {
       setCalculating(false);
     }
-  }, [company, profile?.companyId, profile?.uid, selectedMonth]);
+  }, [company, profile?.companyId, profile?.uid, selectedMonth, tx]);
 
   useEffect(() => {
     void loadRecentEntries();
@@ -98,12 +103,15 @@ export function MyHoursPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Minhas horas"
-        subtitle="Motor de cálculo de jornada validado no servidor sobre os seus registos imutáveis."
+        title={tx('Minhas horas', 'My hours')}
+        subtitle={tx(
+          'Motor de cálculo de jornada validado no servidor sobre os seus registos imutáveis.',
+          'Server-validated workday calculation engine based on your immutable records.'
+        )}
         actions={
           <input
             type="month"
-            aria-label="Mês de apuramento"
+            aria-label={tx('Mês de apuramento', 'Calculation month')}
             value={selectedMonth}
             onChange={(e) => setSelectedMonth(e.target.value)}
             className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-indigo-500"
@@ -121,7 +129,12 @@ export function MyHoursPage() {
       {calculating ? (
         <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
           <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-          <span>A processar jornada mensal no servidor...</span>
+          <span>
+            {tx(
+              'A processar jornada mensal no servidor...',
+              'Processing monthly schedule on the server...'
+            )}
+          </span>
         </div>
       ) : (
         monthlySummary && (
@@ -130,55 +143,65 @@ export function MyHoursPage() {
               <div className="rounded-2xl border border-slate-200 bg-white p-5">
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
                   <Clock className="h-4 w-4 text-indigo-600" />
-                  <span>Horas normais ({monthlySummary.periodLabel})</span>
+                  <span>
+                    {tx('Horas normais ({{period}})', 'Regular hours ({{period}})', {
+                      period: monthlySummary.periodLabel,
+                    })}
+                  </span>
                 </div>
                 <p className="mt-2 text-xl font-bold text-slate-900 tabular-nums">
                   {formatMinutesAsHoursPT(monthlySummary.totalNormalMinutes)}
                 </p>
                 <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                  {formatCurrencyEUR(monthlySummary.totalNormalPayEur)} (
-                  {formatCurrencyEUR(monthlySummary.normalHourlyRateEur)}/h)
+                  {formatCurrencyEUR(monthlySummary.totalNormalPayEur, language)} (
+                  {formatCurrencyEUR(monthlySummary.normalHourlyRateEur, language)}/h)
                 </p>
               </div>
 
               <div className="rounded-2xl border border-slate-200 bg-white p-5">
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
                   <BarChart3 className="h-4 w-4 text-amber-600" />
-                  <span>Horas extras ({monthlySummary.periodLabel})</span>
+                  <span>
+                    {tx('Horas extras ({{period}})', 'Overtime hours ({{period}})', {
+                      period: monthlySummary.periodLabel,
+                    })}
+                  </span>
                 </div>
                 <p className="mt-2 text-xl font-bold text-amber-700 tabular-nums">
                   {formatMinutesAsHoursPT(monthlySummary.totalOvertimeMinutes)}
                 </p>
                 <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                  {formatCurrencyEUR(monthlySummary.totalOvertimePayEur)} (
-                  {formatCurrencyEUR(monthlySummary.overtimeHourlyRateEur)}/h)
+                  {formatCurrencyEUR(monthlySummary.totalOvertimePayEur, language)} (
+                  {formatCurrencyEUR(monthlySummary.overtimeHourlyRateEur, language)}/h)
                 </p>
               </div>
 
               <div className="rounded-2xl border border-slate-200 bg-white p-5">
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
                   <Coffee className="h-4 w-4 text-sky-600" />
-                  <span>Jornada e pausas</span>
+                  <span>{tx('Jornada e pausas', 'Hours & breaks')}</span>
                 </div>
                 <p className="mt-2 text-xl font-bold text-slate-900 tabular-nums">
                   {formatMinutesAsHoursPT(monthlySummary.totalWorkedMinutes)}
                 </p>
                 <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                  Pausas: {formatMinutesAsHoursPT(monthlySummary.totalPausedMinutes)} ·{' '}
-                  {monthlySummary.totalDaysCount} dia(s)
+                  {tx('Pausas: {{paused}} · {{days}} dia(s)', 'Breaks: {{paused}} · {{days}} day(s)', {
+                    paused: formatMinutesAsHoursPT(monthlySummary.totalPausedMinutes),
+                    days: monthlySummary.totalDaysCount,
+                  })}
                 </p>
               </div>
 
               <div className="rounded-2xl border border-slate-200 bg-white p-5">
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
                   <Euro className="h-4 w-4 text-emerald-600" />
-                  <span>Total apurado</span>
+                  <span>{tx('Total apurado', 'Total calculated')}</span>
                 </div>
                 <p className="mt-2 text-xl font-bold text-emerald-700 tabular-nums">
-                  {formatCurrencyEUR(monthlySummary.totalPayEur)}
+                  {formatCurrencyEUR(monthlySummary.totalPayEur, language)}
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  {employeeSummary?.scheduleName ?? 'Padrão 8h/dia'}
+                  {employeeSummary?.scheduleName ?? tx('Padrão 8h/dia', 'Standard 8h/day')}
                 </p>
               </div>
             </div>
@@ -186,21 +209,31 @@ export function MyHoursPage() {
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 px-5 py-3 text-xs text-slate-600">
               <div className="flex flex-wrap items-center gap-2">
                 <ShieldCheck className="h-4 w-4 text-emerald-600" />
-                <span className="font-semibold text-slate-800">Validação server-side ativa</span>
+                <span className="font-semibold text-slate-800">
+                  {tx('Validação server-side ativa', 'Server-side validation active')}
+                </span>
                 <span>
-                  · {monthlySummary.validation.totalEntriesCount} marcação(ões) analisada(s) ·{' '}
-                  {monthlySummary.validation.verifiedEntriesCount} verificada(s) por hash
+                  {tx(
+                    '· {{total}} marcação(ões) analisada(s) · {{verified}} verificada(s) por hash',
+                    '· {{total}} punch(es) analyzed · {{verified}} hash-verified',
+                    {
+                      total: monthlySummary.validation.totalEntriesCount,
+                      verified: monthlySummary.validation.verifiedEntriesCount,
+                    }
+                  )}
                 </span>
               </div>
               {monthlySummary.validation.incompleteDaysCount > 0 ? (
                 <span className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-2.5 py-1 font-semibold text-amber-800">
                   <AlertTriangle className="h-3.5 w-3.5" />
-                  {monthlySummary.validation.incompleteDaysCount} dia(s) com turno em aberto
+                  {tx('{{count}} dia(s) com turno em aberto', '{{count}} day(s) with open shift', {
+                    count: monthlySummary.validation.incompleteDaysCount,
+                  })}
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2.5 py-1 font-semibold text-emerald-800">
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  Jornadas do período consistentes
+                  {tx('Jornadas do período consistentes', 'Period shifts consistent')}
                 </span>
               )}
             </div>
@@ -209,7 +242,9 @@ export function MyHoursPage() {
               <div className="rounded-2xl border border-slate-200 bg-white">
                 <div className="border-b border-slate-100 px-5 py-4">
                   <h3 className="text-sm font-bold text-slate-900">
-                    Horas trabalhadas por obra ({monthlySummary.periodLabel})
+                    {tx('Horas trabalhadas por obra ({{period}})', 'Hours worked by site ({{period}})', {
+                      period: monthlySummary.periodLabel,
+                    })}
                   </h3>
                 </div>
                 <div className="grid gap-3 p-5 sm:grid-cols-2 lg:grid-cols-3">
@@ -220,16 +255,16 @@ export function MyHoursPage() {
                     >
                       <p className="font-bold text-slate-900">{wp.workplaceName}</p>
                       <p className="mt-1 text-slate-600 tabular-nums">
-                        Total:{' '}
+                        {tx('Total:', 'Total:')}{' '}
                         <strong className="text-slate-900">
                           {formatMinutesAsHoursPT(wp.totalMinutes)}
                         </strong>{' '}
-                        · {wp.daysCount} dia(s)
+                        · {tx('{{days}} dia(s)', '{{days}} day(s)', { days: wp.daysCount })}
                       </p>
                       <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-                        Normais: {formatMinutesAsHoursPT(wp.normalMinutes)} · Extras:{' '}
-                        {formatMinutesAsHoursPT(wp.overtimeMinutes)} ·{' '}
-                        {formatCurrencyEUR(wp.totalPayEur)}
+                        {tx('Normais:', 'Regular:')} {formatMinutesAsHoursPT(wp.normalMinutes)} ·{' '}
+                        {tx('Extras:', 'Overtime:')} {formatMinutesAsHoursPT(wp.overtimeMinutes)} ·{' '}
+                        {formatCurrencyEUR(wp.totalPayEur, language)}
                       </p>
                     </div>
                   ))}
@@ -240,32 +275,39 @@ export function MyHoursPage() {
             <div className="rounded-2xl border border-slate-200 bg-white">
               <div className="border-b border-slate-100 px-5 py-4">
                 <h3 className="text-sm font-bold text-slate-900">
-                  Apuramento diário ({monthlySummary.periodLabel})
+                  {tx('Apuramento diário ({{period}})', 'Daily breakdown ({{period}})', {
+                    period: monthlySummary.periodLabel,
+                  })}
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  E = Entrada · IP = Início intervalo · FP = Fim intervalo · TR = Transferência · S
-                  = Saída
+                  {tx(
+                    'E = Entrada · IP = Início intervalo · FP = Fim intervalo · TR = Transferência · S = Saída',
+                    'E = Clock In · IP = Break Start · FP = Break End · TR = Site Transfer · S = Clock Out'
+                  )}
                 </p>
               </div>
 
               {monthlySummary.dailyBreakdowns.length === 0 ? (
                 <p className="p-6 text-sm text-slate-500">
-                  Sem marcações registadas neste mês civil.
+                  {tx(
+                    'Sem marcações registadas neste mês civil.',
+                    'No punches recorded in this calendar month.'
+                  )}
                 </p>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-slate-100 bg-slate-50/80 font-semibold text-slate-500">
                       <tr>
-                        <th className="px-4 py-3">Data</th>
-                        <th className="px-4 py-3">Obra(s)</th>
-                        <th className="px-4 py-3">Marcações</th>
-                        <th className="px-4 py-3">Pausa</th>
-                        <th className="px-4 py-3">Normais</th>
-                        <th className="px-4 py-3">Extras</th>
-                        <th className="px-4 py-3">Total</th>
-                        <th className="px-4 py-3">Valor</th>
-                        <th className="px-4 py-3">Estado</th>
+                        <th className="px-4 py-3">{tx('Data', 'Date')}</th>
+                        <th className="px-4 py-3">{tx('Obra(s)', 'Site(s)')}</th>
+                        <th className="px-4 py-3">{tx('Marcações', 'Punches')}</th>
+                        <th className="px-4 py-3">{tx('Pausa', 'Break')}</th>
+                        <th className="px-4 py-3">{tx('Normais', 'Regular')}</th>
+                        <th className="px-4 py-3">{tx('Extras', 'Overtime')}</th>
+                        <th className="px-4 py-3">{tx('Total', 'Total')}</th>
+                        <th className="px-4 py-3">{tx('Valor', 'Amount')}</th>
+                        <th className="px-4 py-3">{tx('Estado', 'Status')}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -294,19 +336,21 @@ export function MyHoursPage() {
                             {formatMinutesAsHoursPT(day.totalMinutes)}
                           </td>
                           <td className="px-4 py-3 font-semibold text-emerald-700 tabular-nums">
-                            <p>{formatCurrencyEUR(day.totalPayEur)}</p>
+                            <p>{formatCurrencyEUR(day.totalPayEur, language)}</p>
                             <p className="text-[10px] font-normal text-slate-500">
-                              {formatCurrencyEUR(day.appliedNormalHourlyRateEur)}/h
+                              {formatCurrencyEUR(day.appliedNormalHourlyRateEur, language)}/h
                             </p>
                           </td>
                           <td className="px-4 py-3">
                             {day.incompleteShift || day.warnings.length > 0 ? (
                               <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800">
-                                {day.incompleteShift ? 'Em aberto' : 'Alerta'}
+                                {day.incompleteShift
+                                  ? tx('Em aberto', 'Open')
+                                  : tx('Alerta', 'Alert')}
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700">
-                                Validado
+                                {tx('Validado', 'Validated')}
                               </span>
                             )}
                           </td>
@@ -324,25 +368,29 @@ export function MyHoursPage() {
       <div className="rounded-2xl border border-slate-200 bg-white">
         <div className="border-b border-slate-100 px-5 py-4">
           <h3 className="text-sm font-bold text-slate-900">
-            Registos imutáveis recentes ({entries.length})
+            {tx('Registos imutáveis recentes ({{count}})', 'Recent immutable entries ({{count}})', {
+              count: entries.length,
+            })}
           </h3>
         </div>
         {loadingEntries ? (
           <div className="flex items-center gap-2 p-6 text-sm text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-            <span>A carregar registos...</span>
+            <span>{tx('A carregar registos...', 'Loading entries...')}</span>
           </div>
         ) : entries.length === 0 ? (
-          <p className="p-6 text-sm text-slate-500">Sem marcações registadas até ao momento.</p>
+          <p className="p-6 text-sm text-slate-500">
+            {tx('Sem marcações registadas até ao momento.', 'No time entries recorded so far.')}
+          </p>
         ) : (
           <div className="divide-y divide-slate-100">
             {entries.slice(0, 15).map((entry) => (
               <div key={entry.id} className="flex items-center justify-between px-5 py-3.5">
                 <span className="text-sm font-medium text-slate-800">
-                  {formatTimeEntryLabel(entry.type)}
+                  {formatTimeEntryLabel(entry.type, language)}
                 </span>
                 <span className="font-mono text-xs text-slate-600 tabular-nums">
-                  {formatDateTimePT(entry.recordedAtIso)}
+                  {formatDateTimePT(entry.recordedAtIso, language)}
                 </span>
               </div>
             ))}

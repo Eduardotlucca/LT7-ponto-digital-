@@ -13,12 +13,15 @@ import { EmailAuthProvider, reauthenticateWithCredential, updatePassword } from 
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { auth, db } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
 import { extractFirebaseAuthErrorCode, mapFirebaseAuthError } from '../../utils/firebaseAuthErrors';
 import { Logo } from '../common/Logo';
+import { UserLanguageCorner } from '../common/UserLanguageCorner';
 
 export function ForcePasswordChangeScreen() {
   const { profile, company, employeeRecord, refreshSession, logout } = useAuth();
+  const { language, t, tx } = useLanguage();
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [currentPasswordForReauth, setCurrentPasswordForReauth] = useState('');
@@ -34,17 +37,17 @@ export function ForcePasswordChangeScreen() {
     setErrorMsg(null);
 
     if (newPassword.length < 6) {
-      setErrorMsg('A nova palavra-passe deve ter pelo menos 6 carateres.');
+      setErrorMsg(t('auth.forcePassword.minLength'));
       return;
     }
     if (newPassword !== confirmPassword) {
-      setErrorMsg('A confirmação da palavra-passe não coincide.');
+      setErrorMsg(t('auth.forcePassword.mismatch'));
       return;
     }
 
     const user = auth.currentUser;
     if (!user) {
-      setErrorMsg('Sessão expirada. Inicie sessão novamente.');
+      setErrorMsg(t('auth.login.sessionExpired'));
       return;
     }
 
@@ -92,28 +95,27 @@ export function ForcePasswordChangeScreen() {
       if (code === 'auth/requires-recent-login') {
         setNeedsReauth(true);
       }
-      setErrorMsg(mapFirebaseAuthError(err, 'PASSWORD_UPDATE'));
+      setErrorMsg(mapFirebaseAuthError(err, 'PASSWORD_UPDATE', language));
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="flex min-h-dvh flex-col items-center justify-center bg-[#020D2B] px-safe py-6 pt-safe pb-safe sm:p-6">
+    <div className="flex min-h-dvh flex-col items-center justify-center bg-[#020D2B] px-safe py-6 pt-safe pb-16 sm:p-6">
       <div className="w-full max-w-md rounded-2xl border border-sky-900/50 bg-white p-5 shadow-2xl sm:p-7">
         <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
           <Logo />
           <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-800">
             <KeyRound className="h-3.5 w-3.5" />
-            Primeiro acesso
+            {tx('Primeiro acesso', 'First access')}
           </span>
         </div>
 
-        <h1 className="text-lg font-bold text-slate-900">Definir nova palavra-passe</h1>
+        <h1 className="text-lg font-bold text-slate-900">{t('auth.forcePassword.title')}</h1>
         <p className="mt-1 text-xs leading-relaxed text-slate-600">
-          Olá, <strong>{profile.fullName}</strong>
-          {profile.username ? ` (@${profile.username})` : ''}. Por segurança, altere a palavra-passe
-          inicial antes de aceder ao LT7 Ponto Digital.
+          {tx('Olá', 'Hello')}, <strong>{profile.fullName}</strong>
+          {profile.username ? ` (@${profile.username})` : ''}. {t('auth.forcePassword.subtitle')}
         </p>
 
         {errorMsg && (
@@ -130,7 +132,7 @@ export function ForcePasswordChangeScreen() {
                 htmlFor="force-current-password"
                 className="block text-xs font-semibold text-slate-700"
               >
-                Palavra-passe atual
+                {tx('Palavra-passe atual', 'Current password')}
               </label>
               <input
                 id="force-current-password"
@@ -149,7 +151,7 @@ export function ForcePasswordChangeScreen() {
               htmlFor="force-new-password"
               className="block text-xs font-semibold text-slate-700"
             >
-              Nova palavra-passe (mínimo 6 carateres)
+              {t('auth.forcePassword.newLabel')} ({tx('mínimo 6 carateres', 'minimum 6 characters')})
             </label>
             <div className="relative mt-1">
               <input
@@ -166,7 +168,7 @@ export function ForcePasswordChangeScreen() {
               <button
                 type="button"
                 onClick={() => setShowPasswords((prev) => !prev)}
-                aria-label="Mostrar ou ocultar palavra-passe"
+                aria-label={tx('Mostrar ou ocultar palavra-passe', 'Show or hide password')}
                 className="absolute right-2.5 top-2 flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:text-slate-700"
               >
                 {showPasswords ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -179,7 +181,7 @@ export function ForcePasswordChangeScreen() {
               htmlFor="force-confirm-password"
               className="block text-xs font-semibold text-slate-700"
             >
-              Confirmar nova palavra-passe
+              {t('auth.forcePassword.confirmLabel')}
             </label>
             <input
               id="force-confirm-password"
@@ -197,8 +199,10 @@ export function ForcePasswordChangeScreen() {
           <div className="flex items-start gap-2 rounded-xl border border-emerald-100 bg-emerald-50/70 p-3 text-[11px] text-emerald-900">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
             <span>
-              A sua palavra-passe nunca é guardada em texto simples e é gerida de forma segura pelo
-              Firebase Authentication.
+              {tx(
+                'A sua palavra-passe nunca é guardada em texto simples e é gerida de forma segura pelo Firebase Authentication.',
+                'Your password is never stored in plain text and is securely managed by Firebase Authentication.'
+              )}
             </span>
           </div>
 
@@ -212,7 +216,7 @@ export function ForcePasswordChangeScreen() {
             ) : (
               <CheckCircle2 className="h-4 w-4" />
             )}
-            <span>{submitting ? 'A atualizar...' : 'Guardar nova palavra-passe e continuar'}</span>
+            <span>{submitting ? t('app.saving') : t('auth.forcePassword.submit')}</span>
           </button>
 
           <button
@@ -221,10 +225,12 @@ export function ForcePasswordChangeScreen() {
             className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
           >
             <LogOut className="h-3.5 w-3.5" />
-            <span>Sair e entrar com outra conta</span>
+            <span>{tx('Sair e entrar com outra conta', 'Sign out and switch account')}</span>
           </button>
         </form>
       </div>
+
+      <UserLanguageCorner />
     </div>
   );
 }

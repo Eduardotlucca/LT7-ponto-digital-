@@ -13,6 +13,7 @@ import {
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
 import { OperationType, ScheduleRecord } from '../../types/domain';
 
@@ -24,8 +25,19 @@ const DEFAULT_FORM = {
   dailyMinutes: '480',
 };
 
+const WEEKDAY_EN_MAP: Record<string, string> = {
+  SEG: 'MON',
+  TER: 'TUE',
+  QUA: 'WED',
+  QUI: 'THU',
+  SEX: 'FRI',
+  SAB: 'SAT',
+  DOM: 'SUN',
+};
+
 export function SchedulesPage() {
   const { profile, company } = useAuth();
+  const { language, tx } = useLanguage();
   const [schedules, setSchedules] = useState<ScheduleRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
@@ -213,8 +225,11 @@ export function SchedulesPage() {
   return (
     <div>
       <PageHeader
-        title="Jornadas e horários"
-        subtitle="Configuração base de turnos e horários de trabalho em formato 24h."
+        title={tx('Jornadas e horários', 'Shifts & schedules')}
+        subtitle={tx(
+          'Configuração base de turnos e horários de trabalho em formato 24h.',
+          'Base configuration of work shifts and schedules in 24h format.'
+        )}
         actions={
           <button
             type="button"
@@ -222,7 +237,7 @@ export function SchedulesPage() {
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
           >
             <Plus className="h-4 w-4" />
-            <span>Nova jornada</span>
+            <span>{tx('Nova jornada', 'New schedule')}</span>
           </button>
         }
       />
@@ -230,14 +245,19 @@ export function SchedulesPage() {
       {loading ? (
         <div className="flex items-center gap-2 text-sm text-slate-500">
           <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-          <span>A carregar horários...</span>
+          <span>{tx('A carregar horários...', 'Loading schedules...')}</span>
         </div>
       ) : schedules.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-10 text-center">
           <CalendarClock className="h-8 w-8 text-slate-300" />
-          <p className="mt-2 text-sm font-semibold text-slate-700">Sem jornadas configuradas</p>
+          <p className="mt-2 text-sm font-semibold text-slate-700">
+            {tx('Sem jornadas configuradas', 'No schedules configured')}
+          </p>
           <p className="mt-1 text-xs text-slate-500">
-            Crie os modelos de horário para associar aos colaboradores da empresa.
+            {tx(
+              'Crie os modelos de horário para associar aos colaboradores da empresa.',
+              'Create schedule templates to assign to company employees.'
+            )}
           </p>
         </div>
       ) : (
@@ -251,18 +271,24 @@ export function SchedulesPage() {
                     s.active ? 'text-emerald-700' : 'text-slate-500'
                   }`}
                 >
-                  {s.active ? 'Ativo' : 'Inativo'}
+                  {s.active ? tx('Ativo', 'Active') : tx('Inativo', 'Inactive')}
                 </span>
               </div>
               <p className="mt-3 font-mono text-lg font-semibold text-slate-900 tabular-nums">
                 {s.startTime} — {s.endTime}
               </p>
               <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                Pausa: {s.breakMinutes} min · Carga diária:{' '}
-                {Math.round((s.dailyMinutes / 60) * 10) / 10}h
+                {tx('Pausa: {break} min · Carga diária: {hours}h', 'Break: {break} min · Daily workload: {hours}h', {
+                  break: s.breakMinutes,
+                  hours: Math.round((s.dailyMinutes / 60) * 10) / 10,
+                })}
               </p>
               <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                <span className="text-xs text-slate-600">{s.workDays.join(' · ')}</span>
+                <span className="text-xs text-slate-600">
+                  {s.workDays
+                    .map((d) => (language === 'en' ? (WEEKDAY_EN_MAP[d] ?? d) : d))
+                    .join(' · ')}
+                </span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -270,7 +296,7 @@ export function SchedulesPage() {
                     className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                   >
                     <Pencil className="h-3 w-3" />
-                    <span>Editar</span>
+                    <span>{tx('Editar', 'Edit')}</span>
                   </button>
                   <button
                     type="button"
@@ -279,7 +305,7 @@ export function SchedulesPage() {
                     className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                   >
                     <Power className="h-3 w-3" />
-                    <span>{s.active ? 'Desativar' : 'Ativar'}</span>
+                    <span>{s.active ? tx('Desativar', 'Deactivate') : tx('Ativar', 'Activate')}</span>
                   </button>
                 </div>
               </div>
@@ -293,7 +319,9 @@ export function SchedulesPage() {
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <h2 className="text-lg font-bold text-slate-900">
-                {editingSchedule ? 'Editar jornada de trabalho' : 'Criar jornada de trabalho'}
+                {editingSchedule
+                  ? tx('Editar jornada de trabalho', 'Edit work schedule')
+                  : tx('Criar jornada de trabalho', 'Create work schedule')}
               </h2>
               <button
                 type="button"
@@ -301,7 +329,7 @@ export function SchedulesPage() {
                   setModalOpen(false);
                   setEditingSchedule(null);
                 }}
-                aria-label="Fechar"
+                aria-label={tx('Fechar', 'Close')}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
               >
                 <X className="h-5 w-5" />
@@ -310,18 +338,22 @@ export function SchedulesPage() {
 
             <form onSubmit={handleSave} className="mt-4 space-y-3.5">
               <div>
-                <label className="text-xs font-semibold text-slate-700">Nome do horário</label>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Nome do horário', 'Schedule name')}
+                </label>
                 <input
                   required
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder="Horário Geral 40h"
+                  placeholder={tx('Horário Geral 40h', 'General 40h Schedule')}
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-semibold text-slate-700">Entrada (24h)</label>
+                  <label className="text-xs font-semibold text-slate-700">
+                    {tx('Entrada (24h)', 'Start (24h)')}
+                  </label>
                   <input
                     required
                     type="time"
@@ -331,7 +363,9 @@ export function SchedulesPage() {
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-semibold text-slate-700">Saída (24h)</label>
+                  <label className="text-xs font-semibold text-slate-700">
+                    {tx('Saída (24h)', 'End (24h)')}
+                  </label>
                   <input
                     required
                     type="time"
@@ -343,7 +377,9 @@ export function SchedulesPage() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-semibold text-slate-700">Pausa (min)</label>
+                  <label className="text-xs font-semibold text-slate-700">
+                    {tx('Pausa (min)', 'Break (min)')}
+                  </label>
                   <input
                     required
                     type="number"
@@ -355,7 +391,9 @@ export function SchedulesPage() {
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-semibold text-slate-700">Carga diária (min)</label>
+                  <label className="text-xs font-semibold text-slate-700">
+                    {tx('Carga diária (min)', 'Daily load (min)')}
+                  </label>
                   <input
                     required
                     type="number"
@@ -376,7 +414,7 @@ export function SchedulesPage() {
                   }}
                   className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600"
                 >
-                  Cancelar
+                  {tx('Cancelar', 'Cancel')}
                 </button>
                 <button
                   type="submit"
@@ -384,10 +422,10 @@ export function SchedulesPage() {
                   className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
                 >
                   {submitting
-                    ? 'A guardar...'
+                    ? tx('A guardar...', 'Saving...')
                     : editingSchedule
-                      ? 'Guardar alterações'
-                      : 'Guardar horário'}
+                      ? tx('Guardar alterações', 'Save changes')
+                      : tx('Guardar horário', 'Save schedule')}
                 </button>
               </div>
             </form>

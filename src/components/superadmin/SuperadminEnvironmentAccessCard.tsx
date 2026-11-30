@@ -13,6 +13,7 @@ import {
 import { collection, getDocs, query, where } from 'firebase/firestore';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLanguage } from '../../contexts/LanguageContext';
 import { CompanyRecord, EmployeeRecord, OperationType } from '../../types/domain';
 
 interface SuperadminEnvironmentAccessCardProps {
@@ -26,6 +27,7 @@ export function SuperadminEnvironmentAccessCard({
 }: SuperadminEnvironmentAccessCardProps) {
   const { selectedCompanyId, impersonationSession, startEmployeePreview, startCompanyAdminAccess } =
     useAuth();
+  const { tx } = useLanguage();
   const navigate = useNavigate();
 
   const [pickedCompanyId, setPickedCompanyId] = useState<string>(() => {
@@ -58,28 +60,36 @@ export function SuperadminEnvironmentAccessCard({
     [companies, pickedCompanyId]
   );
 
-  const loadCompanyEmployees = useCallback(async (companyId: string) => {
-    if (!companyId) {
-      setEmployees([]);
-      return;
-    }
-    setLoadingEmployees(true);
-    setErrorMsg(null);
-    try {
-      const snap = await getDocs(
-        query(collection(db, 'employees'), where('companyId', '==', companyId))
-      );
-      const list = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
-        .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'));
-      setEmployees(list);
-    } catch (err) {
-      setErrorMsg('Não foi possível carregar os funcionários desta empresa.');
-      handleFirestoreError(err, OperationType.LIST, 'employees');
-    } finally {
-      setLoadingEmployees(false);
-    }
-  }, []);
+  const loadCompanyEmployees = useCallback(
+    async (companyId: string) => {
+      if (!companyId) {
+        setEmployees([]);
+        return;
+      }
+      setLoadingEmployees(true);
+      setErrorMsg(null);
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'employees'), where('companyId', '==', companyId))
+        );
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
+          .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'));
+        setEmployees(list);
+      } catch (err) {
+        setErrorMsg(
+          tx(
+            'Não foi possível carregar os funcionários desta empresa.',
+            'Could not load employees for this company.'
+          )
+        );
+        handleFirestoreError(err, OperationType.LIST, 'employees');
+      } finally {
+        setLoadingEmployees(false);
+      }
+    },
+    [tx]
+  );
 
   useEffect(() => {
     if (pickedCompanyId) {
@@ -109,7 +119,9 @@ export function SuperadminEnvironmentAccessCard({
       navigate('/admin');
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Não foi possível abrir o painel da empresa.'
+        err instanceof Error
+          ? err.message
+          : tx('Não foi possível abrir o painel da empresa.', 'Could not open company panel.')
       );
     } finally {
       setBusyKey(null);
@@ -125,7 +137,12 @@ export function SuperadminEnvironmentAccessCard({
       navigate('/app');
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Não foi possível entrar no ambiente do funcionário.'
+        err instanceof Error
+          ? err.message
+          : tx(
+              'Não foi possível entrar no ambiente do funcionário.',
+              'Could not enter employee environment.'
+            )
       );
     } finally {
       setBusyKey(null);
@@ -146,25 +163,30 @@ export function SuperadminEnvironmentAccessCard({
               id="acessar-ambiente-title"
               className="text-sm font-bold uppercase tracking-wide text-slate-900"
             >
-              ACESSAR AMBIENTE
+              {tx('ACESSAR AMBIENTE', 'ACCESS ENVIRONMENT')}
             </h2>
           </div>
           <p className="mt-0.5 text-xs text-slate-500">
-            Selecione uma empresa para entrar no respetivo painel administrativo ou visualizar o
-            ambiente exato de qualquer funcionário sem palavra-passe.
+            {tx(
+              'Selecione uma empresa para entrar no respetivo painel administrativo ou visualizar o ambiente exato de qualquer funcionário sem palavra-passe.',
+              'Select a company to open its admin panel or preview any employee environment without a password.'
+            )}
           </p>
         </div>
 
         <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
           <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-          Auditoria ativa · Sem marcações reais
+          {tx('Auditoria ativa · Sem marcações reais', 'Audit active · No real entries')}
         </span>
       </div>
 
       <div className="space-y-4 p-6">
         {companies.length === 0 ? (
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-500">
-            Ainda não existem empresas registadas para aceder ao ambiente.
+            {tx(
+              'Ainda não existem empresas registadas para aceder ao ambiente.',
+              'No registered companies available to access yet.'
+            )}
           </div>
         ) : (
           <>
@@ -174,7 +196,7 @@ export function SuperadminEnvironmentAccessCard({
                   htmlFor="superadmin-env-company"
                   className="block text-xs font-semibold text-slate-700"
                 >
-                  1. Selecionar empresa registada
+                  {tx('1. Selecionar empresa registada', '1. Select registered company')}
                 </label>
                 <div className="relative mt-1.5">
                   <Building2 className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -186,7 +208,7 @@ export function SuperadminEnvironmentAccessCard({
                   >
                     {companies.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name} · NIF {c.nif} ({c.status})
+                        {c.name} · {tx('NIF', 'Tax ID')} {c.nif} ({c.status})
                       </option>
                     ))}
                   </select>
@@ -205,7 +227,7 @@ export function SuperadminEnvironmentAccessCard({
                   ) : (
                     <LayoutDashboard className="h-4 w-4" />
                   )}
-                  <span>Acessar painel da empresa</span>
+                  <span>{tx('Acessar painel da empresa', 'Open company panel')}</span>
                 </button>
               )}
             </div>
@@ -222,7 +244,10 @@ export function SuperadminEnvironmentAccessCard({
                   <div className="flex items-center gap-2">
                     <Users className="h-4 w-4 text-slate-500" />
                     <span className="text-xs font-bold text-slate-800">
-                      2. Funcionários de {selectedCompany.name} ({employees.length})
+                      {tx('2. Funcionários de {company} ({count})', '2. Employees at {company} ({count})', {
+                        company: selectedCompany.name,
+                        count: employees.length,
+                      })}
                     </span>
                   </div>
 
@@ -232,7 +257,7 @@ export function SuperadminEnvironmentAccessCard({
                       type="search"
                       value={searchTerm}
                       onChange={(e) => setSearchTerm(e.target.value)}
-                      placeholder="Filtrar funcionário..."
+                      placeholder={tx('Filtrar funcionário...', 'Filter employee...')}
                       className="min-h-[34px] w-full rounded-lg border border-slate-200 bg-white py-1 pr-2.5 pl-8 text-xs text-slate-800 outline-none focus:border-indigo-500"
                     />
                   </div>
@@ -241,13 +266,21 @@ export function SuperadminEnvironmentAccessCard({
                 {loadingEmployees ? (
                   <div className="flex items-center gap-2 p-5 text-xs text-slate-500">
                     <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-                    <span>A carregar funcionários da empresa...</span>
+                    <span>
+                      {tx('A carregar funcionários da empresa...', 'Loading company employees...')}
+                    </span>
                   </div>
                 ) : filteredEmployees.length === 0 ? (
                   <div className="p-6 text-center text-xs text-slate-500">
                     {employees.length === 0
-                      ? 'Esta empresa ainda não possui funcionários registados.'
-                      : 'Nenhum funcionário corresponde à pesquisa.'}
+                      ? tx(
+                          'Esta empresa ainda não possui funcionários registados.',
+                          'This company has no registered employees yet.'
+                        )
+                      : tx(
+                          'Nenhum funcionário corresponde à pesquisa.',
+                          'No employees match your search.'
+                        )}
                   </div>
                 ) : (
                   <ul className="max-h-72 divide-y divide-slate-200/70 overflow-y-auto bg-white">
@@ -275,21 +308,21 @@ export function SuperadminEnvironmentAccessCard({
                               )}
                               {isPendingUid ? (
                                 <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                                  Acesso pendente
+                                  {tx('Acesso pendente', 'Pending access')}
                                 </span>
                               ) : (
                                 <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-                                  Conta ativa
+                                  {tx('Conta ativa', 'Active account')}
                                 </span>
                               )}
                               {emp.status !== 'ATIVO' && (
                                 <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
-                                  Inativo
+                                  {tx('Inativo', 'Inactive')}
                                 </span>
                               )}
                             </div>
                             <p className="mt-0.5 text-xs text-slate-500">
-                              {emp.jobTitle?.trim() || 'Colaborador'}
+                              {emp.jobTitle?.trim() || tx('Colaborador', 'Employee')}
                               {emp.department ? ` · ${emp.department}` : ''}
                             </p>
                           </div>
@@ -310,7 +343,9 @@ export function SuperadminEnvironmentAccessCard({
                               <Eye className="h-3.5 w-3.5" />
                             )}
                             <span>
-                              {isCurrentPreview ? 'Continuar visualização' : 'Visualizar ambiente'}
+                              {isCurrentPreview
+                                ? tx('Continuar visualização', 'Resume preview')
+                                : tx('Visualizar ambiente', 'Preview environment')}
                             </span>
                           </button>
                         </li>

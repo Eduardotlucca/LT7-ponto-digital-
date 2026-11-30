@@ -1,9 +1,11 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { SupportedLanguage } from '../i18n/translations';
 import { formatMinutesAsHoursPT, MonthlyReportData } from './monthlyReport';
 
-function formatEurPlain(value: number): string {
-  return `${value.toFixed(2).replace('.', ',')} EUR`;
+function formatEurPlain(value: number, language: SupportedLanguage = 'pt'): string {
+  const fixed = value.toFixed(2);
+  return `${language === 'en' ? fixed : fixed.replace('.', ',')} EUR`;
 }
 
 function sanitizePdfText(value: string): string {
@@ -19,8 +21,10 @@ export interface GeneratedPdfResult {
 
 export function generateMonthlyReportPdf(
   reportTitle: string,
-  data: MonthlyReportData
+  data: MonthlyReportData,
+  language: SupportedLanguage = 'pt'
 ): GeneratedPdfResult {
+  const en = language === 'en';
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -43,10 +47,18 @@ export function generateMonthlyReportPdf(
   doc.setFontSize(8.5);
   doc.setTextColor(203, 213, 225);
   const validationTag = data.validation?.validatedByServer
-    ? 'Validado no servidor (registos imutaveis)'
-    : 'Apuramento Europe/Lisbon';
+    ? en
+      ? 'Server-validated (immutable records)'
+      : 'Validado no servidor (registos imutaveis)'
+    : en
+      ? 'Europe/Lisbon calculation'
+      : 'Apuramento Europe/Lisbon';
   doc.text(
-    sanitizePdfText(`Emitido em ${data.generatedAtPT} (Europe/Lisbon)  |  ${validationTag}`),
+    sanitizePdfText(
+      en
+        ? `Issued on ${data.generatedAtPT} (Europe/Lisbon)  |  ${validationTag}`
+        : `Emitido em ${data.generatedAtPT} (Europe/Lisbon)  |  ${validationTag}`
+    ),
     14,
     26.5
   );
@@ -62,7 +74,9 @@ export function generateMonthlyReportPdf(
   doc.setTextColor(71, 85, 105);
   doc.text(
     sanitizePdfText(
-      `NIF: ${data.companyNif || '-'}  |  Periodo: ${data.periodLabel}  |  Base empresa: ${formatEurPlain(data.normalHourlyRateEur)}/h normal, ${formatEurPlain(data.overtimeHourlyRateEur)}/h extra`
+      en
+        ? `Tax ID: ${data.companyNif || '-'}  |  Period: ${data.periodLabel}  |  Company base: ${formatEurPlain(data.normalHourlyRateEur, language)}/h regular, ${formatEurPlain(data.overtimeHourlyRateEur, language)}/h overtime`
+        : `NIF: ${data.companyNif || '-'}  |  Periodo: ${data.periodLabel}  |  Base empresa: ${formatEurPlain(data.normalHourlyRateEur, language)}/h normal, ${formatEurPlain(data.overtimeHourlyRateEur, language)}/h extra`
     ),
     14,
     47
@@ -77,26 +91,26 @@ export function generateMonthlyReportPdf(
 
   doc.setFontSize(7.5);
   doc.setTextColor(100, 116, 139);
-  doc.text('HORAS NORMAIS', 18, 58);
-  doc.text('HORAS EXTRAS', 80, 58);
-  doc.text('TOTAL APURADO (EUR)', 142, 58);
+  doc.text(en ? 'REGULAR HOURS' : 'HORAS NORMAIS', 18, 58);
+  doc.text(en ? 'OVERTIME HOURS' : 'HORAS EXTRAS', 80, 58);
+  doc.text(en ? 'TOTAL AMOUNT (EUR)' : 'TOTAL APURADO (EUR)', 142, 58);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
   doc.text(
-    `${formatMinutesAsHoursPT(data.totalNormalMinutes)} (${formatEurPlain(data.totalNormalPayEur)})`,
+    `${formatMinutesAsHoursPT(data.totalNormalMinutes)} (${formatEurPlain(data.totalNormalPayEur, language)})`,
     18,
     64.5
   );
   doc.text(
-    `${formatMinutesAsHoursPT(data.totalOvertimeMinutes)} (${formatEurPlain(data.totalOvertimePayEur)})`,
+    `${formatMinutesAsHoursPT(data.totalOvertimeMinutes)} (${formatEurPlain(data.totalOvertimePayEur, language)})`,
     80,
     64.5
   );
   doc.setTextColor(5, 150, 105);
   doc.text(
-    `${formatEurPlain(data.totalPayEur)} (${formatMinutesAsHoursPT(data.totalWorkedMinutes)})`,
+    `${formatEurPlain(data.totalPayEur, language)} (${formatMinutesAsHoursPT(data.totalWorkedMinutes)})`,
     142,
     64.5
   );
@@ -107,14 +121,18 @@ export function generateMonthlyReportPdf(
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
-  doc.text('Resumo mensal por colaborador', 14, nextY);
+  doc.text(en ? 'Monthly summary by employee' : 'Resumo mensal por colaborador', 14, nextY);
 
   if (data.employeeSummaries.length === 0) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      sanitizePdfText(`Sem marcacoes de ponto registadas para o periodo ${data.periodLabel}.`),
+      sanitizePdfText(
+        en
+          ? `No time entries recorded for period ${data.periodLabel}.`
+          : `Sem marcacoes de ponto registadas para o periodo ${data.periodLabel}.`
+      ),
       14,
       nextY + 7
     );
@@ -133,16 +151,27 @@ export function generateMonthlyReportPdf(
         textColor: [30, 41, 59],
       },
       head: [
-        [
-          'Colaborador',
-          'Obra / Local',
-          'Dias',
-          'Transf.',
-          'H. Normais',
-          'H. Extras',
-          'Total Trab.',
-          'Total EUR',
-        ],
+        en
+          ? [
+              'Employee',
+              'Site / Location',
+              'Days',
+              'Transf.',
+              'Regular Hrs',
+              'Overtime Hrs',
+              'Total Worked',
+              'Total EUR',
+            ]
+          : [
+              'Colaborador',
+              'Obra / Local',
+              'Dias',
+              'Transf.',
+              'H. Normais',
+              'H. Extras',
+              'Total Trab.',
+              'Total EUR',
+            ],
       ],
       body: data.employeeSummaries.map((item) => [
         sanitizePdfText(item.employeeName),
@@ -152,18 +181,18 @@ export function generateMonthlyReportPdf(
         formatMinutesAsHoursPT(item.normalMinutes),
         formatMinutesAsHoursPT(item.overtimeMinutes),
         formatMinutesAsHoursPT(item.totalMinutes),
-        formatEurPlain(item.totalPayEur),
+        formatEurPlain(item.totalPayEur, language),
       ]),
       foot: [
         [
-          'TOTAIS DO PERIODO',
+          en ? 'PERIOD TOTALS' : 'TOTAIS DO PERIODO',
           '',
           String(data.totalDaysCount),
           String(data.totalTransfersCount ?? 0),
           formatMinutesAsHoursPT(data.totalNormalMinutes),
           formatMinutesAsHoursPT(data.totalOvertimeMinutes),
           formatMinutesAsHoursPT(data.totalWorkedMinutes),
-          formatEurPlain(data.totalPayEur),
+          formatEurPlain(data.totalPayEur, language),
         ],
       ],
       footStyles: {
@@ -187,7 +216,7 @@ export function generateMonthlyReportPdf(
       doc.setTextColor(15, 23, 42);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10);
-      doc.text('Resumo mensal por obra / local', 14, nextY);
+      doc.text(en ? 'Monthly summary by site / location' : 'Resumo mensal por obra / local', 14, nextY);
 
       autoTable(doc, {
         startY: nextY + 3,
@@ -203,16 +232,27 @@ export function generateMonthlyReportPdf(
           textColor: [30, 41, 59],
         },
         head: [
-          [
-            'Obra / Local',
-            'Colab.',
-            'Segmentos',
-            'Transf. Entrada',
-            'H. Normais',
-            'H. Extras',
-            'Total Trab.',
-            'Valor EUR',
-          ],
+          en
+            ? [
+                'Site / Location',
+                'Staff',
+                'Segments',
+                'Transfers In',
+                'Regular Hrs',
+                'Overtime Hrs',
+                'Total Worked',
+                'Amount EUR',
+              ]
+            : [
+                'Obra / Local',
+                'Colab.',
+                'Segmentos',
+                'Transf. Entrada',
+                'H. Normais',
+                'H. Extras',
+                'Total Trab.',
+                'Valor EUR',
+              ],
         ],
         body: data.workplaceSummaries.map((wp) => [
           sanitizePdfText(wp.workplaceName),
@@ -222,7 +262,7 @@ export function generateMonthlyReportPdf(
           formatMinutesAsHoursPT(wp.normalMinutes),
           formatMinutesAsHoursPT(wp.overtimeMinutes),
           formatMinutesAsHoursPT(wp.totalMinutes),
-          formatEurPlain(wp.totalPayEur),
+          formatEurPlain(wp.totalPayEur, language),
         ]),
       });
 
@@ -242,7 +282,9 @@ export function generateMonthlyReportPdf(
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10);
       doc.text(
-        'Detalhe diario (E = Entrada | IP/FP = Pausa | T = Transferencia | S = Saida)',
+        en
+          ? 'Daily breakdown (E = In | IP/FP = Break | T = Transfer | S = Out)'
+          : 'Detalhe diario (E = Entrada | IP/FP = Pausa | T = Transferencia | S = Saida)',
         14,
         nextY
       );
@@ -260,19 +302,23 @@ export function generateMonthlyReportPdf(
           textColor: [30, 41, 59],
         },
         head: [
-          ['Data', 'Colaborador', 'Obra(s)', 'Marcacoes', 'Normais', 'Extras', 'Total', 'Valor'],
+          en
+            ? ['Date', 'Employee', 'Site(s)', 'Punches', 'Regular', 'Overtime', 'Total', 'Amount']
+            : ['Data', 'Colaborador', 'Obra(s)', 'Marcacoes', 'Normais', 'Extras', 'Total', 'Valor'],
         ],
         body: data.dailyBreakdowns.map((day) => [
           `${day.dateDisplayPT} (${day.weekdayCode})`,
           sanitizePdfText(day.employeeName),
           sanitizePdfText(day.workplacesLabel || '-'),
           sanitizePdfText(
-            day.incompleteShift ? `${day.punchesSummary} (turno em aberto)` : day.punchesSummary
+            day.incompleteShift
+              ? `${day.punchesSummary} (${en ? 'open shift' : 'turno em aberto'})`
+              : day.punchesSummary
           ),
           formatMinutesAsHoursPT(day.normalMinutes),
           formatMinutesAsHoursPT(day.overtimeMinutes),
           formatMinutesAsHoursPT(day.totalMinutes),
-          formatEurPlain(day.totalPayEur),
+          formatEurPlain(day.totalPayEur, language),
         ]),
       });
 
@@ -284,8 +330,12 @@ export function generateMonthlyReportPdf(
         doc.setFontSize(7);
         doc.setTextColor(100, 116, 139);
         const hashNote = data.validation?.calculationHash
-          ? `Registos analisados: ${data.validation.totalEntriesCount} | Verificados SHA-256: ${data.validation.verifiedEntriesCount} | Hash: ${data.validation.calculationHash.slice(0, 20)}...`
-          : 'Apuramento calculado com preservacao de valores historicos por data de vigencia.';
+          ? en
+            ? `Entries analyzed: ${data.validation.totalEntriesCount} | SHA-256 verified: ${data.validation.verifiedEntriesCount} | Hash: ${data.validation.calculationHash.slice(0, 20)}...`
+            : `Registos analisados: ${data.validation.totalEntriesCount} | Verificados SHA-256: ${data.validation.verifiedEntriesCount} | Hash: ${data.validation.calculationHash.slice(0, 20)}...`
+          : en
+            ? 'Calculation performed preserving historical hourly rates by effective date.'
+            : 'Apuramento calculado com preservacao de valores historicos por data de vigencia.';
         doc.text(sanitizePdfText(hashNote), 14, afterDailyY + 7);
       }
     }
