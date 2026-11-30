@@ -136,6 +136,37 @@ export function TimeEntriesPage() {
     return () => unsubscribe();
   }, [profile?.companyId, profile?.role, profile?.uid]);
 
+  useEffect(() => {
+    if (requestedEntryId) {
+      setSelectedEntryId(requestedEntryId);
+    }
+  }, [requestedEntryId]);
+
+  useEffect(() => {
+    if (!profile?.companyId || !profile.uid) return;
+    const cid = profile.companyId;
+    const scopeConstraint =
+      profile.role === 'SUPERADMIN'
+        ? where('companyId', '==', cid)
+        : where('adminUids', 'array-contains', profile.uid);
+
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'timeEntries'), scopeConstraint),
+      (snapshot) => {
+        const liveEntries = snapshot.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord)
+          .filter((item) => item.companyId === cid)
+          .sort((a, b) => b.recordedAtIso.localeCompare(a.recordedAtIso));
+        setEntries(liveEntries);
+      },
+      () => {
+        // Mantém os dados carregados por getDocs caso o stream encontre erro transitório
+      }
+    );
+
+    return () => unsubscribe();
+  }, [profile?.companyId, profile?.role, profile?.uid]);
+
   const employeeOptions = useMemo(() => {
     const map = new Map<string, string>();
     for (const entry of entries) {
@@ -490,7 +521,9 @@ export function TimeEntriesPage() {
                   <th className="px-5 py-3">{tx('Funcionário', 'Employee')}</th>
                   <th className="px-5 py-3">{tx('Tipo de marcação', 'Entry type')}</th>
                   <th className="px-5 py-3">{tx('Data e Hora (24h)', 'Date & Time (24h)')}</th>
-                  <th className="px-5 py-3">{tx('Latitude e Longitude', 'Latitude & Longitude')}</th>
+                  <th className="px-5 py-3">
+                    {tx('Latitude e Longitude', 'Latitude & Longitude')}
+                  </th>
                   <th className="px-5 py-3">{tx('Precisão GPS', 'GPS Accuracy')}</th>
                   <th className="px-5 py-3 text-right">{tx('Ações', 'Actions')}</th>
                 </tr>
@@ -610,7 +643,9 @@ export function TimeEntriesPage() {
                 <tr>
                   <th className="py-2 pr-4">{tx('Data / Hora', 'Date / Time')}</th>
                   <th className="py-2 pr-4">{tx('Funcionário', 'Employee')}</th>
-                  <th className="py-2 pr-4">{tx('Obra origem → Obra destino', 'From → To site')}</th>
+                  <th className="py-2 pr-4">
+                    {tx('Obra origem → Obra destino', 'From → To site')}
+                  </th>
                   <th className="py-2">{tx('Precisão GPS', 'GPS Accuracy')}</th>
                 </tr>
               </thead>

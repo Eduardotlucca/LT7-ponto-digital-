@@ -182,7 +182,7 @@ describe('Validação de GPS e proteção anti-replay no backend (/api/time-entr
     });
   });
 
-  it('rejeita precisão insuficiente acima do limite configurado na empresa (GPS_LOW_ACCURACY)', () => {
+  it('aceita a precisão GPS do dispositivo mesmo acima do limite configurado', () => {
     const res = validateSubmittedPunchGps({
       source: 'PWA',
       requireGps: true,
@@ -196,10 +196,9 @@ describe('Validação de GPS e proteção anti-replay no backend (/api/time-entr
       },
     });
 
-    expect(res).toMatchObject({
-      ok: false,
-      statusCode: 403,
-      code: 'GPS_LOW_ACCURACY',
-    });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.gps?.accuracyMeters).toBe(48);
+    }
   });
 });

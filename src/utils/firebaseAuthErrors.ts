@@ -63,6 +63,12 @@ export function mapFirebaseAuthError(
   }
 
   switch (code) {
+    case 'auth/internal-error':
+      return tx(
+        language,
+        'Credenciais inválidas ou conta sem acesso autorizado.',
+        'Invalid credentials or account without authorized access.'
+      );
     case 'auth/operation-not-allowed':
       return tx(
         language,

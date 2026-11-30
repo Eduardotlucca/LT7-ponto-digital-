@@ -63,6 +63,14 @@ export function validateSubmittedPunchGps(params: {
   const nowMs = params.nowMs ?? Date.now();
 
   if (!params.gps) {
+    if (params.source === 'PWA' || params.requireGps) {
+      return {
+        ok: false,
+        statusCode: 403,
+        code: 'GPS_REQUIRED',
+        error: 'A localização GPS é obrigatória para registar o ponto.',
+      };
+    }
     return { ok: true, gps: null };
   }
 
