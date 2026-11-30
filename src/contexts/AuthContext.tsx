@@ -629,7 +629,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             prev.preferredLanguage === data.preferredLanguage &&
             prev.forcePasswordChange === data.forcePasswordChange &&
             prev.fullName === data.fullName &&
-            prev.photoUrl === data.photoUrl &&
             prev.revokedAtIso === data.revokedAtIso
           ) {
             return prev;

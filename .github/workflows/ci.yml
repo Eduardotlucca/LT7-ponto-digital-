@@ -1,4 +1,3 @@
-
 name: LT7 Ponto Digital — CI & Firebase Hosting
 
 on:
@@ -50,11 +49,33 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add bun.lock
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: sync Bun lockfile"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
-          fi
+
+          for attempt in 1 2 3; do
+            echo "Tentativa $attempt de sincronizar bun.lock"
+
+            git fetch origin "$GITHUB_REF_NAME"
+            git reset --hard "origin/$GITHUB_REF_NAME"
+
+            bun install
+
+            git add bun.lock
+            if git diff --cached --quiet; then
+              echo "bun.lock já está sincronizado."
+              exit 0
+            fi
+
+            HUSKY=0 git commit -m "chore: sync Bun lockfile"
+
+            if git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              echo "bun.lock sincronizado com sucesso."
+              exit 0
+            fi
+
+            echo "::warning::A branch mudou durante o envio. Tentando novamente."
+          done
+
+          echo "::error::Não foi possível sincronizar bun.lock após 3 tentativas."
+          exit 1
 
       - name: Executar testes automatizados
         run: npm test
