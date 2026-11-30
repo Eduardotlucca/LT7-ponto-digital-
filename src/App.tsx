@@ -1,36 +1,103 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { RouteLoadingFallback } from './components/common/RouteLoadingFallback';
 import { SplashScreen } from './components/common/SplashScreen';
-import { AdminLayout } from './components/layouts/AdminLayout';
-import { EmployeeLayout } from './components/layouts/EmployeeLayout';
+import { AdminWebAccessGate } from './components/routing/AdminWebAccessGate';
 import { ProtectedRoute, getHomePathForRole } from './components/routing/ProtectedRoute';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
-import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
-import { AdminsPage } from './pages/admin/AdminsPage';
-import { CompanySettingsPage } from './pages/admin/CompanySettingsPage';
-import { CompensationPage } from './pages/admin/CompensationPage';
-import { EmployeesPage } from './pages/admin/EmployeesPage';
-import { OccurrencesPage } from './pages/admin/OccurrencesPage';
-import { ReportsPage } from './pages/admin/ReportsPage';
-import { SchedulesPage } from './pages/admin/SchedulesPage';
-import { SignaturesPage } from './pages/admin/SignaturesPage';
-import { TimeEntriesPage } from './pages/admin/TimeEntriesPage';
-import { TimesheetsPage } from './pages/admin/TimesheetsPage';
-import { WorkplacesPage } from './pages/admin/WorkplacesPage';
-import { ClockInPage } from './pages/employee/ClockInPage';
-import { EmployeeHomePage } from './pages/employee/EmployeeHomePage';
-import { HistoryPage } from './pages/employee/HistoryPage';
-import { MyEspelhoPage } from './pages/employee/MyEspelhoPage';
-import { MyJustificationsPage } from './pages/employee/MyJustificationsPage';
-import { MyProfilePage } from './pages/employee/MyProfilePage';
-import { ForgotPasswordPage } from './pages/public/ForgotPasswordPage';
 import { LoginPage } from './pages/public/LoginPage';
-import { CompaniesPage } from './pages/superadmin/CompaniesPage';
-import { GlobalSettingsPage } from './pages/superadmin/GlobalSettingsPage';
-import { PlansPage } from './pages/superadmin/PlansPage';
-import { SuperadminDashboardPage } from './pages/superadmin/SuperadminDashboardPage';
-import { UsersPage } from './pages/superadmin/UsersPage';
+
+// Carregamento sob demanda (Code Splitting entre Experiência Web de Gestão e Experiência Mobile de Funcionários)
+const AdminLayout = lazy(() =>
+  import('./components/layouts/AdminLayout').then((m) => ({ default: m.AdminLayout }))
+);
+const EmployeeLayout = lazy(() =>
+  import('./components/layouts/EmployeeLayout').then((m) => ({ default: m.EmployeeLayout }))
+);
+
+const ForgotPasswordPage = lazy(() =>
+  import('./pages/public/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage }))
+);
+
+// Módulos Web — Superadministrador
+const SuperadminDashboardPage = lazy(() =>
+  import('./pages/superadmin/SuperadminDashboardPage').then((m) => ({
+    default: m.SuperadminDashboardPage,
+  }))
+);
+const CompaniesPage = lazy(() =>
+  import('./pages/superadmin/CompaniesPage').then((m) => ({ default: m.CompaniesPage }))
+);
+const UsersPage = lazy(() =>
+  import('./pages/superadmin/UsersPage').then((m) => ({ default: m.UsersPage }))
+);
+const PlansPage = lazy(() =>
+  import('./pages/superadmin/PlansPage').then((m) => ({ default: m.PlansPage }))
+);
+const GlobalSettingsPage = lazy(() =>
+  import('./pages/superadmin/GlobalSettingsPage').then((m) => ({ default: m.GlobalSettingsPage }))
+);
+
+// Módulos Web — Administração Empresarial
+const AdminDashboardPage = lazy(() =>
+  import('./pages/admin/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage }))
+);
+const EmployeesPage = lazy(() =>
+  import('./pages/admin/EmployeesPage').then((m) => ({ default: m.EmployeesPage }))
+);
+const CompensationPage = lazy(() =>
+  import('./pages/admin/CompensationPage').then((m) => ({ default: m.CompensationPage }))
+);
+const SchedulesPage = lazy(() =>
+  import('./pages/admin/SchedulesPage').then((m) => ({ default: m.SchedulesPage }))
+);
+const WorkplacesPage = lazy(() =>
+  import('./pages/admin/WorkplacesPage').then((m) => ({ default: m.WorkplacesPage }))
+);
+const TimeEntriesPage = lazy(() =>
+  import('./pages/admin/TimeEntriesPage').then((m) => ({ default: m.TimeEntriesPage }))
+);
+const OccurrencesPage = lazy(() =>
+  import('./pages/admin/OccurrencesPage').then((m) => ({ default: m.OccurrencesPage }))
+);
+const TimesheetsPage = lazy(() =>
+  import('./pages/admin/TimesheetsPage').then((m) => ({ default: m.TimesheetsPage }))
+);
+const SignaturesPage = lazy(() =>
+  import('./pages/admin/SignaturesPage').then((m) => ({ default: m.SignaturesPage }))
+);
+const ReportsPage = lazy(() =>
+  import('./pages/admin/ReportsPage').then((m) => ({ default: m.ReportsPage }))
+);
+const AdminsPage = lazy(() =>
+  import('./pages/admin/AdminsPage').then((m) => ({ default: m.AdminsPage }))
+);
+const CompanySettingsPage = lazy(() =>
+  import('./pages/admin/CompanySettingsPage').then((m) => ({ default: m.CompanySettingsPage }))
+);
+
+// Módulos Mobile — Portal Leve dos Funcionários
+const EmployeeHomePage = lazy(() =>
+  import('./pages/employee/EmployeeHomePage').then((m) => ({ default: m.EmployeeHomePage }))
+);
+const ClockInPage = lazy(() =>
+  import('./pages/employee/ClockInPage').then((m) => ({ default: m.ClockInPage }))
+);
+const HistoryPage = lazy(() =>
+  import('./pages/employee/HistoryPage').then((m) => ({ default: m.HistoryPage }))
+);
+const MyEspelhoPage = lazy(() =>
+  import('./pages/employee/MyEspelhoPage').then((m) => ({ default: m.MyEspelhoPage }))
+);
+const MyJustificationsPage = lazy(() =>
+  import('./pages/employee/MyJustificationsPage').then((m) => ({
+    default: m.MyJustificationsPage,
+  }))
+);
+const MyProfilePage = lazy(() =>
+  import('./pages/employee/MyProfilePage').then((m) => ({ default: m.MyProfilePage }))
+);
 
 function HomeRedirect() {
   const { firebaseUser, profile, loading } = useAuth();
@@ -54,8 +121,8 @@ export default function App() {
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const fadeDelay = prefersReducedMotion ? 120 : 750;
-    const unmountDelay = prefersReducedMotion ? 220 : 1080;
+    const fadeDelay = prefersReducedMotion ? 80 : 320;
+    const unmountDelay = prefersReducedMotion ? 160 : 540;
 
     const fadeTimer = window.setTimeout(() => setSplashFading(true), fadeDelay);
     const unmountTimer = window.setTimeout(() => setShowSplash(false), unmountDelay);
@@ -71,59 +138,63 @@ export default function App() {
       <AuthProvider>
         <BrowserRouter>
           {showSplash && <SplashScreen overlay fadingOut={splashFading} message="A carregar..." />}
-          <Routes>
-            {/* Rotas públicas */}
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/recuperar-palavra-passe" element={<ForgotPasswordPage />} />
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <Routes>
+              {/* Rotas públicas */}
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/recuperar-palavra-passe" element={<ForgotPasswordPage />} />
 
-            {/* Rotas de Superadministrador */}
-            <Route element={<ProtectedRoute allowedRoles={['SUPERADMIN']} />}>
-              <Route element={<AdminLayout />}>
-                <Route path="/superadmin" element={<SuperadminDashboardPage />} />
-                <Route path="/superadmin/empresas" element={<CompaniesPage />} />
-                <Route path="/superadmin/utilizadores" element={<UsersPage />} />
-                <Route path="/superadmin/planos" element={<PlansPage />} />
-                <Route path="/superadmin/configuracoes" element={<GlobalSettingsPage />} />
+              {/* Experiência Web — Superadministrador */}
+              <Route element={<ProtectedRoute allowedRoles={['SUPERADMIN']} />}>
+                <Route element={<AdminLayout />}>
+                  <Route path="/superadmin" element={<SuperadminDashboardPage />} />
+                  <Route path="/superadmin/empresas" element={<CompaniesPage />} />
+                  <Route path="/superadmin/utilizadores" element={<UsersPage />} />
+                  <Route path="/superadmin/planos" element={<PlansPage />} />
+                  <Route path="/superadmin/configuracoes" element={<GlobalSettingsPage />} />
+                </Route>
               </Route>
-            </Route>
 
-            {/* Rotas de Administrador de Empresa (e Superadministrador) */}
-            <Route element={<ProtectedRoute allowedRoles={['ADMINISTRADOR', 'SUPERADMIN']} />}>
-              <Route element={<AdminLayout />}>
-                <Route path="/admin" element={<AdminDashboardPage />} />
-                <Route path="/admin/funcionarios" element={<EmployeesPage />} />
-                <Route path="/admin/remuneracoes" element={<CompensationPage />} />
-                <Route path="/admin/jornadas" element={<SchedulesPage />} />
-                <Route path="/admin/locais" element={<WorkplacesPage />} />
-                <Route path="/admin/registos" element={<TimeEntriesPage />} />
-                <Route path="/admin/ocorrencias" element={<OccurrencesPage />} />
-                <Route path="/admin/espelhos" element={<TimesheetsPage />} />
-                <Route path="/admin/assinaturas" element={<SignaturesPage />} />
-                <Route path="/admin/relatorios" element={<ReportsPage />} />
-                <Route path="/admin/administradores" element={<AdminsPage />} />
-                <Route path="/admin/configuracoes" element={<CompanySettingsPage />} />
+              {/* Experiência Web — Administração Empresarial (com aviso no acesso móvel) */}
+              <Route element={<ProtectedRoute allowedRoles={['ADMINISTRADOR', 'SUPERADMIN']} />}>
+                <Route element={<AdminWebAccessGate />}>
+                  <Route element={<AdminLayout />}>
+                    <Route path="/admin" element={<AdminDashboardPage />} />
+                    <Route path="/admin/funcionarios" element={<EmployeesPage />} />
+                    <Route path="/admin/remuneracoes" element={<CompensationPage />} />
+                    <Route path="/admin/jornadas" element={<SchedulesPage />} />
+                    <Route path="/admin/locais" element={<WorkplacesPage />} />
+                    <Route path="/admin/registos" element={<TimeEntriesPage />} />
+                    <Route path="/admin/ocorrencias" element={<OccurrencesPage />} />
+                    <Route path="/admin/espelhos" element={<TimesheetsPage />} />
+                    <Route path="/admin/assinaturas" element={<SignaturesPage />} />
+                    <Route path="/admin/relatorios" element={<ReportsPage />} />
+                    <Route path="/admin/administradores" element={<AdminsPage />} />
+                    <Route path="/admin/configuracoes" element={<CompanySettingsPage />} />
+                  </Route>
+                </Route>
               </Route>
-            </Route>
 
-            {/* Rotas de Funcionário / Acesso Administrativo Simplificado PWA Mobile-First */}
-            <Route element={<ProtectedRoute allowedRoles={['FUNCIONARIO', 'SUPERADMIN']} />}>
-              <Route element={<EmployeeLayout />}>
-                <Route path="/app" element={<EmployeeHomePage />} />
-                <Route path="/app/bater-ponto" element={<ClockInPage />} />
-                <Route path="/app/historico" element={<HistoryPage />} />
-                <Route path="/app/espelho" element={<MyEspelhoPage />} />
-                <Route path="/app/justificacoes" element={<MyJustificationsPage />} />
-                <Route path="/app/perfil" element={<MyProfilePage />} />
-                <Route path="/app/horario" element={<Navigate to="/app/espelho" replace />} />
-                <Route path="/app/horas" element={<Navigate to="/app/espelho" replace />} />
-                <Route path="/app/relatorios" element={<Navigate to="/app/espelho" replace />} />
-                <Route path="/app/assinaturas" element={<Navigate to="/app/espelho" replace />} />
+              {/* Experiência Mobile — Portal Leve dos Funcionários */}
+              <Route element={<ProtectedRoute allowedRoles={['FUNCIONARIO', 'SUPERADMIN']} />}>
+                <Route element={<EmployeeLayout />}>
+                  <Route path="/app" element={<EmployeeHomePage />} />
+                  <Route path="/app/bater-ponto" element={<ClockInPage />} />
+                  <Route path="/app/historico" element={<HistoryPage />} />
+                  <Route path="/app/espelho" element={<MyEspelhoPage />} />
+                  <Route path="/app/justificacoes" element={<MyJustificationsPage />} />
+                  <Route path="/app/perfil" element={<MyProfilePage />} />
+                  <Route path="/app/horario" element={<Navigate to="/app/espelho" replace />} />
+                  <Route path="/app/horas" element={<Navigate to="/app/espelho" replace />} />
+                  <Route path="/app/relatorios" element={<Navigate to="/app/espelho" replace />} />
+                  <Route path="/app/assinaturas" element={<Navigate to="/app/espelho" replace />} />
+                </Route>
               </Route>
-            </Route>
 
-            <Route path="/" element={<HomeRedirect />} />
-            <Route path="*" element={<HomeRedirect />} />
-          </Routes>
+              <Route path="/" element={<HomeRedirect />} />
+              <Route path="*" element={<HomeRedirect />} />
+            </Routes>
+          </Suspense>
         </BrowserRouter>
       </AuthProvider>
     </ErrorBoundary>

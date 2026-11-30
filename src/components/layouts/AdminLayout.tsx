@@ -29,6 +29,7 @@ import { BrandSymbolSvg, Logo } from '../common/Logo';
 import { SidebarAvatar } from '../common/SidebarAvatar';
 import { OfflineIndicator } from '../pwa/OfflineIndicator';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
+import { clearWebExperienceOverride, hasWebExperienceOverride } from '../../utils/experienceMode';
 
 interface NavItem {
   label: string;
@@ -101,6 +102,7 @@ export function AdminLayout() {
     : `Foto de ${profile?.fullName ?? profile?.email ?? 'Superadmin'}`;
 
   const handleLogout = async () => {
+    clearWebExperienceOverride();
     await logout();
     navigate('/login');
   };
@@ -574,6 +576,20 @@ export function AdminLayout() {
                 </div>
               </div>
               <PWAInstallButton />
+              {profile?.role === 'ADMINISTRADOR' && hasWebExperienceOverride() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearWebExperienceOverride();
+                    setMobileOpen(false);
+                    navigate('/admin', { replace: true });
+                    window.location.reload();
+                  }}
+                  className="flex min-h-[40px] w-full items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                >
+                  <span>Voltar ao aviso da versão móvel</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void handleLogout()}

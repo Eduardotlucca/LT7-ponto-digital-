@@ -22,8 +22,9 @@ import { EmployeeRecord } from '../../types/domain';
 import { LisbonClock } from '../common/LisbonClock';
 import { BrandSymbolSvg, Logo } from '../common/Logo';
 import { OfflineIndicator } from '../pwa/OfflineIndicator';
+import { LocationPermissionModal } from '../pwa/LocationPermissionModal';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
-import { requestInitialGpsPermissionOnce } from '../../utils/geolocation';
+import { GpsPermissionState, getInitialGpsOnboardingState } from '../../utils/geolocation';
 import { syncActivePushIfGranted } from '../../utils/pushNotifications';
 
 const EMPLOYEE_NAV = [
@@ -63,6 +64,9 @@ export function EmployeeLayout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [companyEmployees, setCompanyEmployees] = useState<EmployeeRecord[]>([]);
   const [exitingPreview, setExitingPreview] = useState(false);
+  const [locationOnboardingState, setLocationOnboardingState] = useState<GpsPermissionState | null>(
+    null
+  );
 
   const loadSwitchableEmployees = useCallback(async (companyId: string | null) => {
     if (!companyId) {
@@ -92,8 +96,16 @@ export function EmployeeLayout() {
   }, [company?.id, isSuperadmin, loadSwitchableEmployees]);
 
   useEffect(() => {
+    let active = true;
     if (!isImpersonating && profile?.role === 'FUNCIONARIO' && profile.companyId && company) {
-      void requestInitialGpsPermissionOnce().catch(() => undefined);
+      void getInitialGpsOnboardingState()
+        .then(({ shouldShow, effectiveState }) => {
+          if (active && shouldShow) {
+            setLocationOnboardingState(effectiveState);
+          }
+        })
+        .catch(() => undefined);
+
       void syncActivePushIfGranted({
         uid: profile.uid,
         companyId: profile.companyId,
@@ -101,6 +113,9 @@ export function EmployeeLayout() {
         adminUids: company.adminUids,
       }).catch(() => undefined);
     }
+    return () => {
+      active = false;
+    };
   }, [
     company,
     isImpersonating,
@@ -568,6 +583,13 @@ export function EmployeeLayout() {
       </nav>
 
       <OfflineIndicator />
+
+      {locationOnboardingState && (
+        <LocationPermissionModal
+          initialState={locationOnboardingState}
+          onClose={() => setLocationOnboardingState(null)}
+        />
+      )}
     </div>
   );
 }

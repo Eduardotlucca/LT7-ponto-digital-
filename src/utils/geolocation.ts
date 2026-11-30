@@ -1,8 +1,7 @@
 import { TimeEntryType, WorkplaceRecord } from '../types/domain';
 
 export const MAX_ALLOWED_GPS_ACCURACY_METERS = 30;
-export const DEFAULT_GPS_TIMEOUT_MS = 30000;
-export const RECENT_GPS_REUSE_WINDOW_MS = 30000;
+export const DEFAULT_GPS_TIMEOUT_MS = 15000;
 const GPS_PERMISSION_GRANTED_STORAGE_KEY = 'lt7_gps_permission_granted_v1';
 const GPS_INITIAL_PROMPT_ATTEMPTED_KEY = 'lt7_gps_initial_prompt_attempted_v1';
 
@@ -69,19 +68,6 @@ export function isGpsAccuracyAcceptable(
   return Number.isFinite(accuracyMeters) && accuracyMeters >= 0 && accuracyMeters < maxMeters;
 }
 
-export function isRecentGpsReadingReusable(
-  gps: GpsCaptureResult | null | undefined,
-  maxAgeMs = RECENT_GPS_REUSE_WINDOW_MS,
-  maxAccuracyMeters = MAX_ALLOWED_GPS_ACCURACY_METERS
-): boolean {
-  if (!gps) return false;
-  if (!isGpsAccuracyAcceptable(gps.accuracyMeters, maxAccuracyMeters)) return false;
-  const capturedAtMs = new Date(gps.capturedAtIso).getTime();
-  if (!Number.isFinite(capturedAtMs)) return false;
-  const ageMs = Date.now() - capturedAtMs;
-  return ageMs >= 0 && ageMs <= maxAgeMs;
-}
-
 export function hasStoredGpsPermissionGrant(): boolean {
   if (typeof window === 'undefined') return false;
   try {
@@ -137,13 +123,37 @@ export function resolveEffectiveGpsPermissionState(
   }
   if (browserState === 'denied') {
     clearStoredGpsPermissionGrant();
-    markInitialGpsPromptAttempted();
     return 'denied';
   }
   if (browserState === 'unsupported' && hasStoredGpsPermissionGrant()) {
     return 'granted';
   }
   return browserState;
+}
+
+export async function getInitialGpsOnboardingState(): Promise<{
+  shouldShow: boolean;
+  effectiveState: GpsPermissionState;
+}> {
+  if (!isGeolocationSupported()) {
+    return { shouldShow: false, effectiveState: 'unsupported' };
+  }
+  if (!isSecureGeolocationContext()) {
+    return { shouldShow: false, effectiveState: 'denied' };
+  }
+
+  const { state: browserState } = await queryGpsPermissionState();
+  const effectiveState = resolveEffectiveGpsPermissionState(browserState);
+
+  if (effectiveState === 'granted' || hasStoredGpsPermissionGrant()) {
+    return { shouldShow: false, effectiveState: 'granted' };
+  }
+
+  if (hasAttemptedInitialGpsPrompt()) {
+    return { shouldShow: false, effectiveState };
+  }
+
+  return { shouldShow: true, effectiveState };
 }
 
 export async function requestInitialGpsPermissionOnce(): Promise<GpsPermissionState> {
@@ -158,6 +168,9 @@ export async function requestInitialGpsPermissionOnce(): Promise<GpsPermissionSt
   const effectiveState = resolveEffectiveGpsPermissionState(browserState);
 
   if (effectiveState === 'granted' || effectiveState === 'denied') {
+    if (effectiveState === 'denied') {
+      markInitialGpsPromptAttempted();
+    }
     return effectiveState;
   }
 
@@ -168,6 +181,7 @@ export async function requestInitialGpsPermissionOnce(): Promise<GpsPermissionSt
   markInitialGpsPromptAttempted();
 
   return new Promise<GpsPermissionState>((resolve) => {
+    // Solicitação única para desbloquear permissão do navegador/SO; coordenadas são descartadas de imediato.
     navigator.geolocation.getCurrentPosition(
       () => {
         markGpsPermissionGranted();
@@ -183,8 +197,8 @@ export async function requestInitialGpsPermissionOnce(): Promise<GpsPermissionSt
       },
       {
         enableHighAccuracy: true,
-        timeout: 12000,
-        maximumAge: 60000,
+        timeout: DEFAULT_GPS_TIMEOUT_MS,
+        maximumAge: 0,
       }
     );
   });
@@ -403,7 +417,7 @@ export function mapGeolocationPositionError(
   if (err.code === 3) {
     return new GpsCaptureError(
       'TIMEOUT',
-      'Tempo esgotado (30 s) ao aguardar leitura GPS de alta precisão. Aproxime-se de uma janela ou zona aberta e tente novamente.',
+      'Tempo esgotado (15 s) ao aguardar leitura GPS de alta precisão. Aproxime-se de uma janela ou zona aberta e tente novamente.',
       {
         isIframeContext: context.isIframe,
         permissionState: context.permissionState,
@@ -555,129 +569,6 @@ export async function captureCurrentGpsPosition(
       inFlightGpsCapture = null;
     }
   }
-}
-
-export async function captureRefinedGpsPosition(params: {
-  targetAccuracyMeters?: number;
-  timeoutMs?: number;
-  onStateChange?: (state: GpsUiState) => void;
-  onIntermediateReading?: (reading: GpsCaptureResult) => void;
-}): Promise<GpsCaptureResult> {
-  const targetAccuracyMeters = params.targetAccuracyMeters ?? MAX_ALLOWED_GPS_ACCURACY_METERS;
-  const timeoutMs = params.timeoutMs ?? DEFAULT_GPS_TIMEOUT_MS;
-  const isIframe = isEmbeddedIframeContext();
-
-  if (!isGeolocationSupported()) {
-    params.onStateChange?.('LOCATION_ERROR');
-    throw new GpsCaptureError(
-      'UNSUPPORTED',
-      'Este navegador ou dispositivo não suporta a API de geolocalização GPS.',
-      { isIframeContext: isIframe, permissionState: 'unsupported' }
-    );
-  }
-
-  if (!isSecureGeolocationContext()) {
-    params.onStateChange?.('LOCATION_ERROR');
-    throw new GpsCaptureError('INSECURE_CONTEXT', 'A captura GPS exige contexto seguro HTTPS.', {
-      isIframeContext: isIframe,
-      permissionState: 'denied',
-    });
-  }
-
-  const { state: browserPermState } = await queryGpsPermissionState();
-  const permState = resolveEffectiveGpsPermissionState(browserPermState);
-  params.onStateChange?.(permState === 'granted' ? 'CAPTURING_GPS' : 'REQUESTING_PERMISSION');
-
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let bestReading: GpsCaptureResult | null = null;
-    let watchId: number | null = null;
-
-    const cleanup = () => {
-      if (watchId !== null) {
-        navigator.geolocation.clearWatch(watchId);
-        watchId = null;
-      }
-      window.clearTimeout(timer);
-    };
-
-    const timer = window.setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (bestReading) {
-        markGpsPermissionGranted();
-        resolve(bestReading);
-        return;
-      }
-      params.onStateChange?.('LOCATION_ERROR');
-      reject(
-        new GpsCaptureError(
-          'TIMEOUT',
-          'Tempo esgotado (30 s) ao aguardar uma leitura GPS com melhor precisão.',
-          { isIframeContext: isIframe, permissionState: permState }
-        )
-      );
-    }, timeoutMs);
-
-    watchId = navigator.geolocation.watchPosition(
-      (position) => {
-        if (settled) return;
-        const parsed = validatePositionCoords(position);
-        if (!parsed) return;
-
-        markGpsPermissionGranted();
-        params.onStateChange?.('CAPTURING_GPS');
-        if (!bestReading || parsed.accuracyMeters < bestReading.accuracyMeters) {
-          bestReading = parsed;
-        }
-        params.onIntermediateReading?.(bestReading);
-
-        if (isGpsAccuracyAcceptable(parsed.accuracyMeters, targetAccuracyMeters)) {
-          settled = true;
-          cleanup();
-          resolve(parsed);
-        }
-      },
-      (err) => {
-        if (settled) return;
-        if (err.code === 1) {
-          settled = true;
-          cleanup();
-          clearStoredGpsPermissionGrant();
-          params.onStateChange?.('PERMISSION_DENIED');
-          reject(
-            mapGeolocationPositionError(err, {
-              isIframe,
-              permissionState: permState,
-            })
-          );
-          return;
-        }
-        if (bestReading) {
-          settled = true;
-          cleanup();
-          markGpsPermissionGranted();
-          resolve(bestReading);
-          return;
-        }
-        settled = true;
-        cleanup();
-        params.onStateChange?.('LOCATION_ERROR');
-        reject(
-          mapGeolocationPositionError(err, {
-            isIframe,
-            permissionState: permState,
-          })
-        );
-      },
-      {
-        enableHighAccuracy: true,
-        timeout: timeoutMs,
-        maximumAge: 0,
-      }
-    );
-  });
 }
 
 export function evaluateGeofenceLocally(

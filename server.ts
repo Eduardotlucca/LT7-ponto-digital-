@@ -28,6 +28,7 @@ import {
   evaluateTenantEndpointAccess,
 } from './shared/tenantAuthz.ts';
 import { buildAllowedCorsOrigins, isOriginAllowed } from './shared/corsConfig.ts';
+import { validateSubmittedPunchGps, type PreviousGpsUsage } from './shared/gpsValidation.ts';
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -786,12 +787,28 @@ interface RecentPreparedPunch {
 }
 
 const recentPreparedPunches = new Map<string, RecentPreparedPunch>();
+const recentGpsUsagesByEmployee = new Map<string, PreviousGpsUsage[]>();
 
 function pruneRecentPreparedPunches(nowMs = Date.now()): void {
-  if (recentPreparedPunches.size <= 300) return;
-  for (const [k, v] of recentPreparedPunches.entries()) {
-    if (nowMs - v.recordedAtMs > 5 * 60_000) {
-      recentPreparedPunches.delete(k);
+  if (recentPreparedPunches.size > 300) {
+    for (const [k, v] of recentPreparedPunches.entries()) {
+      if (nowMs - v.recordedAtMs > 5 * 60_000) {
+        recentPreparedPunches.delete(k);
+      }
+    }
+  }
+  if (recentGpsUsagesByEmployee.size > 500) {
+    for (const [k, list] of recentGpsUsagesByEmployee.entries()) {
+      const fresh = list.filter((item) => {
+        if (!item.capturedAtIso) return false;
+        const ms = Date.parse(item.capturedAtIso);
+        return Number.isFinite(ms) && nowMs - ms <= 10 * 60_000;
+      });
+      if (fresh.length === 0) {
+        recentGpsUsagesByEmployee.delete(k);
+      } else {
+        recentGpsUsagesByEmployee.set(k, fresh);
+      }
     }
   }
 }
@@ -839,6 +856,9 @@ async function fetchLatestTodayEntryRest(
   recordedAtIso: string;
   workplaceId: string | null;
   workplaceName: string | null;
+  gpsCapturedAtIso: string | null;
+  latitude: number | null;
+  longitude: number | null;
 } | null> {
   const docs = await runFirestoreQueryRest(
     {
@@ -860,6 +880,9 @@ async function fetchLatestTodayEntryRest(
     recordedAtIso: string;
     workplaceId: string | null;
     workplaceName: string | null;
+    gpsCapturedAtIso: string | null;
+    latitude: number | null;
+    longitude: number | null;
   } | null = null;
   for (const d of docs) {
     if (d.fields.companyId?.stringValue !== companyId) continue;
@@ -882,6 +905,9 @@ async function fetchLatestTodayEntryRest(
         recordedAtIso: iso,
         workplaceId: d.fields.workplaceId?.stringValue ?? null,
         workplaceName: d.fields.workplaceName?.stringValue ?? null,
+        gpsCapturedAtIso: d.fields.gpsCapturedAtIso?.stringValue ?? null,
+        latitude: parseFirestoreNumber(d.fields.latitude),
+        longitude: parseFirestoreNumber(d.fields.longitude),
       };
     }
   }
@@ -1025,28 +1051,14 @@ app.post(
       }
     }
 
-    // Validação autoritativa de sequência diária, anti-duplicação, GPS (<= 30 m), múltiplas obras e geofencing
+    // Validação autoritativa de sequência diária, anti-duplicação, GPS (<= limite e fresco sem replay), múltiplas obras e geofencing
     let gpsStatus: 'VALIDADO_PERIMETRO' | 'CAPTURADO' | 'DISPENSA_GPS' = 'DISPENSA_GPS';
     let geofenceStatus: 'DENTRO_PERIMETRO' | 'FORA_PERIMETRO' | 'SEM_PERIMETRO_ATIVO' =
       'SEM_PERIMETRO_ATIVO';
-    const latitude: number | null = parsed.data.gps
-      ? Number(parsed.data.gps.latitude.toFixed(6))
-      : null;
-    const longitude: number | null = parsed.data.gps
-      ? Number(parsed.data.gps.longitude.toFixed(6))
-      : null;
-    const accuracyMeters: number | null = parsed.data.gps
-      ? Math.round(parsed.data.gps.accuracyMeters)
-      : null;
+    let latitude: number | null = null;
+    let longitude: number | null = null;
+    let accuracyMeters: number | null = null;
     let gpsCapturedAtIso: string | null = null;
-    if (parsed.data.gps) {
-      const rawCap = parsed.data.gps.capturedAtIso;
-      if (rawCap && !Number.isNaN(Date.parse(rawCap))) {
-        gpsCapturedAtIso = new Date(rawCap).toISOString();
-      } else {
-        gpsCapturedAtIso = recordedAtIso;
-      }
-    }
 
     let workplaceId: string | null = null;
     let workplaceName: string | null = null;
@@ -1203,25 +1215,42 @@ app.post(
 
       const enforceGeofence = companyDoc.requireGpsOnClock || assignedWorkplaceIds.length > 0;
 
-      // Exigir captura GPS real em todas as marcações da PWA (nunca substituir por IP)
-      if (
-        parsed.data.source === 'PWA' &&
-        (!parsed.data.gps || latitude === null || longitude === null || accuracyMeters === null)
-      ) {
+      const previousUsages: PreviousGpsUsage[] = [
+        ...(recentGpsUsagesByEmployee.get(punchDedupeKey) ?? []),
+        ...(latestTodayEntry?.gpsCapturedAtIso
+          ? [
+              {
+                capturedAtIso: latestTodayEntry.gpsCapturedAtIso,
+                latitude: latestTodayEntry.latitude,
+                longitude: latestTodayEntry.longitude,
+              },
+            ]
+          : []),
+      ];
+
+      // Validar presença, timestamp fresco, precisão e proteção anti-replay do GPS submetido
+      const gpsValidation = validateSubmittedPunchGps({
+        source: parsed.data.source,
+        requireGps: enforceGeofence,
+        gps: parsed.data.gps,
+        maxAccuracyMeters: companyDoc.maxGpsAccuracyMeters,
+        nowMs,
+        previousUsages,
+      });
+
+      if (!gpsValidation.ok) {
         throw new GeofenceBlockedError(
-          403,
-          'GPS_REQUIRED',
-          'A localização GPS é obrigatória para registar o ponto. Ative a localização do dispositivo e tente novamente.'
+          gpsValidation.statusCode,
+          gpsValidation.code,
+          gpsValidation.error
         );
       }
 
-      // Rejeitar qualquer leitura GPS com precisão superior ao limite configurado (inicialmente 30 m)
-      if (accuracyMeters !== null && accuracyMeters > companyDoc.maxGpsAccuracyMeters) {
-        throw new GeofenceBlockedError(
-          403,
-          'GPS_LOW_ACCURACY',
-          `Precisão GPS insuficiente (±${accuracyMeters} m; limite máximo permitido: ±${companyDoc.maxGpsAccuracyMeters} m). Solicite uma nova captura em zona aberta.`
-        );
+      if (gpsValidation.gps) {
+        latitude = gpsValidation.gps.latitude;
+        longitude = gpsValidation.gps.longitude;
+        accuracyMeters = gpsValidation.gps.accuracyMeters;
+        gpsCapturedAtIso = gpsValidation.gps.capturedAtIso;
       }
 
       const candidateIds = requestedTargetId
@@ -1386,6 +1415,14 @@ app.post(
       workplaceName,
     });
 
+    if (gpsCapturedAtIso && latitude !== null && longitude !== null) {
+      const existingUsages = recentGpsUsagesByEmployee.get(punchDedupeKey) ?? [];
+      recentGpsUsagesByEmployee.set(
+        punchDedupeKey,
+        [...existingUsages, { capturedAtIso: gpsCapturedAtIso, latitude, longitude }].slice(-20)
+      );
+    }
+
     markTrackedPunchCompleted(parsed.data.companyId, decoded.uid, parsed.data.type, recordedAtIso);
 
     res.json({
@@ -1431,8 +1468,17 @@ interface VapidRuntimeConfig {
   errorMessage: string | null;
 }
 
+function cleanOptionalEnv(value?: string): string {
+  const trimmed = value?.trim() || '';
+  const lower = trimmed.toLowerCase();
+  if (!trimmed || lower === 'undefined' || lower === 'null' || trimmed.startsWith('MY_')) {
+    return '';
+  }
+  return trimmed;
+}
+
 function normalizeVapidSubject(rawSubject?: string): string {
-  const candidate = rawSubject?.trim() || 'mailto:suporte@pontodigital.pt';
+  const candidate = cleanOptionalEnv(rawSubject) || 'mailto:suporte@pontodigital.pt';
   if (/^(mailto:|https:\/\/)/i.test(candidate)) {
     return candidate;
   }
@@ -1445,55 +1491,68 @@ function isLikelyBase64UrlKey(value: string, minLen: number): boolean {
 
 function loadOrInitializeVapidConfig(): VapidRuntimeConfig {
   const subject = normalizeVapidSubject(process.env.VAPID_SUBJECT);
-  const envPublic = process.env.VAPID_PUBLIC_KEY?.trim() || '';
-  const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim() || '';
+  const envPublic = cleanOptionalEnv(process.env.VAPID_PUBLIC_KEY);
+  const envPrivate = cleanOptionalEnv(process.env.VAPID_PRIVATE_KEY);
 
   if (envPublic || envPrivate) {
     if (!envPublic || !envPrivate) {
-      return {
-        publicKey: '',
-        privateKey: '',
-        subject,
-        keySource: 'env',
-        configured: false,
-        errorMessage:
-          'Configuração VAPID incompleta: defina simultaneamente VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY no ambiente.',
-      };
-    }
-
-    if (!isLikelyBase64UrlKey(envPublic, 40) || !isLikelyBase64UrlKey(envPrivate, 30)) {
-      return {
-        publicKey: '',
-        privateKey: '',
-        subject,
-        keySource: 'env',
-        configured: false,
-        errorMessage: 'As chaves VAPID configuradas não estão num formato Base64URL válido.',
-      };
-    }
-
-    try {
-      webpush.setVapidDetails(subject, envPublic, envPrivate);
-      return {
-        publicKey: envPublic,
-        privateKey: envPrivate,
-        subject,
-        keySource: 'env',
-        configured: true,
-        errorMessage: null,
-      };
-    } catch (err) {
-      return {
-        publicKey: '',
-        privateKey: '',
-        subject,
-        keySource: 'env',
-        configured: false,
-        errorMessage:
-          err instanceof Error
-            ? `Chaves VAPID inválidas: ${err.message}`
-            : 'Falha ao inicializar as chaves VAPID configuradas.',
-      };
+      if (isProd) {
+        return {
+          publicKey: '',
+          privateKey: '',
+          subject,
+          keySource: 'env',
+          configured: false,
+          errorMessage:
+            'Configuração VAPID incompleta: defina simultaneamente VAPID_PUBLIC_KEY e VAPID_PRIVATE_KEY no ambiente.',
+        };
+      }
+      console.warn(
+        '[Ponto Digital] Chaves VAPID parciais no ambiente de desenvolvimento; a usar fallback local.'
+      );
+    } else if (!isLikelyBase64UrlKey(envPublic, 40) || !isLikelyBase64UrlKey(envPrivate, 30)) {
+      if (isProd) {
+        return {
+          publicKey: '',
+          privateKey: '',
+          subject,
+          keySource: 'env',
+          configured: false,
+          errorMessage: 'As chaves VAPID configuradas não estão num formato Base64URL válido.',
+        };
+      }
+      console.warn(
+        '[Ponto Digital] Chaves VAPID inválidas no ambiente de desenvolvimento; a usar fallback local.'
+      );
+    } else {
+      try {
+        webpush.setVapidDetails(subject, envPublic, envPrivate);
+        return {
+          publicKey: envPublic,
+          privateKey: envPrivate,
+          subject,
+          keySource: 'env',
+          configured: true,
+          errorMessage: null,
+        };
+      } catch (err) {
+        if (isProd) {
+          return {
+            publicKey: '',
+            privateKey: '',
+            subject,
+            keySource: 'env',
+            configured: false,
+            errorMessage:
+              err instanceof Error
+                ? `Chaves VAPID inválidas: ${err.message}`
+                : 'Falha ao inicializar as chaves VAPID configuradas.',
+          };
+        }
+        console.warn(
+          '[Ponto Digital] Falha ao inicializar VAPID do ambiente em dev; a usar fallback local.'
+        );
+      }
     }
   }
 
@@ -3586,7 +3645,7 @@ app.post(
       callerProfile: callerProfile ? { uid: decoded.uid, ...callerProfile } : null,
       targetCompanyId: parsed.data.companyId,
       company: companyInfo ? { id: parsed.data.companyId, status: companyInfo.status } : null,
-      requirement: 'ANY_ACTIVE_MEMBER',
+      requirement: 'ADMIN_OR_SUPERADMIN',
     });
     if (!tenantDecision.allowed) {
       res.status(tenantDecision.statusCode).json({ error: tenantDecision.error });

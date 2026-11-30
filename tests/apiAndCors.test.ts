@@ -21,6 +21,7 @@ describe('Configuração de API cliente e CORS externo', () => {
     expect(resolveApiUrl('/api/health', '')).toBe('/api/health');
     expect(resolveApiUrl('/api/health', 'undefined')).toBe('/api/health');
     expect(resolveApiUrl('/api/health', 'null')).toBe('/api/health');
+    expect(resolveApiUrl('/api/health', 'MY_API_URL')).toBe('/api/health');
     expect(resolveApiUrl('/api/health', 'https://api.lt7ponto.pt///')).toBe(
       'https://api.lt7ponto.pt/api/health'
     );

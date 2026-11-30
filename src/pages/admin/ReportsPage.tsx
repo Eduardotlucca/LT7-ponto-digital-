@@ -23,7 +23,6 @@ import {
   monthInputToPeriodLabel,
   MonthlyReportData,
 } from '../../utils/monthlyReport';
-import { generateMonthlyReportPdf } from '../../utils/pdfReportGenerator';
 
 interface PdfPreviewState {
   title: string;
@@ -128,6 +127,7 @@ export function ReportsPage() {
         }),
       });
 
+      const { generateMonthlyReportPdf } = await import('../../utils/pdfReportGenerator');
       const generated = generateMonthlyReportPdf(title, summary);
       return { generated, summary };
     },

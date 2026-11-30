@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -17,8 +17,11 @@ import {
 } from 'lucide-react';
 import { collection, getDocs, onSnapshot, query, where } from 'firebase/firestore';
 import { PageHeader } from '../../components/common/PageHeader';
-import { TimeEntryMap } from '../../components/maps/TimeEntryMap';
 import { db, handleFirestoreError } from '../../config/firebase';
+
+const TimeEntryMap = lazy(() =>
+  import('../../components/maps/TimeEntryMap').then((m) => ({ default: m.TimeEntryMap }))
+);
 import { useAuth } from '../../contexts/AuthContext';
 import { apiRequest } from '../../services/api';
 import { recordAuditEntry } from '../../services/audit';
@@ -674,13 +677,22 @@ export function TimeEntriesPage() {
 
         <div className="mt-4 grid gap-4 lg:grid-cols-3">
           <div className="lg:col-span-2">
-            <TimeEntryMap
-              entries={filteredEntries}
-              selectedEntryId={selectedEntry?.id ?? null}
-              workplaces={workplaces}
-              showAllFiltered={showAllFilteredOnMap}
-              onSelectEntry={(id) => setSelectedEntryId(id)}
-            />
+            <Suspense
+              fallback={
+                <div className="flex h-[320px] items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin text-indigo-600" />
+                  <span>A carregar mapa...</span>
+                </div>
+              }
+            >
+              <TimeEntryMap
+                entries={filteredEntries}
+                selectedEntryId={selectedEntry?.id ?? null}
+                workplaces={workplaces}
+                showAllFiltered={showAllFilteredOnMap}
+                onSelectEntry={(id) => setSelectedEntryId(id)}
+              />
+            </Suspense>
           </div>
 
           <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4">

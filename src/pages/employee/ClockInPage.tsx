@@ -63,7 +63,6 @@ import {
   MAX_ALLOWED_GPS_ACCURACY_METERS,
   buildGpsRecoveryInstructions,
   captureCurrentGpsPosition,
-  captureRefinedGpsPosition,
   detectClientPlatform,
   evaluateGeofenceLocally,
   formatGpsUiStateLabel,
@@ -195,7 +194,6 @@ export function ClockInPage() {
   const [pendingType, setPendingType] = useState<TimeEntryType | null>(null);
   const [selectedTargetWorkplaceId, setSelectedTargetWorkplaceId] = useState<string>('');
   const [capturingGps, setCapturingGps] = useState(false);
-  const [refiningGps, setRefiningGps] = useState(false);
   const [capturedGps, setCapturedGps] = useState<GpsCaptureResult | null>(null);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [confirmingSubmit, setConfirmingSubmit] = useState(false);
@@ -513,7 +511,6 @@ export function ClockInPage() {
 
   const triggerGpsCapture = useCallback(async () => {
     setCapturingGps(true);
-    setRefiningGps(false);
     setGpsError(null);
     setGpsErrorCode(null);
     setCapturedGps(null);
@@ -544,45 +541,6 @@ export function ClockInPage() {
       }
     } finally {
       setCapturingGps(false);
-    }
-  }, [maxAccuracyMeters]);
-
-  const triggerRefinedGpsCapture = useCallback(async () => {
-    setCapturingGps(true);
-    setRefiningGps(true);
-    setGpsError(null);
-    setGpsErrorCode(null);
-
-    try {
-      const pos = await captureRefinedGpsPosition({
-        targetAccuracyMeters: maxAccuracyMeters,
-        timeoutMs: DEFAULT_GPS_TIMEOUT_MS,
-        onStateChange: (state) => setGpsUiState(state),
-        onIntermediateReading: (intermediate) => {
-          setCapturedGps(intermediate);
-        },
-      });
-      setCapturedGps(pos);
-      setPermissionState('granted');
-      setGpsUiState(
-        isGpsAccuracyAcceptable(pos.accuracyMeters, maxAccuracyMeters)
-          ? 'LOCATION_OBTAINED'
-          : 'LOW_ACCURACY'
-      );
-    } catch (err) {
-      if (err instanceof GpsCaptureError) {
-        setGpsErrorCode(err.code);
-        if (err.permissionState) setPermissionState(err.permissionState);
-        setGpsUiState(err.code === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'LOCATION_ERROR');
-        setGpsError(err.message);
-      } else {
-        setGpsErrorCode('POSITION_UNAVAILABLE');
-        setGpsUiState('LOCATION_ERROR');
-        setGpsError('Não foi possível melhorar a leitura GPS do dispositivo.');
-      }
-    } finally {
-      setCapturingGps(false);
-      setRefiningGps(false);
     }
   }, [maxAccuracyMeters]);
 
@@ -984,10 +942,21 @@ export function ClockInPage() {
         err instanceof ApiError &&
         err.status === 403 &&
         err.code &&
-        ['GPS_REQUIRED', 'GPS_LOW_ACCURACY', 'NO_GEOFENCED_WORKPLACE', 'OUT_OF_GEOFENCE'].includes(
-          err.code
-        )
+        [
+          'GPS_REQUIRED',
+          'GPS_LOW_ACCURACY',
+          'GPS_STALE',
+          'GPS_REPLAYED',
+          'GPS_TIMESTAMP_INVALID',
+          'NO_GEOFENCED_WORKPLACE',
+          'OUT_OF_GEOFENCE',
+        ].includes(err.code)
       ) {
+        if (err.code === 'GPS_STALE' || err.code === 'GPS_REPLAYED') {
+          setCapturedGps(null);
+          setGpsUiState('LOCATION_ERROR');
+          setGpsError(err.message);
+        }
         void recordAuditEntry({
           companyId: profile.companyId,
           actorUid: profile.uid,
@@ -1540,20 +1509,22 @@ export function ClockInPage() {
                 </span>
               </div>
 
+              <p className="rounded-xl border border-indigo-100 bg-indigo-50/60 px-3.5 py-2 text-[11px] leading-relaxed text-indigo-900">
+                A sua posição é capturada pontualmente apenas para esta marcação (
+                {formatTimeEntryLabel(pendingType)}), sem monitorização em segundo plano.
+              </p>
+
               {capturingGps ? (
                 <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 px-5 py-8 text-center">
                   <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
                   <p className="mt-3 text-sm font-semibold text-slate-900">
-                    {refiningGps
-                      ? 'A aguardar leitura GPS com melhor precisão...'
-                      : gpsUiState === 'REQUESTING_PERMISSION'
-                        ? 'A solicitar permissão de localização ao navegador...'
-                        : 'A capturar localização GPS de alta precisão...'}
+                    {gpsUiState === 'REQUESTING_PERMISSION'
+                      ? 'A solicitar permissão de localização ao navegador...'
+                      : 'A capturar localização GPS atual de alta precisão...'}
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
                     Precisão obrigatória: margem de erro inferior a {maxAccuracyMeters} m (tempo
-                    limite de 30 s).
-                    {capturedGps ? ` Melhor leitura atual: ±${capturedGps.accuracyMeters} m.` : ''}
+                    limite de 15 s).
                   </p>
                 </div>
               ) : gpsError ? (
@@ -1672,9 +1643,8 @@ export function ClockInPage() {
                         </p>
                         <p className="mt-1">
                           Para registar o ponto, a margem de erro deve ser inferior a{' '}
-                          {maxAccuracyMeters} metros. Aproxime-se do exterior e utilize
-                          &ldquo;Aguardar leitura mais precisa&rdquo; ou &ldquo;Tentar
-                          novamente&rdquo;.
+                          {maxAccuracyMeters} metros. Aproxime-se de uma janela ou zona aberta e
+                          toque em &ldquo;Tentar novamente&rdquo;.
                         </p>
                       </div>
                     </div>
@@ -1743,18 +1713,6 @@ export function ClockInPage() {
                 >
                   Cancelar
                 </button>
-
-                {isLowAccuracy && !capturingGps && (
-                  <button
-                    type="button"
-                    disabled={confirmingSubmit}
-                    onClick={() => void triggerRefinedGpsCapture()}
-                    className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
-                  >
-                    <Crosshair className="h-4 w-4" />
-                    <span>Aguardar leitura mais precisa</span>
-                  </button>
-                )}
 
                 <button
                   type="button"

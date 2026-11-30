@@ -27,6 +27,30 @@ export function isApiBackendUnavailableError(err: unknown): boolean {
   return err.status === 404 || err.status === 502 || err.status === 503 || err.status === 504;
 }
 
+function isSameOriginDevEnvironment(): boolean {
+  if (typeof window === 'undefined') {
+    return Boolean(import.meta.env.DEV);
+  }
+  const host = window.location.hostname.toLowerCase();
+  return (
+    Boolean(import.meta.env.DEV) ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    /^ais-(dev|pre)-/i.test(host)
+  );
+}
+
+function buildBackendUnavailableMessage(kind: 'unreachable' | 'invalid_json'): string {
+  if (isSameOriginDevEnvironment() && !resolveApiUrl('/api/health').startsWith('http')) {
+    return kind === 'unreachable'
+      ? 'Não foi possível ligar ao servidor Node.js local na porta 3000.'
+      : 'O servidor Node.js local não devolveu JSON válido para este pedido de API.';
+  }
+  return kind === 'unreachable'
+    ? 'Não foi possível ligar ao servidor de API. Verifique se o backend Node.js está ativo ou se VITE_API_BASE_URL está configurado.'
+    : 'O servidor de API não devolveu JSON válido. Verifique se o backend Node.js está ativo ou se VITE_API_BASE_URL está configurado.';
+}
+
 export function resolveApiUrl(
   path: string,
   apiBaseUrl: string | undefined = import.meta.env.VITE_API_BASE_URL
@@ -36,8 +60,9 @@ export function resolveApiUrl(
   }
 
   const rawBase = (apiBaseUrl ?? '').trim();
+  const lowerBase = rawBase.toLowerCase();
   const normalizedBase =
-    rawBase.toLowerCase() === 'undefined' || rawBase.toLowerCase() === 'null'
+    lowerBase === 'undefined' || lowerBase === 'null' || rawBase.startsWith('MY_')
       ? ''
       : rawBase.replace(/\/+$/, '');
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
@@ -77,11 +102,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
       headers,
     });
   } catch {
-    throw new ApiError(
-      'Não foi possível ligar ao servidor de API. Verifique se o backend Node.js está ativo ou se VITE_API_BASE_URL está configurado.',
-      503,
-      'API_UNREACHABLE'
-    );
+    throw new ApiError(buildBackendUnavailableMessage('unreachable'), 503, 'API_UNREACHABLE');
   }
 
   const contentType = response.headers.get('content-type') ?? '';
@@ -93,7 +114,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   if (!response.ok) {
     if (!isJson && (response.status === 404 || response.status === 405 || response.status >= 500)) {
       throw new ApiError(
-        'O servidor de API não devolveu JSON válido. Verifique se o backend Node.js está ativo ou se VITE_API_BASE_URL está configurado.',
+        buildBackendUnavailableMessage('invalid_json'),
         response.status === 404 ? 404 : 502,
         'INVALID_API_RESPONSE'
       );
@@ -109,11 +130,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   }
 
   if (!isJson) {
-    throw new ApiError(
-      'O servidor de API não devolveu JSON válido. Verifique se o backend Node.js está ativo ou se VITE_API_BASE_URL está configurado.',
-      502,
-      'INVALID_API_RESPONSE'
-    );
+    throw new ApiError(buildBackendUnavailableMessage('invalid_json'), 502, 'INVALID_API_RESPONSE');
   }
 
   return payload as T;
