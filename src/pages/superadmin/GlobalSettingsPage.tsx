@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Loader2, Save } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { CheckCircle2, ChevronRight, Loader2, Save, SlidersHorizontal } from 'lucide-react';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
@@ -70,7 +71,7 @@ export function GlobalSettingsPage() {
   };
 
   return (
-    <div>
+    <div className="space-y-5">
       <PageHeader
         title={tx('Configurações globais', 'Global settings')}
         subtitle={tx(
@@ -78,6 +79,29 @@ export function GlobalSettingsPage() {
           'Regional parameters, audit retention, and default platform policies.'
         )}
       />
+
+      <Link
+        to="/superadmin/modulos"
+        className="flex max-w-2xl items-center justify-between gap-4 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 transition hover:bg-indigo-50"
+      >
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
+            <SlidersHorizontal className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-sm font-bold text-slate-900">
+              {tx('Arquitetura Modular e Permissões', 'Modular Architecture & Permissions')}
+            </p>
+            <p className="text-xs text-slate-600">
+              {tx(
+                'Ative ou desative módulos individuais para Superadmin, Administrador e Funcionário.',
+                'Enable or disable individual modules for Superadmin, Administrator, and Employee.'
+              )}
+            </p>
+          </div>
+        </div>
+        <ChevronRight className="h-5 w-5 shrink-0 text-indigo-600" />
+      </Link>
 
       {loading ? (
         <div className="flex items-center gap-2 text-sm text-slate-500">
@@ -87,7 +111,7 @@ export function GlobalSettingsPage() {
       ) : (
         <form
           onSubmit={handleSave}
-          className="max-w-2xl space-y-5 rounded-2xl border border-slate-200 bg-white p-6"
+          className="max-w-2xl space-y-5 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6"
         >
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
@@ -97,7 +121,7 @@ export function GlobalSettingsPage() {
               <input
                 disabled
                 value="Europe/Lisbon"
-                className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600"
               />
             </div>
             <div>
@@ -107,7 +131,7 @@ export function GlobalSettingsPage() {
               <input
                 disabled
                 value="EUR (€)"
-                className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600"
               />
             </div>
           </div>
@@ -123,7 +147,7 @@ export function GlobalSettingsPage() {
               required
               value={auditRetentionDays}
               onChange={(e) => setAuditRetentionDays(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums outline-none focus:border-indigo-500 sm:max-w-xs"
+              className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums outline-none focus:border-indigo-500 sm:max-w-xs"
             />
           </div>
 
@@ -165,7 +189,7 @@ export function GlobalSettingsPage() {
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
             <span>{tx('Guardar alterações', 'Save changes')}</span>

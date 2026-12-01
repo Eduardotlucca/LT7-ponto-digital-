@@ -167,4 +167,35 @@ export const DIRTY_DOZEN_CASES: SecurityTestCase[] = [
     expected: 'PERMISSION_DENIED',
     rationale: 'Administrador com active == false perde imediatamente permissões na empresa',
   },
+  {
+    id: 'DD-23',
+    collection: 'modulePermissions',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    rationale:
+      'Apenas Superadmin pode alterar modulePermissions/default e superadmin_modules é imutável como true',
+  },
+  {
+    id: 'DD-24',
+    collection: 'userSessions',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    rationale:
+      'Versão da sessão deve incrementar monotonicamente (+1) apenas pelo próprio utilizador autenticado',
+  },
+  {
+    id: 'DD-25',
+    collection: 'userSessions',
+    operation: 'get',
+    expected: 'PERMISSION_DENIED',
+    rationale: 'Identificador de sessão ativa isolado ao próprio utilizador ou Superadmin',
+  },
+  {
+    id: 'DD-26',
+    collection: 'timeEntries',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    rationale:
+      'Bloqueia marcação de ponto no Firestore quando o módulo employee_clock_in está desativado para FUNCIONARIO',
+  },
 ];

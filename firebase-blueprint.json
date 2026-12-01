@@ -446,6 +446,33 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["companyId", "ownerUid", "employeeName", "endpoint", "p256dh", "auth", "vapidPublicKey", "deviceLabel", "enabled", "adminUids", "createdAt", "updatedAt"]
+    },
+    "ModulePermissions": {
+      "title": "ModulePermissions",
+      "description": "Configuração centralizada de módulos ativos por nível hierárquico.",
+      "type": "object",
+      "properties": {
+        "superadmin": { "type": "object" },
+        "administrador": { "type": "object" },
+        "funcionario": { "type": "object" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["superadmin", "administrador", "funcionario", "updatedByUid", "updatedAt"]
+    },
+    "UserSession": {
+      "title": "UserSession",
+      "description": "Controlo centralizado de sessão única ativa por utilizador.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "activeSessionId": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "version": { "type": "number" },
+        "deviceLabel": { "type": "string", "maxLength": 80 },
+        "issuedAtIso": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "activeSessionId", "version", "issuedAtIso", "updatedAt"]
     }
   },
   "firestore": {
@@ -456,6 +483,14 @@
     "/globalSettings/{settingId}": {
       "schema": { "$ref": "#/entities/GlobalSetting" },
       "description": "Configurações globais geridas pelo Superadministrador."
+    },
+    "/modulePermissions/{configId}": {
+      "schema": { "$ref": "#/entities/ModulePermissions" },
+      "description": "Matriz hierárquica de módulos autorizados por perfil."
+    },
+    "/userSessions/{uid}": {
+      "schema": { "$ref": "#/entities/UserSession" },
+      "description": "Sessão ativa única por utilizador para impedir sessões simultâneas."
     },
     "/invitations/{inviteId}": {
       "schema": { "$ref": "#/entities/Invitation" },

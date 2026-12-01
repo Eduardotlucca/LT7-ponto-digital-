@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { collection, getDocs, query, where } from 'firebase/firestore';
+import { AppModuleKey } from '../../../shared/modules';
 import { db } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
@@ -32,6 +33,7 @@ export function EmployeeLayout() {
     company,
     isSuperadmin,
     isImpersonating,
+    isModuleEnabled,
     impersonationSession,
     effectiveEmployeeName,
     availableCompanies,
@@ -47,16 +49,48 @@ export function EmployeeLayout() {
   const [companyEmployees, setCompanyEmployees] = useState<EmployeeRecord[]>([]);
   const [exitingPreview, setExitingPreview] = useState(false);
 
-  const employeeNav = useMemo(
-    () => [
-      { label: t('employee.nav.clockIn'), to: '/app', icon: Home, end: true },
-      { label: t('employee.nav.history'), to: '/app/historico', icon: History },
-      { label: t('employee.nav.timesheet'), to: '/app/espelho', icon: FileSpreadsheet },
-      { label: t('employee.nav.justifications'), to: '/app/justificacoes', icon: ClipboardCheck },
-      { label: t('employee.nav.profile'), to: '/app/perfil', icon: User },
-    ],
-    [t]
-  );
+  const employeeNav = useMemo(() => {
+    const items: Array<{
+      moduleKey: AppModuleKey;
+      label: string;
+      to: string;
+      icon: typeof Home;
+      end?: boolean;
+    }> = [
+      {
+        moduleKey: 'employee_clock_in',
+        label: t('employee.nav.clockIn'),
+        to: '/app',
+        icon: Home,
+        end: true,
+      },
+      {
+        moduleKey: 'employee_history',
+        label: t('employee.nav.history'),
+        to: '/app/historico',
+        icon: History,
+      },
+      {
+        moduleKey: 'employee_timesheet',
+        label: t('employee.nav.timesheet'),
+        to: '/app/espelho',
+        icon: FileSpreadsheet,
+      },
+      {
+        moduleKey: 'employee_justifications',
+        label: t('employee.nav.justifications'),
+        to: '/app/justificacoes',
+        icon: ClipboardCheck,
+      },
+      {
+        moduleKey: 'employee_profile',
+        label: t('employee.nav.profile'),
+        to: '/app/perfil',
+        icon: User,
+      },
+    ];
+    return items.filter((item) => isModuleEnabled(item.moduleKey));
+  }, [isModuleEnabled, t]);
 
   const loadSwitchableEmployees = useCallback(
     async (companyId: string | null) => {
@@ -133,7 +167,7 @@ export function EmployeeLayout() {
   const displayName = effectiveEmployeeName || profile?.fullName || t('employee.defaultName');
 
   return (
-    <div className="relative isolate flex min-h-dvh flex-col bg-slate-50 pb-14 lg:flex-row lg:pb-12">
+    <div className="relative isolate flex min-h-dvh flex-col bg-slate-50 pb-safe-screen lg:flex-row lg:pb-12">
       {/* Fundo discreto exclusivo da interface mobile do funcionário (< 1024px) */}
       <div
         aria-hidden="true"

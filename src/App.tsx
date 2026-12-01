@@ -4,7 +4,11 @@ import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { RouteLoadingFallback } from './components/common/RouteLoadingFallback';
 import { SplashScreen } from './components/common/SplashScreen';
 import { AdminWebAccessGate } from './components/routing/AdminWebAccessGate';
-import { ProtectedRoute, getHomePathForRole } from './components/routing/ProtectedRoute';
+import {
+  ModuleGuard,
+  ProtectedRoute,
+  getAuthorizedHomePath,
+} from './components/routing/ProtectedRoute';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
 import { LoginPage } from './pages/public/LoginPage';
@@ -35,6 +39,9 @@ const UsersPage = lazy(() =>
 );
 const PlansPage = lazy(() =>
   import('./pages/superadmin/PlansPage').then((m) => ({ default: m.PlansPage }))
+);
+const ModulesPage = lazy(() =>
+  import('./pages/superadmin/ModulesPage').then((m) => ({ default: m.ModulesPage }))
 );
 const GlobalSettingsPage = lazy(() =>
   import('./pages/superadmin/GlobalSettingsPage').then((m) => ({ default: m.GlobalSettingsPage }))
@@ -106,7 +113,7 @@ const MyProfilePage = lazy(() =>
 );
 
 function HomeRedirect() {
-  const { firebaseUser, profile, loading } = useAuth();
+  const { firebaseUser, profile, modulePermissions, loading } = useAuth();
   const { t } = useLanguage();
 
   if (loading) {
@@ -117,29 +124,22 @@ function HomeRedirect() {
     return <Navigate to="/login" replace />;
   }
 
-  return <Navigate to={getHomePathForRole(profile.role)} replace />;
+  return <Navigate to={getAuthorizedHomePath(profile.role, modulePermissions)} replace />;
 }
 
 function AppShell() {
+  const { loading: authLoading } = useAuth();
   const { t } = useLanguage();
   const [showSplash, setShowSplash] = useState(true);
   const [splashFading, setSplashFading] = useState(false);
 
+  // Descarta imediatamente o splash assim que a autenticação resolve (sem atraso artificial)
   useEffect(() => {
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const fadeDelay = prefersReducedMotion ? 80 : 320;
-    const unmountDelay = prefersReducedMotion ? 160 : 540;
-
-    const fadeTimer = window.setTimeout(() => setSplashFading(true), fadeDelay);
-    const unmountTimer = window.setTimeout(() => setShowSplash(false), unmountDelay);
-
-    return () => {
-      window.clearTimeout(fadeTimer);
-      window.clearTimeout(unmountTimer);
-    };
-  }, []);
+    if (authLoading) return;
+    setSplashFading(true);
+    const unmountTimer = window.setTimeout(() => setShowSplash(false), 140);
+    return () => window.clearTimeout(unmountTimer);
+  }, [authLoading]);
 
   return (
     <BrowserRouter>
@@ -153,12 +153,27 @@ function AppShell() {
           {/* Experiência Web — Superadministrador */}
           <Route element={<ProtectedRoute allowedRoles={['SUPERADMIN']} />}>
             <Route element={<AdminLayout />}>
-              <Route path="/superadmin" element={<SuperadminDashboardPage />} />
-              <Route path="/superadmin/empresas" element={<CompaniesPage />} />
-              <Route path="/superadmin/utilizadores" element={<UsersPage />} />
-              <Route path="/superadmin/planos" element={<PlansPage />} />
-              <Route path="/superadmin/relatorios" element={<SuperadminReportsPage />} />
-              <Route path="/superadmin/configuracoes" element={<GlobalSettingsPage />} />
+              <Route element={<ModuleGuard moduleKey="superadmin_dashboard" />}>
+                <Route path="/superadmin" element={<SuperadminDashboardPage />} />
+              </Route>
+              <Route element={<ModuleGuard moduleKey="superadmin_companies" />}>
+                <Route path="/superadmin/empresas" element={<CompaniesPage />} />
+              </Route>
+              <Route element={<ModuleGuard moduleKey="superadmin_users" />}>
+                <Route path="/superadmin/utilizadores" element={<UsersPage />} />
+              </Route>
+              <Route element={<ModuleGuard moduleKey="superadmin_plans" />}>
+                <Route path="/superadmin/planos" element={<PlansPage />} />
+              </Route>
+              <Route element={<ModuleGuard moduleKey="superadmin_reports" />}>
+                <Route path="/superadmin/relatorios" element={<SuperadminReportsPage />} />
+              </Route>
+              <Route element={<ModuleGuard moduleKey="superadmin_modules" />}>
+                <Route path="/superadmin/modulos" element={<ModulesPage />} />
+              </Route>
+              <Route element={<ModuleGuard moduleKey="superadmin_settings" />}>
+                <Route path="/superadmin/configuracoes" element={<GlobalSettingsPage />} />
+              </Route>
             </Route>
           </Route>
 
@@ -166,18 +181,42 @@ function AppShell() {
           <Route element={<ProtectedRoute allowedRoles={['ADMINISTRADOR', 'SUPERADMIN']} />}>
             <Route element={<AdminWebAccessGate />}>
               <Route element={<AdminLayout />}>
-                <Route path="/admin" element={<AdminDashboardPage />} />
-                <Route path="/admin/funcionarios" element={<EmployeesPage />} />
-                <Route path="/admin/remuneracoes" element={<CompensationPage />} />
-                <Route path="/admin/jornadas" element={<SchedulesPage />} />
-                <Route path="/admin/locais" element={<WorkplacesPage />} />
-                <Route path="/admin/registos" element={<TimeEntriesPage />} />
-                <Route path="/admin/ocorrencias" element={<OccurrencesPage />} />
-                <Route path="/admin/espelhos" element={<TimesheetsPage />} />
-                <Route path="/admin/assinaturas" element={<SignaturesPage />} />
-                <Route path="/admin/relatorios" element={<ReportsPage />} />
-                <Route path="/admin/administradores" element={<AdminsPage />} />
-                <Route path="/admin/configuracoes" element={<CompanySettingsPage />} />
+                <Route element={<ModuleGuard moduleKey="admin_dashboard" />}>
+                  <Route path="/admin" element={<AdminDashboardPage />} />
+                </Route>
+                <Route element={<ModuleGuard moduleKey="admin_employees" />}>
+                  <Route path="/admin/funcionarios" element={<EmployeesPage />} />
+                </Route>
+                <Route element={<ModuleGuard moduleKey="admin_compensation" />}>
+                  <Route path="/admin/remuneracoes" element={<CompensationPage />} />
+                </Route>
+                <Route element={<ModuleGuard moduleKey="admin_schedules" />}>
+                  <Route path="/admin/jornadas" element={<SchedulesPage />} />
+                </Route>
+                <Route element={<ModuleGuard moduleKey="admin_workplaces" />}>
+                  <Route path="/admin/locais" element={<WorkplacesPage />} />
+                </Route>
+                <Route element={<ModuleGuard moduleKey="admin_entries" />}>
+                  <Route path="/admin/registos" element={<TimeEntriesPage />} />
+                </Route>
+                <Route element={<ModuleGuard moduleKey="admin_occurrences" />}>
+                  <Route path="/admin/ocorrencias" element={<OccurrencesPage />} />
+                </Route>
+                <Route element={<ModuleGuard moduleKey="admin_timesheets" />}>
+                  <Route path="/admin/espelhos" element={<TimesheetsPage />} />
+                </Route>
+                <Route element={<ModuleGuard moduleKey="admin_signatures" />}>
+                  <Route path="/admin/assinaturas" element={<SignaturesPage />} />
+                </Route>
+                <Route element={<ModuleGuard moduleKey="admin_reports" />}>
+                  <Route path="/admin/relatorios" element={<ReportsPage />} />
+                </Route>
+                <Route element={<ModuleGuard moduleKey="admin_admins" />}>
+                  <Route path="/admin/administradores" element={<AdminsPage />} />
+                </Route>
+                <Route element={<ModuleGuard moduleKey="admin_settings" />}>
+                  <Route path="/admin/configuracoes" element={<CompanySettingsPage />} />
+                </Route>
               </Route>
             </Route>
           </Route>
@@ -185,16 +224,26 @@ function AppShell() {
           {/* Experiência Mobile — Portal Leve dos Funcionários */}
           <Route element={<ProtectedRoute allowedRoles={['FUNCIONARIO', 'SUPERADMIN']} />}>
             <Route element={<EmployeeLayout />}>
-              <Route path="/app" element={<EmployeeHomePage />} />
-              <Route path="/app/bater-ponto" element={<ClockInPage />} />
-              <Route path="/app/historico" element={<HistoryPage />} />
-              <Route path="/app/espelho" element={<MyEspelhoPage />} />
-              <Route path="/app/justificacoes" element={<MyJustificationsPage />} />
-              <Route path="/app/perfil" element={<MyProfilePage />} />
-              <Route path="/app/horario" element={<Navigate to="/app/espelho" replace />} />
-              <Route path="/app/horas" element={<Navigate to="/app/espelho" replace />} />
-              <Route path="/app/relatorios" element={<Navigate to="/app/espelho" replace />} />
-              <Route path="/app/assinaturas" element={<Navigate to="/app/espelho" replace />} />
+              <Route element={<ModuleGuard moduleKey="employee_clock_in" />}>
+                <Route path="/app" element={<EmployeeHomePage />} />
+                <Route path="/app/bater-ponto" element={<ClockInPage />} />
+              </Route>
+              <Route element={<ModuleGuard moduleKey="employee_history" />}>
+                <Route path="/app/historico" element={<HistoryPage />} />
+              </Route>
+              <Route element={<ModuleGuard moduleKey="employee_timesheet" />}>
+                <Route path="/app/espelho" element={<MyEspelhoPage />} />
+                <Route path="/app/horario" element={<Navigate to="/app/espelho" replace />} />
+                <Route path="/app/horas" element={<Navigate to="/app/espelho" replace />} />
+                <Route path="/app/relatorios" element={<Navigate to="/app/espelho" replace />} />
+                <Route path="/app/assinaturas" element={<Navigate to="/app/espelho" replace />} />
+              </Route>
+              <Route element={<ModuleGuard moduleKey="employee_justifications" />}>
+                <Route path="/app/justificacoes" element={<MyJustificationsPage />} />
+              </Route>
+              <Route element={<ModuleGuard moduleKey="employee_profile" />}>
+                <Route path="/app/perfil" element={<MyProfilePage />} />
+              </Route>
             </Route>
           </Route>
 

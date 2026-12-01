@@ -35,6 +35,22 @@ import {
   evaluateAccountActiveAccess,
   normalizeLoginIdentifierKey,
 } from './shared/authSecurity.ts';
+import {
+  DEFAULT_MODULE_PERMISSIONS,
+  isAnyRequiredModuleEnabled,
+  normalizeModulePermissions,
+  resolveRequiredModulesForApiRoute,
+  validateStrictModulePermissionsPayload,
+  type AppHierarchyRole,
+  type ModulePermissionsState,
+} from './shared/modules.ts';
+import {
+  SESSION_HEADER_NAME,
+  SESSION_REPLACED_CODE,
+  SESSION_REPLACED_MESSAGE_PT,
+  evaluateSingleSessionAccess,
+  type StoredUserSessionState,
+} from './shared/sessionControl.ts';
 
 const PUSH_REMINDERS_FEATURE_ENABLED = false;
 const loginBruteForceGuard = new LoginBruteForceGuard();
@@ -132,9 +148,22 @@ const adminApp = getApps().length
 
 const adminAuth = getAuth(adminApp);
 
+interface CallerUserProfile {
+  role: string;
+  companyId: string | null;
+  active: boolean;
+  accessDeleted: boolean;
+  authMode: string | null;
+  revokedAtIso: string | null;
+}
+
 interface AuthenticatedRequest extends Request {
   decodedToken?: DecodedIdToken;
   rawToken?: string;
+  callerProfile?: CallerUserProfile | null;
+  callerCompany?: StoredCompanyDoc | null;
+  callerEmployee?: StoredEmployeeContext | null;
+  modulePermissions?: ModulePermissionsState;
 }
 
 const app = express();
@@ -181,7 +210,7 @@ const corsMiddleware = cors((req, callback) => {
       origin: true,
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'x-lt7-impersonation'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'x-lt7-impersonation', SESSION_HEADER_NAME],
       exposedHeaders: ['Date', 'X-Server-Time-Ms'],
     });
     return;
@@ -457,7 +486,10 @@ async function requireFirebaseAuth(
 
   try {
     const decoded = await verifyIdTokenWithRevocationFallback(token);
-    const existingProfile = await fetchUserProfileRest(decoded.uid, token);
+    const [existingProfile, storedSession] = await Promise.all([
+      fetchUserProfileRest(decoded.uid, token),
+      fetchUserSessionRest(decoded.uid, token),
+    ]);
     const signInProvider = decoded.firebase?.sign_in_provider;
 
     if (!decoded.email_verified) {
@@ -480,6 +512,9 @@ async function requireFirebaseAuth(
       }
     }
 
+    let cachedEmployee: StoredEmployeeContext | null = null;
+    let cachedCompany: StoredCompanyDoc | null = null;
+
     if (existingProfile) {
       const [employeeCtx, companyDoc] = await Promise.all([
         existingProfile.role === 'FUNCIONARIO' && existingProfile.companyId
@@ -491,6 +526,9 @@ async function requireFirebaseAuth(
           ? fetchCompanyForGeofence(existingProfile.companyId, token).catch(() => null)
           : Promise.resolve(null),
       ]);
+
+      cachedEmployee = employeeCtx;
+      cachedCompany = companyDoc;
 
       const accessDecision = evaluateAccountActiveAccess({
         profile: { uid: decoded.uid, ...existingProfile },
@@ -516,10 +554,61 @@ async function requireFirebaseAuth(
         });
         return;
       }
+
+      const sessionDecision = evaluateSingleSessionAccess({
+        sessionHeaderId: req.headers[SESSION_HEADER_NAME],
+        storedSession,
+        allowMissingRecord: req.path === '/api/auth/verify-session',
+      });
+
+      if (!sessionDecision.allowed) {
+        recordServerSecurityEvent({
+          eventType: 'SESSAO_REVOGADA_ADMIN',
+          identifierHash: hashAuditIdentifier(decoded.email || decoded.uid),
+          uid: decoded.uid,
+          companyId: existingProfile.companyId ?? null,
+          ip: getClientIpAddress(req),
+          reason: sessionDecision.code ?? SESSION_REPLACED_CODE,
+        });
+        res.status(401).json({
+          error: sessionDecision.message ?? SESSION_REPLACED_MESSAGE_PT,
+          code: sessionDecision.code ?? SESSION_REPLACED_CODE,
+        });
+        return;
+      }
+
+      const callerRole = existingProfile.role as AppHierarchyRole;
+      if (callerRole === 'ADMINISTRADOR' || callerRole === 'FUNCIONARIO') {
+        const requirement = resolveRequiredModulesForApiRoute(req.path, callerRole);
+        if (requirement) {
+          const modulePermissions = await fetchModulePermissionsRest(token);
+          req.modulePermissions = modulePermissions;
+          if (!isAnyRequiredModuleEnabled(modulePermissions, callerRole, requirement)) {
+            recordServerSecurityEvent({
+              eventType: 'ACESSO_CONTA_DESATIVADA',
+              identifierHash: hashAuditIdentifier(decoded.email || decoded.uid),
+              uid: decoded.uid,
+              companyId: existingProfile.companyId ?? null,
+              ip: getClientIpAddress(req),
+              reason: `MODULE_ACCESS_DENIED:${requirement.anyOf.join(',')}`,
+            });
+            res.status(403).json({
+              error:
+                'Este módulo encontra-se desativado para o seu nível hierárquico pelo Superadministrador.',
+              code: 'MODULE_ACCESS_DENIED',
+              requiredModules: requirement.anyOf,
+            });
+            return;
+          }
+        }
+      }
     }
 
     req.decodedToken = decoded;
     req.rawToken = token;
+    req.callerProfile = existingProfile;
+    req.callerCompany = cachedCompany;
+    req.callerEmployee = cachedEmployee;
     next();
   } catch (err) {
     const code =
@@ -678,7 +767,8 @@ app.post(
     }
 
     const decoded = req.decodedToken!;
-    const callerProfile = await fetchUserProfileRest(decoded.uid, req.rawToken!);
+    const callerProfile =
+      req.callerProfile ?? (await fetchUserProfileRest(decoded.uid, req.rawToken!));
     const isSuperadminCaller = Boolean(
       callerProfile?.active && callerProfile.role === 'SUPERADMIN'
     );
@@ -737,12 +827,45 @@ app.get(
   requireFirebaseAuth,
   async (req: AuthenticatedRequest, res: Response) => {
     const decoded = req.decodedToken!;
-    const callerProfile = await fetchUserProfileRest(decoded.uid, req.rawToken!);
+    const callerProfile =
+      req.callerProfile ?? (await fetchUserProfileRest(decoded.uid, req.rawToken!));
     if (!callerProfile?.active || callerProfile.role !== 'SUPERADMIN') {
       res.status(403).json({ error: 'Acesso exclusivo do Superadministrador.' });
       return;
     }
     res.json({ events: serverSecurityAuditEvents.slice(0, 100) });
+  }
+);
+
+app.get(
+  '/api/modules/permissions',
+  requireFirebaseAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const permissions = req.modulePermissions ?? (await fetchModulePermissionsRest(req.rawToken!));
+    res.json({ permissions });
+  }
+);
+
+app.post(
+  '/api/modules/permissions/invalidate',
+  requireFirebaseAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const decoded = req.decodedToken!;
+    const callerProfile =
+      req.callerProfile ?? (await fetchUserProfileRest(decoded.uid, req.rawToken!));
+    if (!callerProfile?.active || callerProfile.role !== 'SUPERADMIN') {
+      res
+        .status(403)
+        .json({ error: 'Apenas o Superadministrador pode gerir módulos da plataforma.' });
+      return;
+    }
+    invalidateModulePermissionsCache();
+    const validation = validateStrictModulePermissionsPayload(req.body);
+    if (validation.valid) {
+      cachedModulePermissions = validation.normalized;
+      cachedModulePermissionsExpiresAt = Date.now() + MODULE_PERMISSIONS_CACHE_TTL_MS;
+    }
+    res.json({ ok: true });
   }
 );
 
@@ -1389,10 +1512,17 @@ app.post(
     const punchDedupeKey = `${parsed.data.companyId}:${decoded.uid}`;
 
     try {
+      const sameCompanyAsProfile = req.callerProfile?.companyId === parsed.data.companyId;
       const [callerProfile, companyDoc, employeeCtx, latestTodayEntry] = await Promise.all([
-        fetchUserProfileRest(decoded.uid, req.rawToken!),
-        fetchCompanyForGeofence(parsed.data.companyId, req.rawToken!),
-        fetchEmployeeForGeofence(parsed.data.companyId, decoded.uid, req.rawToken!),
+        req.callerProfile
+          ? Promise.resolve(req.callerProfile)
+          : fetchUserProfileRest(decoded.uid, req.rawToken!),
+        sameCompanyAsProfile && req.callerCompany
+          ? Promise.resolve(req.callerCompany)
+          : fetchCompanyForGeofence(parsed.data.companyId, req.rawToken!),
+        sameCompanyAsProfile && req.callerEmployee !== undefined
+          ? Promise.resolve(req.callerEmployee)
+          : fetchEmployeeForGeofence(parsed.data.companyId, decoded.uid, req.rawToken!),
         fetchLatestTodayEntryRest(
           parsed.data.companyId,
           decoded.uid,
@@ -2125,7 +2255,97 @@ interface FirestoreFieldMap {
     doubleValue?: number;
     nullValue?: unknown;
     arrayValue?: { values?: { stringValue?: string }[] };
+    mapValue?: { fields?: FirestoreFieldMap };
   };
+}
+
+const MODULE_PERMISSIONS_CACHE_TTL_MS = 2_000;
+let cachedModulePermissions: ModulePermissionsState | null = null;
+let cachedModulePermissionsExpiresAt = 0;
+
+function invalidateModulePermissionsCache(): void {
+  cachedModulePermissions = null;
+  cachedModulePermissionsExpiresAt = 0;
+}
+
+function extractBooleanMapFromFirestoreField(
+  field: FirestoreFieldMap[string] | undefined
+): Record<string, boolean> | undefined {
+  const mapFields = field?.mapValue?.fields;
+  if (!mapFields) return undefined;
+  const result: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(mapFields)) {
+    if (typeof v?.booleanValue === 'boolean') {
+      result[k] = v.booleanValue;
+    }
+  }
+  return result;
+}
+
+async function fetchModulePermissionsRest(userIdToken: string): Promise<ModulePermissionsState> {
+  const now = Date.now();
+  if (cachedModulePermissions && now < cachedModulePermissionsExpiresAt) {
+    return cachedModulePermissions;
+  }
+
+  try {
+    const res = await fetch(`${getFirestoreBaseUrl()}/modulePermissions/default`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${userIdToken}` },
+    });
+
+    if (!res.ok) {
+      return DEFAULT_MODULE_PERMISSIONS;
+    }
+
+    const docJson = (await res.json()) as { fields?: FirestoreFieldMap };
+    const fields = docJson.fields;
+    if (!fields) {
+      return DEFAULT_MODULE_PERMISSIONS;
+    }
+
+    const normalized = normalizeModulePermissions({
+      superadmin: extractBooleanMapFromFirestoreField(fields.superadmin),
+      administrador: extractBooleanMapFromFirestoreField(fields.administrador),
+      funcionario: extractBooleanMapFromFirestoreField(fields.funcionario),
+    });
+
+    cachedModulePermissions = normalized;
+    cachedModulePermissionsExpiresAt = now + MODULE_PERMISSIONS_CACHE_TTL_MS;
+    return normalized;
+  } catch {
+    return cachedModulePermissions ?? DEFAULT_MODULE_PERMISSIONS;
+  }
+}
+
+async function fetchUserSessionRest(
+  uid: string,
+  userIdToken: string
+): Promise<StoredUserSessionState | null> {
+  try {
+    const res = await fetch(`${getFirestoreBaseUrl()}/userSessions/${encodeURIComponent(uid)}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${userIdToken}` },
+    });
+    if (!res.ok) return null;
+    const docJson = (await res.json()) as { fields?: FirestoreFieldMap };
+    const fields = docJson.fields;
+    if (!fields) return null;
+
+    const activeSessionId = fields.activeSessionId?.stringValue ?? '';
+    const version = parseFirestoreNumber(fields.version) ?? 1;
+    if (!activeSessionId) return null;
+
+    return {
+      uid: fields.uid?.stringValue ?? uid,
+      activeSessionId,
+      version,
+      deviceLabel: fields.deviceLabel?.stringValue ?? null,
+      issuedAtIso: fields.issuedAtIso?.stringValue ?? null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function runFirestoreQueryRest(
@@ -2166,14 +2386,7 @@ function extractDocIdFromName(docName: string): string {
 async function fetchUserProfileRest(
   uid: string,
   userIdToken: string
-): Promise<{
-  role: string;
-  companyId: string | null;
-  active: boolean;
-  accessDeleted: boolean;
-  authMode: string | null;
-  revokedAtIso: string | null;
-} | null> {
+): Promise<CallerUserProfile | null> {
   const res = await fetch(`${getFirestoreBaseUrl()}/users/${encodeURIComponent(uid)}`, {
     method: 'GET',
     headers: { Authorization: `Bearer ${userIdToken}` },
@@ -2590,7 +2803,9 @@ app.post(
 
     const decoded = req.decodedToken!;
     const [callerProfile, companyInfo] = await Promise.all([
-      fetchUserProfileRest(decoded.uid, req.rawToken!),
+      req.callerProfile
+        ? Promise.resolve(req.callerProfile)
+        : fetchUserProfileRest(decoded.uid, req.rawToken!),
       fetchCompanyPushConfigRest(parsed.data.companyId, req.rawToken!),
     ]);
 
@@ -2917,7 +3132,8 @@ app.post(
     const decoded = req.decodedToken!;
     const { companyId, dryRun = false, targetEmployeeUid, reminderType } = parsed.data;
 
-    const callerProfile = await fetchUserProfileRest(decoded.uid, req.rawToken!);
+    const callerProfile =
+      req.callerProfile ?? (await fetchUserProfileRest(decoded.uid, req.rawToken!));
     const isSuperadminCaller = callerProfile?.active && callerProfile.role === 'SUPERADMIN';
     const isCompanyAdminCaller =
       callerProfile?.active &&
@@ -3775,7 +3991,8 @@ app.post(
     }
 
     const decoded = req.decodedToken!;
-    const callerProfile = await fetchUserProfileRest(decoded.uid, req.rawToken!);
+    const callerProfile =
+      req.callerProfile ?? (await fetchUserProfileRest(decoded.uid, req.rawToken!));
     if (!callerProfile || !callerProfile.active || callerProfile.accessDeleted) {
       res.status(403).json({ error: 'Conta sem perfil ativo autorizado.' });
       return;
@@ -3855,7 +4072,8 @@ app.post(
     }
 
     const decoded = req.decodedToken!;
-    const callerProfile = await fetchUserProfileRest(decoded.uid, req.rawToken!);
+    const callerProfile =
+      req.callerProfile ?? (await fetchUserProfileRest(decoded.uid, req.rawToken!));
     const isSuperadmin =
       callerProfile?.active && !callerProfile.accessDeleted && callerProfile.role === 'SUPERADMIN';
     const isCompanyAdmin =
@@ -3963,7 +4181,9 @@ app.post(
 
     const decoded = req.decodedToken!;
     const [callerProfile, companyInfo] = await Promise.all([
-      fetchUserProfileRest(decoded.uid, req.rawToken!),
+      req.callerProfile
+        ? Promise.resolve(req.callerProfile)
+        : fetchUserProfileRest(decoded.uid, req.rawToken!),
       fetchCompanyPushConfigRest(parsed.data.companyId, req.rawToken!),
     ]);
 

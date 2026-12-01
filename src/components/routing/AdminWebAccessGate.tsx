@@ -62,7 +62,7 @@ export function AdminWebAccessGate() {
   if (blockedOnMobile) {
     const noticeText = language === 'en' ? t('gate.noticeMessage') : ADMIN_MOBILE_NOTICE_MESSAGE;
     return (
-      <div className="flex min-h-dvh flex-col items-center justify-center bg-slate-50 px-safe py-8 pt-safe pb-16">
+      <div className="flex min-h-dvh flex-col items-center justify-center bg-slate-50 px-safe py-8 pt-safe pb-safe-screen">
         <div className="w-full max-w-md space-y-5">
           <div className="flex items-center justify-between rounded-2xl bg-[#020D2B] px-5 py-4 text-white shadow-sm">
             <Logo dark />

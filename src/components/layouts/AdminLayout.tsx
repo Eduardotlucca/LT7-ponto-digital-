@@ -19,10 +19,12 @@ import {
   PenTool,
   Settings,
   Shield,
+  SlidersHorizontal,
   UserCog,
   Users,
   X,
 } from 'lucide-react';
+import { AppModuleKey } from '../../../shared/modules';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { TranslationKey } from '../../i18n/translations';
@@ -35,6 +37,7 @@ import { OfflineIndicator } from '../pwa/OfflineIndicator';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 
 interface NavItem {
+  moduleKey: AppModuleKey;
   labelKey: TranslationKey;
   to: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -42,35 +45,159 @@ interface NavItem {
 }
 
 const SUPERADMIN_NAV_CONFIG: NavItem[] = [
-  { labelKey: 'nav.superadmin.dashboard', to: '/superadmin', icon: LayoutDashboard, end: true },
-  { labelKey: 'nav.superadmin.companies', to: '/superadmin/empresas', icon: Building2 },
-  { labelKey: 'nav.superadmin.users', to: '/superadmin/utilizadores', icon: Users },
-  { labelKey: 'nav.superadmin.plans', to: '/superadmin/planos', icon: CreditCard },
-  { labelKey: 'nav.superadmin.reports', to: '/superadmin/relatorios', icon: BarChart3 },
-  { labelKey: 'nav.superadmin.settings', to: '/superadmin/configuracoes', icon: Settings },
+  {
+    moduleKey: 'superadmin_dashboard',
+    labelKey: 'nav.superadmin.dashboard',
+    to: '/superadmin',
+    icon: LayoutDashboard,
+    end: true,
+  },
+  {
+    moduleKey: 'superadmin_companies',
+    labelKey: 'nav.superadmin.companies',
+    to: '/superadmin/empresas',
+    icon: Building2,
+  },
+  {
+    moduleKey: 'superadmin_users',
+    labelKey: 'nav.superadmin.users',
+    to: '/superadmin/utilizadores',
+    icon: Users,
+  },
+  {
+    moduleKey: 'superadmin_plans',
+    labelKey: 'nav.superadmin.plans',
+    to: '/superadmin/planos',
+    icon: CreditCard,
+  },
+  {
+    moduleKey: 'superadmin_reports',
+    labelKey: 'nav.superadmin.reports',
+    to: '/superadmin/relatorios',
+    icon: BarChart3,
+  },
+  {
+    moduleKey: 'superadmin_modules',
+    labelKey: 'nav.superadmin.modules',
+    to: '/superadmin/modulos',
+    icon: SlidersHorizontal,
+  },
+  {
+    moduleKey: 'superadmin_settings',
+    labelKey: 'nav.superadmin.settings',
+    to: '/superadmin/configuracoes',
+    icon: Settings,
+  },
 ];
 
 const ADMIN_NAV_CONFIG: NavItem[] = [
-  { labelKey: 'nav.admin.dashboard', to: '/admin', icon: LayoutDashboard, end: true },
-  { labelKey: 'nav.admin.employees', to: '/admin/funcionarios', icon: Users },
-  { labelKey: 'nav.admin.compensation', to: '/admin/remuneracoes', icon: Euro },
-  { labelKey: 'nav.admin.schedules', to: '/admin/jornadas', icon: CalendarClock },
-  { labelKey: 'nav.admin.workplaces', to: '/admin/locais', icon: HardHat },
-  { labelKey: 'nav.admin.entries', to: '/admin/registos', icon: Clock },
-  { labelKey: 'nav.admin.occurrences', to: '/admin/ocorrencias', icon: AlertTriangle },
-  { labelKey: 'nav.admin.timesheets', to: '/admin/espelhos', icon: FileSpreadsheet },
-  { labelKey: 'nav.admin.signatures', to: '/admin/assinaturas', icon: PenTool },
-  { labelKey: 'nav.admin.reports', to: '/admin/relatorios', icon: BarChart3 },
-  { labelKey: 'nav.admin.admins', to: '/admin/administradores', icon: UserCog },
-  { labelKey: 'nav.admin.settings', to: '/admin/configuracoes', icon: Settings },
+  {
+    moduleKey: 'admin_dashboard',
+    labelKey: 'nav.admin.dashboard',
+    to: '/admin',
+    icon: LayoutDashboard,
+    end: true,
+  },
+  {
+    moduleKey: 'admin_employees',
+    labelKey: 'nav.admin.employees',
+    to: '/admin/funcionarios',
+    icon: Users,
+  },
+  {
+    moduleKey: 'admin_compensation',
+    labelKey: 'nav.admin.compensation',
+    to: '/admin/remuneracoes',
+    icon: Euro,
+  },
+  {
+    moduleKey: 'admin_schedules',
+    labelKey: 'nav.admin.schedules',
+    to: '/admin/jornadas',
+    icon: CalendarClock,
+  },
+  {
+    moduleKey: 'admin_workplaces',
+    labelKey: 'nav.admin.workplaces',
+    to: '/admin/locais',
+    icon: HardHat,
+  },
+  {
+    moduleKey: 'admin_entries',
+    labelKey: 'nav.admin.entries',
+    to: '/admin/registos',
+    icon: Clock,
+  },
+  {
+    moduleKey: 'admin_occurrences',
+    labelKey: 'nav.admin.occurrences',
+    to: '/admin/ocorrencias',
+    icon: AlertTriangle,
+  },
+  {
+    moduleKey: 'admin_timesheets',
+    labelKey: 'nav.admin.timesheets',
+    to: '/admin/espelhos',
+    icon: FileSpreadsheet,
+  },
+  {
+    moduleKey: 'admin_signatures',
+    labelKey: 'nav.admin.signatures',
+    to: '/admin/assinaturas',
+    icon: PenTool,
+  },
+  {
+    moduleKey: 'admin_reports',
+    labelKey: 'nav.admin.reports',
+    to: '/admin/relatorios',
+    icon: BarChart3,
+  },
+  {
+    moduleKey: 'admin_admins',
+    labelKey: 'nav.admin.admins',
+    to: '/admin/administradores',
+    icon: UserCog,
+  },
+  {
+    moduleKey: 'admin_settings',
+    labelKey: 'nav.admin.settings',
+    to: '/admin/configuracoes',
+    icon: Settings,
+  },
 ];
 
 const COMPANY_RAIL_QUICK_CONFIG: NavItem[] = [
-  { labelKey: 'nav.admin.dashboard', to: '/admin', icon: LayoutDashboard, end: true },
-  { labelKey: 'nav.admin.employees', to: '/admin/funcionarios', icon: Users },
-  { labelKey: 'nav.admin.entries', to: '/admin/registos', icon: Clock },
-  { labelKey: 'nav.admin.workplaces', to: '/admin/locais', icon: HardHat },
-  { labelKey: 'nav.admin.settings', to: '/admin/configuracoes', icon: Settings },
+  {
+    moduleKey: 'admin_dashboard',
+    labelKey: 'nav.admin.dashboard',
+    to: '/admin',
+    icon: LayoutDashboard,
+    end: true,
+  },
+  {
+    moduleKey: 'admin_employees',
+    labelKey: 'nav.admin.employees',
+    to: '/admin/funcionarios',
+    icon: Users,
+  },
+  {
+    moduleKey: 'admin_entries',
+    labelKey: 'nav.admin.entries',
+    to: '/admin/registos',
+    icon: Clock,
+  },
+  {
+    moduleKey: 'admin_workplaces',
+    labelKey: 'nav.admin.workplaces',
+    to: '/admin/locais',
+    icon: HardHat,
+  },
+  {
+    moduleKey: 'admin_settings',
+    labelKey: 'nav.admin.settings',
+    to: '/admin/configuracoes',
+    icon: Settings,
+  },
 ];
 
 export function AdminLayout() {
@@ -79,6 +206,7 @@ export function AdminLayout() {
     profile,
     company,
     isSuperadmin,
+    isModuleEnabled,
     availableCompanies,
     selectedCompanyId,
     selectCompany,
@@ -95,20 +223,22 @@ export function AdminLayout() {
 
   const navItems = useMemo(
     () =>
-      (isCompanyContext ? ADMIN_NAV_CONFIG : SUPERADMIN_NAV_CONFIG).map((item) => ({
-        ...item,
-        label: t(item.labelKey),
-      })),
-    [isCompanyContext, t]
+      (isCompanyContext ? ADMIN_NAV_CONFIG : SUPERADMIN_NAV_CONFIG)
+        .filter((item) => isModuleEnabled(item.moduleKey))
+        .map((item) => ({
+          ...item,
+          label: t(item.labelKey),
+        })),
+    [isCompanyContext, isModuleEnabled, t]
   );
 
   const companyRailQuickItems = useMemo(
     () =>
-      COMPANY_RAIL_QUICK_CONFIG.map((item) => ({
+      COMPANY_RAIL_QUICK_CONFIG.filter((item) => isModuleEnabled(item.moduleKey)).map((item) => ({
         ...item,
         label: t(item.labelKey),
       })),
-    [t]
+    [isModuleEnabled, t]
   );
 
   const avatarSrc = isCompanyContext ? company?.logoUrl : firebaseUser?.photoURL;
@@ -249,25 +379,27 @@ export function AdminLayout() {
                       <Shield className="h-4 w-4" />
                     </button>
 
-                    <button
-                      type="button"
-                      title={t('nav.superadmin.reports')}
-                      aria-label={t('nav.superadmin.reports')}
-                      onClick={() => navigate('/superadmin/relatorios')}
-                      className={`relative flex h-10 w-10 items-center justify-center rounded-xl transition ${
-                        location.pathname.startsWith('/superadmin/relatorios')
-                          ? 'bg-white/20 text-white shadow-xs'
-                          : 'text-indigo-100/80 hover:bg-white/12 hover:text-white'
-                      }`}
-                    >
-                      {location.pathname.startsWith('/superadmin/relatorios') && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute -left-2 h-5 w-1 rounded-r-full bg-white"
-                        />
-                      )}
-                      <BarChart3 className="h-4 w-4" />
-                    </button>
+                    {isModuleEnabled('superadmin_reports') && (
+                      <button
+                        type="button"
+                        title={t('nav.superadmin.reports')}
+                        aria-label={t('nav.superadmin.reports')}
+                        onClick={() => navigate('/superadmin/relatorios')}
+                        className={`relative flex h-10 w-10 items-center justify-center rounded-xl transition ${
+                          location.pathname.startsWith('/superadmin/relatorios')
+                            ? 'bg-white/20 text-white shadow-xs'
+                            : 'text-indigo-100/80 hover:bg-white/12 hover:text-white'
+                        }`}
+                      >
+                        {location.pathname.startsWith('/superadmin/relatorios') && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute -left-2 h-5 w-1 rounded-r-full bg-white"
+                          />
+                        )}
+                        <BarChart3 className="h-4 w-4" />
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -644,7 +776,7 @@ export function AdminLayout() {
         </div>
       )}
 
-      <div className="flex min-w-0 flex-1 flex-col pb-12">
+      <div className="flex min-w-0 flex-1 flex-col pb-safe-screen lg:pb-12">
         <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 pt-safe backdrop-blur-md">
           <div className="flex h-14 items-center justify-between gap-3 px-safe sm:h-16 sm:px-8">
             <div className="flex min-w-0 items-center gap-3">

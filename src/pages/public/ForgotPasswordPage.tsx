@@ -30,7 +30,7 @@ export function ForgotPasswordPage() {
   };
 
   return (
-    <div className="flex min-h-dvh flex-col items-center justify-center bg-slate-50 px-safe py-6 pt-safe pb-16 sm:p-6">
+    <div className="flex min-h-dvh flex-col items-center justify-center bg-slate-50 px-safe py-6 pt-safe pb-safe-screen sm:p-6">
       <div className="w-full max-w-md">
         <div className="mb-6 flex justify-center sm:mb-8">
           <Logo />

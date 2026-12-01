@@ -15,10 +15,10 @@ export function UserLanguageCorner({ displayName }: UserLanguageCornerProps) {
   return (
     <div
       data-testid="user-language-corner"
-      className="fixed right-3 bottom-3 z-40 flex items-center gap-2 rounded-2xl border border-slate-200/90 bg-white/95 px-2.5 py-1.5 shadow-lg backdrop-blur-md"
+      className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] right-[max(0.75rem,env(safe-area-inset-right))] z-40 flex items-center gap-2 rounded-2xl border border-slate-200/90 bg-white/95 px-2.5 py-1.5 shadow-lg backdrop-blur-md"
     >
       {resolvedName && (
-        <span className="max-w-[130px] truncate pl-1 text-[11px] font-semibold text-slate-700 sm:max-w-[180px]">
+        <span className="max-w-[115px] truncate pl-1 text-[11px] font-semibold text-slate-700 sm:max-w-[180px]">
           {resolvedName}
         </span>
       )}
@@ -34,7 +34,7 @@ export function UserLanguageCorner({ displayName }: UserLanguageCornerProps) {
           disabled={savingLanguage}
           aria-pressed={language === 'pt'}
           onClick={() => void setLanguage('pt')}
-          className={`rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+          className={`min-h-[32px] min-w-[32px] rounded-lg px-2 py-1 text-[11px] font-bold transition ${
             language === 'pt'
               ? 'bg-[#020D2B] text-white shadow-2xs'
               : 'text-slate-600 hover:text-slate-900'
@@ -47,7 +47,7 @@ export function UserLanguageCorner({ displayName }: UserLanguageCornerProps) {
           disabled={savingLanguage}
           aria-pressed={language === 'en'}
           onClick={() => void setLanguage('en')}
-          className={`rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+          className={`min-h-[32px] min-w-[32px] rounded-lg px-2 py-1 text-[11px] font-bold transition ${
             language === 'en'
               ? 'bg-[#020D2B] text-white shadow-2xs'
               : 'text-slate-600 hover:text-slate-900'

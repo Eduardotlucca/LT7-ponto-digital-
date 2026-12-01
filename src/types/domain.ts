@@ -43,6 +43,24 @@ export interface GlobalSettingsRecord {
   updatedByUid: string;
 }
 
+export interface ModulePermissionsRecord {
+  id: string;
+  superadmin: Record<string, boolean>;
+  administrador: Record<string, boolean>;
+  funcionario: Record<string, boolean>;
+  updatedByUid: string;
+  updatedAt?: unknown;
+}
+
+export interface UserSessionRecord {
+  uid: string;
+  activeSessionId: string;
+  version: number;
+  deviceLabel?: string;
+  issuedAtIso: string;
+  updatedAt?: unknown;
+}
+
 export interface CompanyRecord {
   id: string;
   name: string;

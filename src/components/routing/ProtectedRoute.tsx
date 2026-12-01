@@ -1,4 +1,10 @@
-import { Navigate, Outlet } from 'react-router-dom';
+import { Link, Navigate, Outlet } from 'react-router-dom';
+import { Lock, LogOut } from 'lucide-react';
+import {
+  AppModuleKey,
+  ModulePermissionsState,
+  resolveFirstAuthorizedRoute,
+} from '../../../shared/modules';
 import { ForcePasswordChangeScreen } from '../auth/ForcePasswordChangeScreen';
 import { SplashScreen } from '../common/SplashScreen';
 import { UserLanguageCorner } from '../common/UserLanguageCorner';
@@ -18,8 +24,18 @@ export function getHomePathForRole(role: UserRole): string {
   }
 }
 
+export function getAuthorizedHomePath(
+  role: UserRole,
+  modulePermissions?: ModulePermissionsState | null
+): string {
+  if (!modulePermissions) {
+    return getHomePathForRole(role);
+  }
+  return resolveFirstAuthorizedRoute(modulePermissions, role) ?? getHomePathForRole(role);
+}
+
 export function ProtectedRoute({ allowedRoles }: { allowedRoles: UserRole[] }) {
-  const { firebaseUser, profile, loading, authError, logout } = useAuth();
+  const { firebaseUser, profile, modulePermissions, loading, authError, logout } = useAuth();
   const { t, tx } = useLanguage();
 
   if (loading) {
@@ -50,7 +66,7 @@ export function ProtectedRoute({ allowedRoles }: { allowedRoles: UserRole[] }) {
           <button
             type="button"
             onClick={() => void logout()}
-            className="mt-6 w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800"
+            className="mt-6 min-h-[44px] w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800"
           >
             {t('auth.forgot.backToLogin')}
           </button>
@@ -62,7 +78,7 @@ export function ProtectedRoute({ allowedRoles }: { allowedRoles: UserRole[] }) {
   }
 
   if (!allowedRoles.includes(profile.role)) {
-    return <Navigate to={getHomePathForRole(profile.role)} replace />;
+    return <Navigate to={getAuthorizedHomePath(profile.role, modulePermissions)} replace />;
   }
 
   if (profile.forcePasswordChange) {
@@ -70,4 +86,51 @@ export function ProtectedRoute({ allowedRoles }: { allowedRoles: UserRole[] }) {
   }
 
   return <Outlet />;
+}
+
+export function ModuleGuard({ moduleKey }: { moduleKey: AppModuleKey }) {
+  const { profile, isModuleEnabled, modulePermissions, logout } = useAuth();
+  const { t } = useLanguage();
+
+  if (!profile) {
+    return <Navigate to="/login" replace />;
+  }
+
+  if (isModuleEnabled(moduleKey)) {
+    return <Outlet />;
+  }
+
+  const authorizedRoute = resolveFirstAuthorizedRoute(modulePermissions, profile.role);
+
+  return (
+    <div className="mx-auto my-6 max-w-lg rounded-2xl border border-rose-200 bg-white p-6 text-center shadow-xs sm:my-10 sm:p-8">
+      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-50 text-rose-600">
+        <Lock className="h-6 w-6" />
+      </div>
+      <h2 className="mt-4 text-lg font-bold text-slate-900">{t('module.blocked.title')}</h2>
+      <p className="mt-2 text-sm text-slate-600">
+        {authorizedRoute ? t('module.blocked.subtitle') : t('module.blocked.noModules')}
+      </p>
+
+      <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
+        {authorizedRoute && (
+          <Link
+            to={authorizedRoute}
+            replace
+            className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700"
+          >
+            {t('module.blocked.backHome')}
+          </Link>
+        )}
+        <button
+          type="button"
+          onClick={() => void logout()}
+          className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+        >
+          <LogOut className="h-4 w-4" />
+          <span>{t('app.logout')}</span>
+        </button>
+      </div>
+    </div>
+  );
 }

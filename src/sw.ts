@@ -130,6 +130,22 @@ registerRoute(
   })
 );
 
+registerRoute(
+  ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/assets/aistudio/'),
+  new CacheFirst({
+    cacheName: 'lt7-static-ui-assets',
+    plugins: [
+      new ExpirationPlugin({
+        maxEntries: 20,
+        maxAgeSeconds: 60 * 60 * 24 * 30,
+      }),
+      new CacheableResponsePlugin({
+        statuses: [200],
+      }),
+    ],
+  })
+);
+
 swSelf.addEventListener('push', (rawEvent: Event) => {
   const event = rawEvent as SwPushEvent;
   let title = 'LT7 Ponto Digital — Lembrete de ponto';

@@ -110,7 +110,7 @@ export function LoginPage() {
       </div>
 
       {/* Área de autenticação */}
-      <div className="flex flex-1 flex-col items-center justify-center px-safe py-6 pt-safe pb-16 sm:p-10">
+      <div className="flex flex-1 flex-col items-center justify-center px-safe py-6 pt-safe pb-safe-screen sm:p-10">
         <div className="w-full max-w-md">
           {/* Cabeçalho da marca para dispositivos móveis e tablets retrato */}
           <div
@@ -136,7 +136,10 @@ export function LoginPage() {
             </p>
 
             {(errorMessage || authError) && (
-              <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm text-rose-700">
+              <div
+                role="alert"
+                className="mt-5 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm text-rose-700"
+              >
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{errorMessage || authError}</span>
               </div>
@@ -238,7 +241,7 @@ export function LoginPage() {
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
                     aria-label={tx('Mostrar ou ocultar palavra-passe', 'Show or hide password')}
-                    className="absolute right-2.5 top-2 flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:text-slate-700"
+                    className="absolute right-1.5 top-1 flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:text-slate-700"
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>

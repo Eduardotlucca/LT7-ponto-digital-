@@ -242,7 +242,7 @@ export function MyJustificationsPage() {
                 required
                 value={dateInput}
                 onChange={(e) => setDateInput(e.target.value)}
-                className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500"
               />
             </div>
           </div>

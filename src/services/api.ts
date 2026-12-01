@@ -1,5 +1,11 @@
+import {
+  SESSION_HEADER_NAME,
+  SESSION_REPLACED_CODE,
+  SESSION_REPLACED_MESSAGE_PT,
+} from '../../shared/sessionControl';
 import { auth } from '../config/firebase';
 import { loadStoredImpersonationSession } from './impersonation';
+import { getStoredDeviceSessionId } from './session';
 
 export interface ApiResponseDiagnosticMeta {
   status: number;
@@ -244,6 +250,15 @@ export function resolveApiUrl(
 }
 
 const lastResponseMetaByPath = new Map<string, ApiResponseDiagnosticMeta>();
+type SessionReplacedHandler = (message: string) => void;
+const sessionReplacedHandlers = new Set<SessionReplacedHandler>();
+
+export function registerSessionReplacedHandler(handler: SessionReplacedHandler): () => void {
+  sessionReplacedHandlers.add(handler);
+  return () => {
+    sessionReplacedHandlers.delete(handler);
+  };
+}
 
 function extractResponseHeaders(headers: Headers): Record<string, string> {
   const result: Record<string, string> = {};
@@ -263,11 +278,15 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   const currentUser = auth.currentUser;
   const token = currentUser ? await currentUser.getIdToken() : null;
   const activeImpersonation = loadStoredImpersonationSession();
+  const activeSessionId = currentUser ? getStoredDeviceSessionId(currentUser.uid) : null;
 
   const headers = new Headers(options.headers);
   headers.set('Content-Type', 'application/json');
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
+  }
+  if (activeSessionId) {
+    headers.set(SESSION_HEADER_NAME, activeSessionId);
   }
   if (activeImpersonation) {
     headers.set('x-lt7-impersonation', 'true');
@@ -312,12 +331,23 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
       );
     }
 
-    throw new ApiError(
+    const errCode = typeof payload.code === 'string' ? payload.code : undefined;
+    const errMessage =
       typeof payload.error === 'string'
         ? payload.error
-        : `Erro na comunicação com o servidor (${response.status}).`,
+        : `Erro na comunicação com o servidor (${response.status}).`;
+
+    if (response.status === 401 && errCode === SESSION_REPLACED_CODE) {
+      const msg = errMessage || SESSION_REPLACED_MESSAGE_PT;
+      for (const handler of sessionReplacedHandlers) {
+        handler(msg);
+      }
+    }
+
+    throw new ApiError(
+      errMessage,
       response.status,
-      typeof payload.code === 'string' ? payload.code : undefined,
+      errCode,
       typeof payload.retryAfterSeconds === 'number' ? payload.retryAfterSeconds : undefined,
       responseMeta
     );

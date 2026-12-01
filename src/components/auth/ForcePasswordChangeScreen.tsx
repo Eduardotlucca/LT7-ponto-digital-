@@ -102,7 +102,7 @@ export function ForcePasswordChangeScreen() {
   };
 
   return (
-    <div className="flex min-h-dvh flex-col items-center justify-center bg-[#020D2B] px-safe py-6 pt-safe pb-16 sm:p-6">
+    <div className="flex min-h-dvh flex-col items-center justify-center bg-[#020D2B] px-safe py-6 pt-safe pb-safe-screen sm:p-6">
       <div className="w-full max-w-md rounded-2xl border border-sky-900/50 bg-white p-5 shadow-2xl sm:p-7">
         <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
           <Logo />
@@ -141,7 +141,7 @@ export function ForcePasswordChangeScreen() {
                 autoComplete="current-password"
                 value={currentPasswordForReauth}
                 onChange={(e) => setCurrentPasswordForReauth(e.target.value)}
-                className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-600"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-600"
               />
             </div>
           )}
@@ -164,13 +164,13 @@ export function ForcePasswordChangeScreen() {
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="••••••••"
-                className="min-h-[42px] w-full rounded-xl border border-slate-200 px-3 py-2 pr-10 text-sm outline-none focus:border-sky-600"
+                className="min-h-[44px] w-full rounded-xl border border-slate-200 px-3 py-2 pr-11 text-sm outline-none focus:border-sky-600"
               />
               <button
                 type="button"
                 onClick={() => setShowPasswords((prev) => !prev)}
                 aria-label={tx('Mostrar ou ocultar palavra-passe', 'Show or hide password')}
-                className="absolute right-2.5 top-2 flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:text-slate-700"
+                className="absolute right-1.5 top-1 flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:text-slate-700"
               >
                 {showPasswords ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
@@ -193,7 +193,7 @@ export function ForcePasswordChangeScreen() {
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="••••••••"
-              className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-600"
+              className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-600"
             />
           </div>
 
@@ -223,7 +223,7 @@ export function ForcePasswordChangeScreen() {
           <button
             type="button"
             onClick={() => void logout()}
-            className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
           >
             <LogOut className="h-3.5 w-3.5" />
             <span>{tx('Sair e entrar com outra conta', 'Sign out and switch account')}</span>

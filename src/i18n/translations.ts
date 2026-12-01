@@ -85,6 +85,8 @@ const PT_DICTIONARY = {
     'O acesso da empresa encontra-se suspenso. Contacte a administração.',
   'auth.login.noProfile': 'Conta sem perfil ativo autorizado no LT7. Contacte o administrador.',
   'auth.login.sessionExpired': 'A sua sessão foi terminada ou a sua conta foi desativada.',
+  'auth.login.sessionReplaced':
+    'A sua sessão foi encerrada porque a conta foi acedida noutro dispositivo ou navegador.',
   'auth.login.attemptsRemaining':
     'Restam {remaining} tentativa(s) antes do bloqueio temporário por segurança.',
   'auth.forcePassword.title': 'Definir nova palavra-passe obrigatória',
@@ -118,7 +120,14 @@ const PT_DICTIONARY = {
   'nav.superadmin.plans': 'Planos',
   'nav.superadmin.reports': 'Relatórios',
   'nav.superadmin.settings': 'Configurações',
+  'nav.superadmin.modules': 'Módulos',
   'nav.superadmin.testPwa': 'Testar Bater Ponto (PWA)',
+  'module.blocked.title': 'Módulo não autorizado',
+  'module.blocked.subtitle':
+    'Este módulo foi desativado para o seu nível hierárquico pela Superadministração.',
+  'module.blocked.backHome': 'Ir para módulo autorizado',
+  'module.blocked.noModules':
+    'Não existem módulos ativos para o seu perfil neste momento. Contacte o Superadministrador.',
   'nav.superadmin.modeGlobal': 'Global',
   'nav.superadmin.modeCompany': 'Empresa',
   'nav.superadmin.activeCompany': 'Empresa ativa',
@@ -374,6 +383,8 @@ const EN_DICTIONARY: Record<TranslationKey, string> = {
   'auth.login.noProfile':
     'Account has no active authorized profile in LT7. Contact your administrator.',
   'auth.login.sessionExpired': 'Your session was ended or your account has been deactivated.',
+  'auth.login.sessionReplaced':
+    'Your session was closed because the account was accessed on another device or browser.',
   'auth.login.attemptsRemaining':
     '{remaining} attempt(s) remaining before temporary security lockout.',
   'auth.forcePassword.title': 'Set mandatory new password',
@@ -406,7 +417,14 @@ const EN_DICTIONARY: Record<TranslationKey, string> = {
   'nav.superadmin.plans': 'Plans',
   'nav.superadmin.reports': 'Reports',
   'nav.superadmin.settings': 'Settings',
+  'nav.superadmin.modules': 'Modules',
   'nav.superadmin.testPwa': 'Test Clock-In (PWA)',
+  'module.blocked.title': 'Module not authorized',
+  'module.blocked.subtitle':
+    'This module has been disabled for your hierarchy level by Superadministration.',
+  'module.blocked.backHome': 'Go to authorized module',
+  'module.blocked.noModules':
+    'There are currently no active modules available for your role. Contact the Superadministrator.',
   'nav.superadmin.modeGlobal': 'Global',
   'nav.superadmin.modeCompany': 'Company',
   'nav.superadmin.activeCompany': 'Active company',

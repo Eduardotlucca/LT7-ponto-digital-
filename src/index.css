@@ -12,6 +12,7 @@
     -webkit-tap-highlight-color: transparent;
     -webkit-text-size-adjust: 100%;
     overflow-x: clip;
+    scroll-padding-bottom: max(5.5rem, env(safe-area-inset-bottom));
   }
 
   button,
@@ -48,6 +49,10 @@
 
 @utility pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+@utility pb-safe-screen {
+  padding-bottom: calc(4.75rem + env(safe-area-inset-bottom));
 }
 
 @utility pb-safe-modal {
