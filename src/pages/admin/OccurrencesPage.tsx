@@ -14,6 +14,7 @@ import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
+import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import { OccurrenceRecord, OperationType } from '../../types/domain';
 
 export function OccurrencesPage() {
@@ -53,6 +54,7 @@ export function OccurrencesPage() {
   const handleDecision = async (occ: OccurrenceRecord, nextStatus: 'APROVADA' | 'REJEITADA') => {
     if (!profile?.companyId) return;
     try {
+      await assertActiveDeviceSession(profile.uid);
       await updateDoc(doc(db, 'occurrences', occ.id), {
         status: nextStatus,
         updatedAt: serverTimestamp(),

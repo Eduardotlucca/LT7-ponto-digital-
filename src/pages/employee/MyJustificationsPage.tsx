@@ -8,6 +8,7 @@ import { useLanguage } from '../../contexts/LanguageContext';
 import { SupportedLanguage } from '../../i18n/translations';
 import { recordAuditEntry } from '../../services/audit';
 import { isRealMutationAllowed } from '../../services/impersonation';
+import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import { OccurrenceRecord, OperationType } from '../../types/domain';
 import { getLisbonDateKey } from '../../utils/geolocation';
 
@@ -134,6 +135,7 @@ export function MyJustificationsPage() {
 
     setSubmitting(true);
     try {
+      await assertActiveDeviceSession(profile.uid);
       const adminUids = (company.adminUids ?? []).slice(0, 25);
       const ref = await addDoc(collection(db, 'occurrences'), {
         companyId: company.id,

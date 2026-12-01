@@ -16,6 +16,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { apiRequest, isApiBackendUnavailableError } from '../../services/api';
 import { recordAuditEntry } from '../../services/audit';
+import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import { InvitationRecord, OperationType, UserProfileRecord } from '../../types/domain';
 import { formatRoleLabel } from '../../utils/formatters';
 
@@ -53,6 +54,7 @@ export function UsersPage() {
     const nowIso = new Date().toISOString();
 
     try {
+      await assertActiveDeviceSession(profile.uid);
       const batch = writeBatch(db);
       batch.update(doc(db, 'users', target.uid), {
         active: nextActive,

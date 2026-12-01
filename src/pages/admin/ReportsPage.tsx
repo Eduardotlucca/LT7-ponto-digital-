@@ -17,6 +17,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { apiRequest } from '../../services/api';
 import { recordAuditEntry } from '../../services/audit';
+import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import { EmployeeRecord, OperationType, ReportRecord, WorkplaceRecord } from '../../types/domain';
 import { formatCurrencyEUR } from '../../utils/formatters';
 import {
@@ -34,8 +35,10 @@ interface PdfPreviewState {
 }
 
 export function ReportsPage() {
-  const { profile, company } = useAuth();
+  const { profile, company, isModuleEnabled } = useAuth();
   const { language, tx } = useLanguage();
+  const canReadEmployees = isModuleEnabled('admin_employees') || isModuleEnabled('admin_reports');
+  const canReadWorkplaces = isModuleEnabled('admin_workplaces') || isModuleEnabled('admin_reports');
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
@@ -76,8 +79,12 @@ export function ReportsPage() {
 
       const [reportsSnap, employeesSnap, workplacesSnap] = await Promise.all([
         getDocs(query(collection(db, 'reports'), scopeConstraint)),
-        getDocs(query(collection(db, 'employees'), scopeConstraint)),
-        getDocs(query(collection(db, 'workplaces'), scopeConstraint)),
+        canReadEmployees
+          ? getDocs(query(collection(db, 'employees'), scopeConstraint))
+          : Promise.resolve(null),
+        canReadWorkplaces
+          ? getDocs(query(collection(db, 'workplaces'), scopeConstraint))
+          : Promise.resolve(null),
       ]);
 
       const reportList = reportsSnap.docs
@@ -86,23 +93,27 @@ export function ReportsPage() {
         .reverse();
       setReports(reportList);
 
-      const empList = employeesSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
-        .filter((e) => e.companyId === profile.companyId)
-        .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'));
+      const empList = employeesSnap
+        ? employeesSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
+            .filter((e) => e.companyId === profile.companyId)
+            .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'))
+        : [];
       setEmployees(empList);
 
-      const wpList = workplacesSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as WorkplaceRecord)
-        .filter((w) => w.companyId === profile.companyId)
-        .sort((a, b) => a.name.localeCompare(b.name, 'pt-PT'));
+      const wpList = workplacesSnap
+        ? workplacesSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() }) as WorkplaceRecord)
+            .filter((w) => w.companyId === profile.companyId)
+            .sort((a, b) => a.name.localeCompare(b.name, 'pt-PT'))
+        : [];
       setWorkplaces(wpList);
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'reports');
     } finally {
       setLoading(false);
     }
-  }, [profile?.companyId, profile?.role, profile?.uid]);
+  }, [canReadEmployees, canReadWorkplaces, profile?.companyId, profile?.role, profile?.uid]);
 
   useEffect(() => {
     void loadReportsAndEmployees();
@@ -188,6 +199,7 @@ export function ReportsPage() {
     setActionError(null);
     setCreating(true);
     try {
+      await assertActiveDeviceSession(profile.uid);
       const periodLabel = monthInputToPeriodLabel(selectedMonth);
       const targetEmp =
         selectedEmployeeUid !== 'ALL'
@@ -244,6 +256,7 @@ export function ReportsPage() {
         : [...company.adminUids, profile.uid].slice(0, 25);
 
       const reportRef = doc(collection(db, 'reports'));
+      await assertActiveDeviceSession(profile.uid);
       await setDoc(reportRef, {
         companyId: profile.companyId,
         employeeUid: filterUid,

@@ -18,6 +18,7 @@ import { auth, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
+import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import {
   createCompanyAdminAccount,
   listCompanyAdmins,
@@ -177,6 +178,7 @@ export function AdminsPage() {
     setSuccessMsg(null);
     setUpdatingOwnPassword(true);
     try {
+      await assertActiveDeviceSession(profile.uid);
       await updatePassword(auth.currentUser, newOwnPassword);
       await recordAuditEntry({
         companyId: company.id,

@@ -13,6 +13,7 @@ import {
 import { db, handleFirestoreError } from '../config/firebase';
 import { apiRequest } from '../services/api';
 import { recordAuditEntry } from '../services/audit';
+import { assertActiveDeviceSession } from '../services/sessionGuard';
 import { OperationType, PushSubscriptionRecord } from '../types/domain';
 
 export type PushPermissionState = NotificationPermission | 'unsupported';
@@ -182,6 +183,7 @@ async function upsertSubscriptionDoc(params: {
   const safeDeviceLabel = normalizeLabel(params.deviceLabel, suggestPushDeviceLabel(), 80);
 
   try {
+    await assertActiveDeviceSession(params.uid);
     const existing = await getDoc(subRef);
     if (existing.exists()) {
       await updateDoc(subRef, {
@@ -397,6 +399,7 @@ export async function updatePushReminderPreferences(params: {
   const safeSaida = normalizeHHMM(params.preferences.reminderSaidaTime, '18:00');
 
   try {
+    await assertActiveDeviceSession(params.uid);
     await Promise.all(
       params.subscriptions.map((sub) =>
         updateDoc(doc(db, 'pushSubscriptions', sub.id), {
@@ -509,6 +512,7 @@ export async function disableDevicePushNotifications(params: {
 
   if (targetSubId) {
     try {
+      await assertActiveDeviceSession(params.uid);
       await deleteDoc(doc(db, 'pushSubscriptions', targetSubId));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `pushSubscriptions/${targetSubId}`);
@@ -537,6 +541,7 @@ export async function markNotifiedAndCleanupSubscriptions(
   notifiedSubDocIds: string[],
   expiredSubDocIds: string[]
 ): Promise<void> {
+  await assertActiveDeviceSession();
   const nowIso = new Date().toISOString();
   await Promise.all([
     ...notifiedSubDocIds.map((id) =>

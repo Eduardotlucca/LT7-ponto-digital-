@@ -30,6 +30,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { apiRequest } from '../../services/api';
 import { recordAuditEntry } from '../../services/audit';
+import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import { EmployeeRecord, OperationType, TimesheetRecord } from '../../types/domain';
 import { formatCurrencyEUR } from '../../utils/formatters';
 import {
@@ -69,8 +70,9 @@ interface PreparedTimesheetSnapshot {
 }
 
 export function TimesheetsPage() {
-  const { profile, company } = useAuth();
+  const { profile, company, isModuleEnabled } = useAuth();
   const { language, tx } = useLanguage();
+  const canReadEmployees = isModuleEnabled('admin_employees') || isModuleEnabled('admin_timesheets');
   const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentLisbonMonthInputValue);
   const [timesheets, setTimesheets] = useState<TimesheetRecord[]>([]);
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
@@ -101,7 +103,9 @@ export function TimesheetsPage() {
 
       const [tsSnap, empSnap] = await Promise.all([
         getDocs(query(collection(db, 'timesheets'), scopeConstraint)),
-        getDocs(query(collection(db, 'employees'), scopeConstraint)),
+        canReadEmployees
+          ? getDocs(query(collection(db, 'employees'), scopeConstraint))
+          : Promise.resolve(null),
       ]);
 
       setTimesheets(
@@ -110,17 +114,19 @@ export function TimesheetsPage() {
           .filter((item) => item.companyId === profile.companyId)
       );
       setEmployees(
-        empSnap.docs
-          .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
-          .filter((item) => item.companyId === profile.companyId)
-          .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'))
+        empSnap
+          ? empSnap.docs
+              .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
+              .filter((item) => item.companyId === profile.companyId)
+              .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'))
+          : []
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'timesheets');
     } finally {
       setLoadingTimesheets(false);
     }
-  }, [profile?.companyId, profile?.role, profile?.uid]);
+  }, [canReadEmployees, profile?.companyId, profile?.role, profile?.uid]);
 
   const calculatePeriod = useCallback(async () => {
     if (!profile?.companyId || !company) {
@@ -222,6 +228,7 @@ export function TimesheetsPage() {
     setBusyEmployeeUid(employeeUid);
 
     try {
+      await assertActiveDeviceSession(profile.uid);
       const snapshot = await apiRequest<PreparedTimesheetSnapshot>(
         '/api/timesheets/prepare-snapshot',
         {
@@ -243,6 +250,7 @@ export function TimesheetsPage() {
       const existingSnap = await getDoc(tsRef);
       const existingData = existingSnap.exists() ? existingSnap.data() : null;
 
+      await assertActiveDeviceSession(profile.uid);
       await setDoc(tsRef, {
         companyId: snapshot.companyId,
         employeeUid: snapshot.employeeUid,

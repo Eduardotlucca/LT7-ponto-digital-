@@ -6,6 +6,7 @@ import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
+import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import { OperationType, PlanRecord } from '../../types/domain';
 import { formatCurrencyEUR } from '../../utils/formatters';
 
@@ -46,6 +47,7 @@ export function PlansPage() {
     if (!profile) return;
     setSubmitting(true);
     try {
+      await assertActiveDeviceSession(profile.uid);
       const cleanId = form.id
         .trim()
         .toLowerCase()
@@ -95,6 +97,7 @@ export function PlansPage() {
   const togglePlanActive = async (plan: PlanRecord) => {
     if (!profile) return;
     try {
+      await assertActiveDeviceSession(profile.uid);
       await updateDoc(doc(db, 'plans', plan.id), {
         active: !plan.active,
         updatedAt: serverTimestamp(),

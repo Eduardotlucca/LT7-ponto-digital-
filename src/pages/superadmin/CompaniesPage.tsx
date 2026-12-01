@@ -19,6 +19,7 @@ import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
+import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import { CompanyRecord, CompanyStatus, OperationType, PlanRecord } from '../../types/domain';
 import { formatCurrencyEUR } from '../../utils/formatters';
 import {
@@ -197,6 +198,7 @@ export function CompaniesPage() {
 
     setSubmitting(true);
     try {
+      await assertActiveDeviceSession(profile.uid);
       const companyRef = doc(collection(db, 'companies'));
       const adminEmailLower = form.adminEmail.trim().toLowerCase();
 
@@ -357,6 +359,7 @@ export function CompaniesPage() {
 
     setEditSubmitting(true);
     try {
+      await assertActiveDeviceSession(profile.uid);
       await updateDoc(doc(db, 'companies', editingCompany.id), {
         name: editForm.name.trim(),
         email: editForm.email.trim().toLowerCase(),
@@ -400,6 +403,7 @@ export function CompaniesPage() {
     if (!profile) return;
     const nextStatus: CompanyStatus = targetCompany.status === 'ATIVA' ? 'SUSPENSA' : 'ATIVA';
     try {
+      await assertActiveDeviceSession(profile.uid);
       await updateDoc(doc(db, 'companies', targetCompany.id), {
         status: nextStatus,
         updatedAt: serverTimestamp(),

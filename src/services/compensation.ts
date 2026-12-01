@@ -11,6 +11,7 @@ import {
 import { getCurrentLisbonDateKey, roundEur } from '../../shared/workdayEngine';
 import { db } from '../config/firebase';
 import { recordAuditEntry } from './audit';
+import { assertActiveDeviceSession } from './sessionGuard';
 import {
   CompensationChangeScope,
   CompensationRateRecord,
@@ -70,6 +71,8 @@ export async function applyCompensationRateUpdate(
   if (nextNormal < 0 || nextNormal > 5000 || nextOvertime < 0 || nextOvertime > 5000) {
     throw new Error('Os valores por hora devem situar-se entre 0,00 € e 5 000,00 €.');
   }
+
+  await assertActiveDeviceSession(actor.uid);
 
   let existingRates = params.existingRates;
   if (!existingRates) {

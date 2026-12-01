@@ -37,6 +37,7 @@ import { useLanguage } from '../../contexts/LanguageContext';
 import { apiRequest, isApiBackendUnavailableError } from '../../services/api';
 import { recordAuditEntry } from '../../services/audit';
 import { applyCompensationRateUpdate } from '../../services/compensation';
+import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import {
   createEmployeeWithOptionalAccess,
   generateSecureTemporaryPassword,
@@ -150,11 +151,21 @@ export function EmployeesPage() {
           ? where('companyId', '==', profile.companyId)
           : where('adminUids', 'array-contains', profile.uid);
 
+      const canReadWorkplaces = isModuleEnabled('admin_workplaces');
+      const canReadSchedules = isModuleEnabled('admin_schedules');
+      const canReadCompensation = isModuleEnabled('admin_compensation');
+
       const [empSnap, wpSnap, schedSnap, ratesSnap] = await Promise.all([
         getDocs(query(collection(db, 'employees'), scopeConstraint)),
-        getDocs(query(collection(db, 'workplaces'), scopeConstraint)),
-        getDocs(query(collection(db, 'schedules'), scopeConstraint)),
-        getDocs(query(collection(db, 'compensationRates'), scopeConstraint)),
+        canReadWorkplaces
+          ? getDocs(query(collection(db, 'workplaces'), scopeConstraint))
+          : Promise.resolve(null),
+        canReadSchedules
+          ? getDocs(query(collection(db, 'schedules'), scopeConstraint))
+          : Promise.resolve(null),
+        canReadCompensation
+          ? getDocs(query(collection(db, 'compensationRates'), scopeConstraint))
+          : Promise.resolve(null),
       ]);
       const empList = empSnap.docs
         .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
@@ -162,28 +173,34 @@ export function EmployeesPage() {
       empList.sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'));
       setEmployees(empList);
 
-      const wpList = wpSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as WorkplaceRecord)
-        .filter((item) => item.companyId === profile.companyId);
+      const wpList = wpSnap
+        ? wpSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() }) as WorkplaceRecord)
+            .filter((item) => item.companyId === profile.companyId)
+        : [];
       wpList.sort((a, b) => a.name.localeCompare(b.name, 'pt-PT'));
       setWorkplaces(wpList);
 
-      const schedList = schedSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as ScheduleRecord)
-        .filter((item) => item.companyId === profile.companyId);
+      const schedList = schedSnap
+        ? schedSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() }) as ScheduleRecord)
+            .filter((item) => item.companyId === profile.companyId)
+        : [];
       schedList.sort((a, b) => a.name.localeCompare(b.name, 'pt-PT'));
       setSchedules(schedList);
 
-      const ratesList = ratesSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as CompensationRateRecord)
-        .filter((item) => item.companyId === profile.companyId);
+      const ratesList = ratesSnap
+        ? ratesSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() }) as CompensationRateRecord)
+            .filter((item) => item.companyId === profile.companyId)
+        : [];
       setCompensationRates(ratesList);
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'employees');
     } finally {
       setLoading(false);
     }
-  }, [profile?.companyId, profile?.role, profile?.uid]);
+  }, [isModuleEnabled, profile?.companyId, profile?.role, profile?.uid]);
 
   useEffect(() => {
     void loadEmployees();
@@ -357,6 +374,7 @@ export function EmployeesPage() {
 
     setSubmitting(true);
     try {
+      await assertActiveDeviceSession(profile.uid);
       const adminUids = getAdminUids();
       const phoneTrim = form.phone.trim();
       const jobTitleTrim = form.jobTitle.trim();
@@ -563,6 +581,7 @@ export function EmployeesPage() {
     const hasLinkedUid = Boolean(emp.uid && !emp.uid.startsWith('pendente-'));
 
     try {
+      await assertActiveDeviceSession(profile.uid);
       const batch = writeBatch(db);
       batch.update(doc(db, 'employees', emp.id), {
         status: nextStatus,
@@ -645,6 +664,7 @@ export function EmployeesPage() {
     if (!profile?.companyId || !company || !workplacesPickerEmployee) return;
     setSavingWorkplacesPicker(true);
     try {
+      await assertActiveDeviceSession(profile.uid);
       const normalizedIds = Array.from(new Set(pickerWorkplaceIds)).slice(0, 50);
       const primaryId = normalizedIds[0] ?? null;
 
@@ -697,6 +717,7 @@ export function EmployeesPage() {
 
     setUpdatingScheduleId(emp.id);
     try {
+      await assertActiveDeviceSession(profile.uid);
       await updateDoc(doc(db, 'employees', emp.id), {
         scheduleId: normalized,
         updatedAt: serverTimestamp(),

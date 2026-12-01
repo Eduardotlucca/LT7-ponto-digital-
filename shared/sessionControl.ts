@@ -3,6 +3,8 @@ export const SESSION_LOGGED_OUT_MARKER = 'LOGGED_OUT';
 export const SESSION_REPLACED_CODE = 'SESSION_REPLACED';
 export const SESSION_REQUIRED_CODE = 'SESSION_REQUIRED';
 
+export const SESSION_VALIDATION_UNAVAILABLE_CODE = 'SESSION_VALIDATION_UNAVAILABLE';
+
 export const SESSION_REPLACED_MESSAGE_PT =
   'A sua sessão foi encerrada porque a conta foi acedida noutro dispositivo ou navegador.';
 export const SESSION_REPLACED_MESSAGE_EN =
@@ -10,6 +12,11 @@ export const SESSION_REPLACED_MESSAGE_EN =
 
 export const SESSION_REQUIRED_MESSAGE_PT =
   'A sua sessão ativa não foi validada no servidor. Inicie sessão novamente.';
+
+export const SESSION_VALIDATION_UNAVAILABLE_MESSAGE_PT =
+  'Não foi possível validar a sua sessão no servidor neste momento. Tente novamente.';
+
+export type SessionFetchStatus = 'OK' | 'NOT_FOUND' | 'ERROR';
 
 export interface StoredUserSessionState {
   uid: string;
@@ -21,7 +28,11 @@ export interface StoredUserSessionState {
 
 export interface SingleSessionEvaluation {
   allowed: boolean;
-  code?: typeof SESSION_REPLACED_CODE | typeof SESSION_REQUIRED_CODE;
+  statusCode?: 401 | 503;
+  code?:
+    | typeof SESSION_REPLACED_CODE
+    | typeof SESSION_REQUIRED_CODE
+    | typeof SESSION_VALIDATION_UNAVAILABLE_CODE;
   message?: string;
 }
 
@@ -39,26 +50,28 @@ export function isValidSessionTokenFormat(sessionId: string): boolean {
 export function evaluateSingleSessionAccess(params: {
   sessionHeaderId: string | string[] | null | undefined;
   storedSession: StoredUserSessionState | null;
-  allowMissingRecord?: boolean;
+  sessionFetchStatus?: SessionFetchStatus;
 }): SingleSessionEvaluation {
   const headerId = normalizeSessionHeaderValue(params.sessionHeaderId);
-  const { storedSession, allowMissingRecord = false } = params;
+  const { storedSession } = params;
+  const fetchStatus: SessionFetchStatus =
+    params.sessionFetchStatus ?? (storedSession ? 'OK' : 'NOT_FOUND');
 
-  if (!storedSession) {
-    if (allowMissingRecord) {
-      return { allowed: true };
-    }
-    if (!headerId || !isValidSessionTokenFormat(headerId)) {
-      return {
-        allowed: false,
-        code: SESSION_REQUIRED_CODE,
-        message: SESSION_REQUIRED_MESSAGE_PT,
-      };
-    }
+  if (fetchStatus === 'ERROR') {
     return {
       allowed: false,
-      code: SESSION_REPLACED_CODE,
-      message: SESSION_REPLACED_MESSAGE_PT,
+      statusCode: 503,
+      code: SESSION_VALIDATION_UNAVAILABLE_CODE,
+      message: SESSION_VALIDATION_UNAVAILABLE_MESSAGE_PT,
+    };
+  }
+
+  if (!storedSession || fetchStatus === 'NOT_FOUND') {
+    return {
+      allowed: false,
+      statusCode: 401,
+      code: SESSION_REQUIRED_CODE,
+      message: SESSION_REQUIRED_MESSAGE_PT,
     };
   }
 
@@ -68,14 +81,25 @@ export function evaluateSingleSessionAccess(params: {
   ) {
     return {
       allowed: false,
+      statusCode: 401,
       code: SESSION_REPLACED_CODE,
       message: SESSION_REPLACED_MESSAGE_PT,
     };
   }
 
-  if (!headerId || headerId !== storedSession.activeSessionId) {
+  if (!headerId || !isValidSessionTokenFormat(headerId)) {
     return {
       allowed: false,
+      statusCode: 401,
+      code: SESSION_REQUIRED_CODE,
+      message: SESSION_REQUIRED_MESSAGE_PT,
+    };
+  }
+
+  if (headerId !== storedSession.activeSessionId) {
+    return {
+      allowed: false,
+      statusCode: 401,
       code: SESSION_REPLACED_CODE,
       message: SESSION_REPLACED_MESSAGE_PT,
     };

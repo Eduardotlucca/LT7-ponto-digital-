@@ -15,6 +15,7 @@ import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
+import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import { OperationType, ScheduleRecord } from '../../types/domain';
 
 const DEFAULT_FORM = {
@@ -98,6 +99,7 @@ export function SchedulesPage() {
     if (!profile?.companyId || !company) return;
     setSubmitting(true);
     try {
+      await assertActiveDeviceSession(profile.uid);
       const adminUids = company.adminUids.includes(profile.uid)
         ? company.adminUids.slice(0, 25)
         : [...company.adminUids, profile.uid].slice(0, 25);
@@ -185,6 +187,7 @@ export function SchedulesPage() {
     if (!profile?.companyId || !company) return;
     setTogglingId(schedule.id);
     try {
+      await assertActiveDeviceSession(profile.uid);
       const adminUids = company.adminUids.includes(profile.uid)
         ? company.adminUids.slice(0, 25)
         : [...company.adminUids, profile.uid].slice(0, 25);

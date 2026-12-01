@@ -2,6 +2,8 @@ import {
   SESSION_HEADER_NAME,
   SESSION_REPLACED_CODE,
   SESSION_REPLACED_MESSAGE_PT,
+  SESSION_REQUIRED_CODE,
+  SESSION_REQUIRED_MESSAGE_PT,
 } from '../../shared/sessionControl';
 import { auth } from '../config/firebase';
 import { loadStoredImpersonationSession } from './impersonation';
@@ -40,6 +42,13 @@ export class ApiError extends Error {
 
 export function isApiBackendUnavailableError(err: unknown): boolean {
   if (!(err instanceof ApiError)) {
+    return false;
+  }
+  if (
+    err.code === 'SESSION_VALIDATION_UNAVAILABLE' ||
+    err.code === 'AUTH_BACKEND_UNAVAILABLE' ||
+    err.code === 'MODULE_PERMISSIONS_UNAVAILABLE'
+  ) {
     return false;
   }
   if (
@@ -260,6 +269,13 @@ export function registerSessionReplacedHandler(handler: SessionReplacedHandler):
   };
 }
 
+export function notifySessionReplaced(message: string): void {
+  const safeMessage = message || SESSION_REPLACED_MESSAGE_PT;
+  for (const handler of sessionReplacedHandlers) {
+    handler(safeMessage);
+  }
+}
+
 function extractResponseHeaders(headers: Headers): Record<string, string> {
   const result: Record<string, string> = {};
   headers.forEach((value, key) => {
@@ -337,11 +353,16 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
         ? payload.error
         : `Erro na comunicação com o servidor (${response.status}).`;
 
-    if (response.status === 401 && errCode === SESSION_REPLACED_CODE) {
-      const msg = errMessage || SESSION_REPLACED_MESSAGE_PT;
-      for (const handler of sessionReplacedHandlers) {
-        handler(msg);
-      }
+    if (
+      response.status === 401 &&
+      (errCode === SESSION_REPLACED_CODE || errCode === SESSION_REQUIRED_CODE)
+    ) {
+      const msg =
+        errMessage ||
+        (errCode === SESSION_REQUIRED_CODE
+          ? SESSION_REQUIRED_MESSAGE_PT
+          : SESSION_REPLACED_MESSAGE_PT);
+      notifySessionReplaced(msg);
     }
 
     throw new ApiError(

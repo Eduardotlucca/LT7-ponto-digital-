@@ -90,7 +90,10 @@ export function MyEspelhoPage() {
     effectiveEmployeeUid,
     effectiveEmployeeName,
     isImpersonating,
+    isModuleEnabled,
   } = useAuth();
+  const canReadJustifications = isModuleEnabled('employee_justifications');
+  const canReadTimesheet = isModuleEnabled('employee_timesheet');
   const { language, locale, t, tx } = useLanguage();
 
   const [deviceNow, setDeviceNow] = useState<Date>(() => new Date());
@@ -148,28 +151,37 @@ export function MyEspelhoPage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const schedulePromise = effectiveEmployeeRecord?.scheduleId
-        ? getDoc(doc(db, 'schedules', effectiveEmployeeRecord.scheduleId)).catch(() => null)
-        : Promise.resolve(null);
+      const schedulePromise =
+        canReadTimesheet && effectiveEmployeeRecord?.scheduleId
+          ? getDoc(doc(db, 'schedules', effectiveEmployeeRecord.scheduleId)).catch(() => null)
+          : Promise.resolve(null);
 
       const [entriesSnap, occurrencesSnap, scheduleSnap] = await Promise.all([
-        getDocs(
-          query(collection(db, 'timeEntries'), where('employeeUid', '==', effectiveEmployeeUid))
-        ),
-        getDocs(
-          query(collection(db, 'occurrences'), where('employeeUid', '==', effectiveEmployeeUid))
-        ),
+        canReadTimesheet
+          ? getDocs(
+              query(collection(db, 'timeEntries'), where('employeeUid', '==', effectiveEmployeeUid))
+            )
+          : Promise.resolve(null),
+        canReadJustifications
+          ? getDocs(
+              query(collection(db, 'occurrences'), where('employeeUid', '==', effectiveEmployeeUid))
+            ).catch(() => null)
+          : Promise.resolve(null),
         schedulePromise,
       ]);
 
-      const loadedEntries = entriesSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord)
-        .filter((item) => item.companyId === company.id)
-        .sort((a, b) => a.recordedAtIso.localeCompare(b.recordedAtIso));
+      const loadedEntries = entriesSnap
+        ? entriesSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord)
+            .filter((item) => item.companyId === company.id)
+            .sort((a, b) => a.recordedAtIso.localeCompare(b.recordedAtIso))
+        : [];
 
-      const loadedOccurrences = occurrencesSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as OccurrenceRecord)
-        .filter((item) => item.companyId === company.id);
+      const loadedOccurrences = occurrencesSnap
+        ? occurrencesSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() }) as OccurrenceRecord)
+            .filter((item) => item.companyId === company.id)
+        : [];
 
       setEntries(loadedEntries);
       setOccurrences(loadedOccurrences);
@@ -189,7 +201,14 @@ export function MyEspelhoPage() {
     } finally {
       setLoading(false);
     }
-  }, [company?.id, effectiveEmployeeRecord?.scheduleId, effectiveEmployeeUid, tx]);
+  }, [
+    canReadJustifications,
+    canReadTimesheet,
+    company?.id,
+    effectiveEmployeeRecord?.scheduleId,
+    effectiveEmployeeUid,
+    tx,
+  ]);
 
   useEffect(() => {
     void loadCalendarData();

@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db } from '../config/firebase';
+import { assertActiveDeviceSession } from '../services/sessionGuard';
 import { useAuth } from './AuthContext';
 import {
   DEFAULT_LANGUAGE,
@@ -100,12 +101,13 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
       if (activeUid && profile) {
         setSavingLanguage(true);
         try {
+          await assertActiveDeviceSession(activeUid);
           await updateDoc(doc(db, 'users', activeUid), {
             preferredLanguage: next,
             updatedAt: serverTimestamp(),
           });
         } catch {
-          // Keeps local per-user preference even if temporarily offline
+          // Keeps local per-user preference if offline, while session guard notifies if replaced
         } finally {
           setSavingLanguage(false);
         }

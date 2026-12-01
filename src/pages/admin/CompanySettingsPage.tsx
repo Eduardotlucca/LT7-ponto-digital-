@@ -7,6 +7,7 @@ import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
+import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import { OperationType } from '../../types/domain';
 import { formatCurrencyEUR } from '../../utils/formatters';
 
@@ -86,6 +87,7 @@ export function CompanySettingsPage() {
 
     setSaving(true);
     try {
+      await assertActiveDeviceSession(profile.uid);
       const clampedAccuracy = Math.min(
         2000,
         Math.max(5, Math.round(Number(maxGpsAccuracyMeters) || 30))

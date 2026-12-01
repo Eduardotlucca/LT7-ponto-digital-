@@ -15,6 +15,7 @@ import { auth, db } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
+import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import { extractFirebaseAuthErrorCode, mapFirebaseAuthError } from '../../utils/firebaseAuthErrors';
 import { Logo } from '../common/Logo';
 import { UserLanguageCorner } from '../common/UserLanguageCorner';
@@ -53,6 +54,7 @@ export function ForcePasswordChangeScreen() {
 
     setSubmitting(true);
     try {
+      await assertActiveDeviceSession(profile.uid);
       if (needsReauth && currentPasswordForReauth && user.email) {
         const cred = EmailAuthProvider.credential(user.email, currentPasswordForReauth);
         await reauthenticateWithCredential(user, cred);

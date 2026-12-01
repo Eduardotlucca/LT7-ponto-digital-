@@ -10,6 +10,7 @@ import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
 import { isSyntheticAuthEmail } from '../../services/employeeAccess';
 import { isRealMutationAllowed } from '../../services/impersonation';
+import { SessionGuardError, assertActiveDeviceSession } from '../../services/sessionGuard';
 import { OperationType } from '../../types/domain';
 import { mapFirebaseAuthError } from '../../utils/firebaseAuthErrors';
 import { formatRoleLabel } from '../../utils/formatters';
@@ -59,6 +60,7 @@ export function MyProfilePage() {
     setSaving(true);
     setSaved(false);
     try {
+      await assertActiveDeviceSession(profile.uid);
       await updateDoc(doc(db, 'users', profile.uid), {
         fullName: fullName.trim(),
         phone: phone.trim(),
@@ -67,6 +69,9 @@ export function MyProfilePage() {
       await refreshSession();
       setSaved(true);
     } catch (err) {
+      if (err instanceof SessionGuardError) {
+        return;
+      }
       handleFirestoreError(err, OperationType.UPDATE, `users/${profile.uid}`);
     } finally {
       setSaving(false);
@@ -97,6 +102,7 @@ export function MyProfilePage() {
 
     setUpdatingPassword(true);
     try {
+      await assertActiveDeviceSession(profile.uid);
       if (currentPassword && user.email) {
         const cred = EmailAuthProvider.credential(user.email, currentPassword);
         await reauthenticateWithCredential(user, cred);

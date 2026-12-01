@@ -36,36 +36,43 @@ import {
   normalizeLoginIdentifierKey,
 } from './shared/authSecurity.ts';
 import {
-  DEFAULT_MODULE_PERMISSIONS,
+  ModulePermissionsCache,
+  createDefaultModulePermissions,
   isAnyRequiredModuleEnabled,
-  normalizeModulePermissions,
+  parsePersistedModulePermissions,
   resolveRequiredModulesForApiRoute,
   validateStrictModulePermissionsPayload,
   type AppHierarchyRole,
+  type ModulePermissionsFetchResult,
   type ModulePermissionsState,
 } from './shared/modules.ts';
 import {
   SESSION_HEADER_NAME,
   SESSION_REPLACED_CODE,
   SESSION_REPLACED_MESSAGE_PT,
+  SESSION_VALIDATION_UNAVAILABLE_CODE,
+  SESSION_VALIDATION_UNAVAILABLE_MESSAGE_PT,
   evaluateSingleSessionAccess,
   type StoredUserSessionState,
 } from './shared/sessionControl.ts';
 
 const PUSH_REMINDERS_FEATURE_ENABLED = false;
+const FIRESTORE_REST_TIMEOUT_MS = 8_000;
+const MODULE_PERMISSIONS_CACHE_TTL_MS = 2_000;
 const loginBruteForceGuard = new LoginBruteForceGuard();
 const serverSecurityAuditEvents: SecurityAuditEventRecord[] = [];
 
 function recordServerSecurityEvent(
-  event: Omit<SecurityAuditEventRecord, 'id' | 'createdAtIso'>
+  event: Omit<SecurityAuditEventRecord, 'id' | 'createdAtIso'>,
+  targetLog: SecurityAuditEventRecord[] = serverSecurityAuditEvents
 ): void {
-  serverSecurityAuditEvents.unshift({
+  targetLog.unshift({
     ...event,
     id: crypto.randomUUID(),
     createdAtIso: new Date().toISOString(),
   });
-  if (serverSecurityAuditEvents.length > 500) {
-    serverSecurityAuditEvents.length = 500;
+  if (targetLog.length > 500) {
+    targetLog.length = 500;
   }
 }
 
@@ -166,27 +173,72 @@ interface AuthenticatedRequest extends Request {
   modulePermissions?: ModulePermissionsState;
 }
 
-const app = express();
+export interface ServerRuntimeDependencies {
+  verifyIdToken?: (token: string) => Promise<DecodedIdToken>;
+  firestoreFetch?: typeof fetch;
+  moduleCacheTtlMs?: number;
+  auditEvents?: SecurityAuditEventRecord[];
+  loginBruteForceGuard?: LoginBruteForceGuard;
+  revokeAuthUser?: (
+    uid: string,
+    disabled: boolean
+  ) => Promise<{ authUpdated: boolean; tokensRevoked: boolean }>;
+  mountFallbackHandlers?: boolean;
+}
+
+interface ServerRuntimeContext {
+  verifyIdToken: (token: string) => Promise<DecodedIdToken>;
+  fetchImpl: typeof fetch;
+  modulePermissionsCache: ModulePermissionsCache;
+  auditEvents: SecurityAuditEventRecord[];
+  bruteForceGuard: LoginBruteForceGuard;
+  revokeAuthUser: (
+    uid: string,
+    disabled: boolean
+  ) => Promise<{ authUpdated: boolean; tokensRevoked: boolean }>;
+  activeChallenges: Map<string, number>;
+}
+
+export type RestDocResult<T> =
+  | { status: 'OK'; data: T }
+  | { status: 'NOT_FOUND' }
+  | { status: 'FORBIDDEN' }
+  | { status: 'ERROR'; error: string };
+
+async function defaultRevokeAuthUser(
+  uid: string,
+  disabled: boolean
+): Promise<{ authUpdated: boolean; tokensRevoked: boolean }> {
+  let authUpdated = false;
+  let tokensRevoked = false;
+  try {
+    await adminAuth.updateUser(uid, { disabled });
+    authUpdated = true;
+    if (disabled) {
+      await adminAuth.revokeRefreshTokens(uid);
+      tokensRevoked = true;
+    }
+  } catch {
+    // Ambientes locais sem credenciais de serviço Admin mantêm validação via revokedAtIso no Firestore
+  }
+  return { authUpdated, tokensRevoked };
+}
+
+function createRuntimeContext(deps: ServerRuntimeDependencies = {}): ServerRuntimeContext {
+  return {
+    verifyIdToken: deps.verifyIdToken ?? verifyIdTokenWithRevocationFallback,
+    fetchImpl: deps.firestoreFetch ?? fetch,
+    modulePermissionsCache: new ModulePermissionsCache(
+      deps.moduleCacheTtlMs ?? MODULE_PERMISSIONS_CACHE_TTL_MS
+    ),
+    auditEvents: deps.auditEvents ?? serverSecurityAuditEvents,
+    bruteForceGuard: deps.loginBruteForceGuard ?? loginBruteForceGuard,
+    revokeAuthUser: deps.revokeAuthUser ?? defaultRevokeAuthUser,
+    activeChallenges: new Map<string, number>(),
+  };
+}
+
 const isProd = process.env.NODE_ENV === 'production';
-
-app.set('trust proxy', 1);
-
-app.use(
-  helmet({
-    contentSecurityPolicy: false,
-    crossOriginEmbedderPolicy: false,
-    crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
-    crossOriginResourcePolicy: { policy: 'cross-origin' },
-  })
-);
-
-app.use((_req: Request, res: Response, next: NextFunction) => {
-  res.setHeader(
-    'Permissions-Policy',
-    'geolocation=(self), publickey-credentials-get=(self), publickey-credentials-create=(self)'
-  );
-  next();
-});
 
 const allowedOrigins = buildAllowedCorsOrigins(process.env);
 
@@ -219,51 +271,71 @@ const corsMiddleware = cors((req, callback) => {
   callback(null, { origin: false });
 });
 
-app.use(corsMiddleware);
-app.options('*', corsMiddleware, (req: Request, res: Response) => {
-  const origin = readCorsHeader(req.headers.origin);
-  if (origin) {
-    const requestHostHeader =
-      readCorsHeader(req.headers['x-forwarded-host']) || readCorsHeader(req.headers.host);
-    if (!isOriginAllowed(origin, allowedOrigins, requestHostHeader)) {
-      res.status(403).json({
-        error: 'Origem CORS não autorizada. Configure CORS_ALLOWED_ORIGINS ou FRONTEND_URL.',
-        code: 'CORS_ORIGIN_DENIED',
-      });
-      return;
+function mountBaseMiddleware(targetApp: express.Express): void {
+  targetApp.set('trust proxy', 1);
+
+  targetApp.use(
+    helmet({
+      contentSecurityPolicy: false,
+      crossOriginEmbedderPolicy: false,
+      crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+    })
+  );
+
+  targetApp.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader(
+      'Permissions-Policy',
+      'geolocation=(self), publickey-credentials-get=(self), publickey-credentials-create=(self)'
+    );
+    next();
+  });
+
+  targetApp.use(corsMiddleware);
+  targetApp.options('*', corsMiddleware, (req: Request, res: Response) => {
+    const origin = readCorsHeader(req.headers.origin);
+    if (origin) {
+      const requestHostHeader =
+        readCorsHeader(req.headers['x-forwarded-host']) || readCorsHeader(req.headers.host);
+      if (!isOriginAllowed(origin, allowedOrigins, requestHostHeader)) {
+        res.status(403).json({
+          error: 'Origem CORS não autorizada. Configure CORS_ALLOWED_ORIGINS ou FRONTEND_URL.',
+          code: 'CORS_ORIGIN_DENIED',
+        });
+        return;
+      }
     }
-  }
-  res.sendStatus(204);
-});
+    res.sendStatus(204);
+  });
 
-app.use(express.json({ limit: '1mb' }));
+  targetApp.use(express.json({ limit: '1mb' }));
 
-// Normaliza barras duplicadas e prefixos /api/api/* (clientes com VITE_API_BASE_URL terminando em /api ou SW em cache) e envia hora autoritativa
-app.use((req: Request, res: Response, next: NextFunction) => {
-  const queryIndex = req.url.indexOf('?');
-  const rawPathname = queryIndex >= 0 ? req.url.slice(0, queryIndex) : req.url;
-  const querySuffix = queryIndex >= 0 ? req.url.slice(queryIndex) : '';
+  // Normaliza barras duplicadas e prefixos /api/api/* (clientes com VITE_API_BASE_URL terminando em /api ou SW em cache) e envia hora autoritativa
+  targetApp.use((req: Request, res: Response, next: NextFunction) => {
+    const queryIndex = req.url.indexOf('?');
+    const rawPathname = queryIndex >= 0 ? req.url.slice(0, queryIndex) : req.url;
+    const querySuffix = queryIndex >= 0 ? req.url.slice(queryIndex) : '';
 
-  let normalizedPathname = rawPathname.replace(/\/{2,}/g, '/');
-  while (normalizedPathname === '/api/api' || normalizedPathname.startsWith('/api/api/')) {
-    normalizedPathname = normalizedPathname.slice(4);
-  }
+    let normalizedPathname = rawPathname.replace(/\/{2,}/g, '/');
+    while (normalizedPathname === '/api/api' || normalizedPathname.startsWith('/api/api/')) {
+      normalizedPathname = normalizedPathname.slice(4);
+    }
 
-  const normalizedUrl = `${normalizedPathname}${querySuffix}`;
-  if (normalizedUrl !== req.url) {
-    req.url = normalizedUrl;
-  }
+    const normalizedUrl = `${normalizedPathname}${querySuffix}`;
+    if (normalizedUrl !== req.url) {
+      req.url = normalizedUrl;
+    }
 
-  if (normalizedPathname === '/api' || normalizedPathname.startsWith('/api/')) {
-    res.setHeader('X-Server-Time-Ms', String(Date.now()));
-  }
-  next();
-});
+    if (normalizedPathname === '/api' || normalizedPathname.startsWith('/api/')) {
+      res.setHeader('X-Server-Time-Ms', String(Date.now()));
+    }
+    next();
+  });
+}
 
 const WEBAUTHN_CHALLENGE_SECRET =
   process.env.WEBAUTHN_CHALLENGE_SECRET || crypto.randomBytes(32).toString('hex');
 const CHALLENGE_TTL_MS = 120_000;
-const activeChallenges = new Map<string, number>();
 
 interface ChallengeTokenPayload {
   nonce: string;
@@ -274,11 +346,11 @@ interface ChallengeTokenPayload {
   exp: number;
 }
 
-function pruneExpiredChallenges(now = Date.now()): void {
-  if (activeChallenges.size <= 200) return;
-  for (const [nonce, exp] of activeChallenges.entries()) {
+function pruneExpiredChallenges(challengeStore: Map<string, number>, now = Date.now()): void {
+  if (challengeStore.size <= 200) return;
+  for (const [nonce, exp] of challengeStore.entries()) {
     if (exp <= now) {
-      activeChallenges.delete(nonce);
+      challengeStore.delete(nonce);
     }
   }
 }
@@ -319,7 +391,8 @@ function signChallengeToken(payload: ChallengeTokenPayload): string {
 function consumeAndVerifyChallengeToken(
   token: string,
   expectedUid: string,
-  expectedPurpose: 'register' | 'clock_in'
+  expectedPurpose: 'register' | 'clock_in',
+  challengeStore: Map<string, number>
 ): ChallengeTokenPayload {
   const parts = token.split('.');
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
@@ -352,12 +425,12 @@ function consumeAndVerifyChallengeToken(
     throw new Error('Desafio biométrico expirado ou inválido para esta conta.');
   }
 
-  const storedExp = activeChallenges.get(payload.nonce);
+  const storedExp = challengeStore.get(payload.nonce);
   if (!storedExp || storedExp <= now) {
-    activeChallenges.delete(payload.nonce);
+    challengeStore.delete(payload.nonce);
     throw new Error('Desafio biométrico já utilizado ou expirado. Tente novamente.');
   }
-  activeChallenges.delete(payload.nonce);
+  challengeStore.delete(payload.nonce);
   return payload;
 }
 
@@ -400,12 +473,12 @@ async function fetchVerifiedBiometricCredential(
   credDocId: string,
   expectedUid: string,
   expectedCompanyId: string,
-  userIdToken: string
+  userIdToken: string,
+  fetchImpl: typeof fetch = fetch
 ): Promise<StoredBiometricDoc> {
-  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${encodeURIComponent(databaseId)}/documents/biometricCredentials/${encodeURIComponent(credDocId)}`;
+  const url = `${getFirestoreBaseUrl()}/biometricCredentials/${encodeURIComponent(credDocId)}`;
 
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(fetchImpl, url, {
     method: 'GET',
     headers: {
       Authorization: `Bearer ${userIdToken}`,
@@ -467,43 +540,89 @@ async function verifyIdTokenWithRevocationFallback(token: string): Promise<Decod
   }
 }
 
-async function requireFirebaseAuth(
-  req: AuthenticatedRequest,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Token de autenticação em falta.' });
-    return;
-  }
+function createRequireFirebaseAuth(runtime: ServerRuntimeContext) {
+  return async function requireFirebaseAuth(
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Token de autenticação em falta.' });
+      return;
+    }
 
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) {
-    res.status(401).json({ error: 'Token de autenticação inválido.' });
-    return;
-  }
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (!token) {
+      res.status(401).json({ error: 'Token de autenticação inválido.' });
+      return;
+    }
 
-  try {
-    const decoded = await verifyIdTokenWithRevocationFallback(token);
-    const [existingProfile, storedSession] = await Promise.all([
-      fetchUserProfileRest(decoded.uid, token),
-      fetchUserSessionRest(decoded.uid, token),
+    let decoded: DecodedIdToken;
+    try {
+      decoded = await runtime.verifyIdToken(token);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/user-disabled') {
+        res.status(403).json({
+          error: 'A sua conta encontra-se desativada ou suspensa.',
+          code: 'ACCOUNT_DISABLED',
+        });
+        return;
+      }
+      if (code === 'auth/id-token-revoked') {
+        res.status(401).json({
+          error: 'A sua sessão foi revogada. Inicie sessão novamente.',
+          code: 'TOKEN_REVOKED',
+        });
+        return;
+      }
+      res.status(401).json({ error: 'Sessão expirada ou token inválido.' });
+      return;
+    }
+
+    const [profileRes, sessionRes, modulesRes] = await Promise.all([
+      fetchUserProfileRest(decoded.uid, token, runtime.fetchImpl),
+      fetchUserSessionRest(decoded.uid, token, runtime.fetchImpl),
+      runtime.modulePermissionsCache.getOrFetch(
+        () => fetchModulePermissionsRest(token, runtime.fetchImpl),
+        { forceRefresh: true }
+      ),
     ]);
+
+    if (profileRes.status === 'ERROR') {
+      res.status(503).json({
+        error: 'Não foi possível validar o perfil de utilizador no servidor. Tente novamente.',
+        code: 'AUTH_BACKEND_UNAVAILABLE',
+      });
+      return;
+    }
+
+    if (profileRes.status !== 'OK') {
+      res.status(403).json({
+        error: 'Conta sem perfil ativo autorizado.',
+        code: 'PROFILE_NOT_FOUND',
+      });
+      return;
+    }
+
+    const existingProfile = profileRes.data;
     const signInProvider = decoded.firebase?.sign_in_provider;
 
     if (!decoded.email_verified) {
       const isAuthorizedUsernameAccount = Boolean(
         signInProvider === 'password' &&
-        existingProfile &&
-        (existingProfile.role === 'ADMINISTRADOR' || existingProfile.role === 'FUNCIONARIO') &&
-        existingProfile.authMode === 'USERNAME_PASSWORD'
+          (existingProfile.role === 'ADMINISTRADOR' || existingProfile.role === 'FUNCIONARIO') &&
+          existingProfile.authMode === 'USERNAME_PASSWORD'
       );
       if (!isAuthorizedUsernameAccount) {
         res.status(403).json({
-          error: existingProfile?.accessDeleted
+          error: existingProfile.accessDeleted
             ? 'O seu acesso ao aplicativo foi excluído pelo administrador.'
-            : existingProfile && !existingProfile.active
+            : !existingProfile.active
               ? 'O seu acesso ao aplicativo encontra-se suspenso.'
               : 'O endereço de e-mail da conta precisa de estar verificado.',
           code: 'EMAIL_NOT_VERIFIED',
@@ -512,94 +631,154 @@ async function requireFirebaseAuth(
       }
     }
 
-    let cachedEmployee: StoredEmployeeContext | null = null;
-    let cachedCompany: StoredCompanyDoc | null = null;
-
-    if (existingProfile) {
-      const [employeeCtx, companyDoc] = await Promise.all([
-        existingProfile.role === 'FUNCIONARIO' && existingProfile.companyId
-          ? fetchEmployeeForGeofence(existingProfile.companyId, decoded.uid, token).catch(
-              () => null
-            )
-          : Promise.resolve(null),
-        existingProfile.role !== 'SUPERADMIN' && existingProfile.companyId
-          ? fetchCompanyForGeofence(existingProfile.companyId, token).catch(() => null)
-          : Promise.resolve(null),
-      ]);
-
-      cachedEmployee = employeeCtx;
-      cachedCompany = companyDoc;
-
-      const accessDecision = evaluateAccountActiveAccess({
-        profile: { uid: decoded.uid, ...existingProfile },
-        employee: employeeCtx
-          ? { status: employeeCtx.status, accessActive: employeeCtx.accessActive }
-          : null,
-        companyStatus: companyDoc?.status ?? null,
-        tokenAuthTimeSeconds: typeof decoded.auth_time === 'number' ? decoded.auth_time : undefined,
+    if (
+      existingProfile.role !== 'SUPERADMIN' &&
+      existingProfile.role !== 'ADMINISTRADOR' &&
+      existingProfile.role !== 'FUNCIONARIO'
+    ) {
+      res.status(403).json({
+        error: 'Perfil sem nível hierárquico autorizado.',
+        code: 'ROLE_FORBIDDEN',
       });
+      return;
+    }
 
-      if (!accessDecision.allowed) {
-        recordServerSecurityEvent({
-          eventType: 'ACESSO_CONTA_DESATIVADA',
-          identifierHash: hashAuditIdentifier(decoded.email || decoded.uid),
-          uid: decoded.uid,
-          companyId: existingProfile.companyId ?? null,
-          ip: getClientIpAddress(req),
-          reason: accessDecision.code,
-        });
-        res.status(accessDecision.statusCode).json({
-          error: accessDecision.error,
-          code: accessDecision.code,
-        });
-        return;
-      }
+    const sessionFetchStatus =
+      sessionRes.status === 'OK'
+        ? 'OK'
+        : sessionRes.status === 'ERROR'
+          ? 'ERROR'
+          : 'NOT_FOUND';
 
-      const sessionDecision = evaluateSingleSessionAccess({
-        sessionHeaderId: req.headers[SESSION_HEADER_NAME],
-        storedSession,
-        allowMissingRecord: req.path === '/api/auth/verify-session',
-      });
+    const sessionDecision = evaluateSingleSessionAccess({
+      sessionHeaderId: req.headers[SESSION_HEADER_NAME],
+      storedSession: sessionRes.status === 'OK' ? sessionRes.data : null,
+      sessionFetchStatus,
+    });
 
-      if (!sessionDecision.allowed) {
-        recordServerSecurityEvent({
+    if (!sessionDecision.allowed) {
+      recordServerSecurityEvent(
+        {
           eventType: 'SESSAO_REVOGADA_ADMIN',
           identifierHash: hashAuditIdentifier(decoded.email || decoded.uid),
           uid: decoded.uid,
           companyId: existingProfile.companyId ?? null,
           ip: getClientIpAddress(req),
           reason: sessionDecision.code ?? SESSION_REPLACED_CODE,
-        });
-        res.status(401).json({
-          error: sessionDecision.message ?? SESSION_REPLACED_MESSAGE_PT,
-          code: sessionDecision.code ?? SESSION_REPLACED_CODE,
-        });
-        return;
-      }
+        },
+        runtime.auditEvents
+      );
+      res.status(sessionDecision.statusCode ?? 401).json({
+        error: sessionDecision.message ?? SESSION_REPLACED_MESSAGE_PT,
+        code: sessionDecision.code ?? SESSION_REPLACED_CODE,
+      });
+      return;
+    }
 
-      const callerRole = existingProfile.role as AppHierarchyRole;
-      if (callerRole === 'ADMINISTRADOR' || callerRole === 'FUNCIONARIO') {
-        const requirement = resolveRequiredModulesForApiRoute(req.path, callerRole);
-        if (requirement) {
-          const modulePermissions = await fetchModulePermissionsRest(token);
-          req.modulePermissions = modulePermissions;
-          if (!isAnyRequiredModuleEnabled(modulePermissions, callerRole, requirement)) {
-            recordServerSecurityEvent({
+    const [employeeRes, companyRes] = await Promise.all([
+      existingProfile.role === 'FUNCIONARIO' && existingProfile.companyId
+        ? fetchEmployeeForGeofenceResult(
+            existingProfile.companyId,
+            decoded.uid,
+            token,
+            runtime.fetchImpl
+          )
+        : Promise.resolve<RestDocResult<StoredEmployeeContext | null>>({
+            status: 'OK',
+            data: null,
+          }),
+      existingProfile.role !== 'SUPERADMIN' && existingProfile.companyId
+        ? fetchCompanyForGeofenceResult(existingProfile.companyId, token, runtime.fetchImpl)
+        : Promise.resolve<RestDocResult<StoredCompanyDoc | null>>({
+            status: 'OK',
+            data: null,
+          }),
+    ]);
+
+    if (employeeRes.status === 'ERROR' || companyRes.status === 'ERROR') {
+      res.status(503).json({
+        error: 'Não foi possível validar os dados da empresa ou colaborador no servidor.',
+        code: 'AUTH_BACKEND_UNAVAILABLE',
+      });
+      return;
+    }
+
+    const cachedEmployee = employeeRes.status === 'OK' ? employeeRes.data : null;
+    const cachedCompany = companyRes.status === 'OK' ? companyRes.data : null;
+
+    if (existingProfile.role !== 'SUPERADMIN' && existingProfile.companyId && !cachedCompany) {
+      res.status(403).json({
+        error: 'Empresa associada indisponível ou sem permissão de acesso.',
+        code: 'COMPANY_UNAVAILABLE',
+      });
+      return;
+    }
+
+    const accessDecision = evaluateAccountActiveAccess({
+      profile: { uid: decoded.uid, ...existingProfile },
+      employee: cachedEmployee
+        ? { status: cachedEmployee.status, accessActive: cachedEmployee.accessActive }
+        : null,
+      companyStatus: cachedCompany?.status ?? null,
+      tokenAuthTimeSeconds: typeof decoded.auth_time === 'number' ? decoded.auth_time : undefined,
+    });
+
+    if (!accessDecision.allowed) {
+      recordServerSecurityEvent(
+        {
+          eventType: 'ACESSO_CONTA_DESATIVADA',
+          identifierHash: hashAuditIdentifier(decoded.email || decoded.uid),
+          uid: decoded.uid,
+          companyId: existingProfile.companyId ?? null,
+          ip: getClientIpAddress(req),
+          reason: accessDecision.code,
+        },
+        runtime.auditEvents
+      );
+      res.status(accessDecision.statusCode).json({
+        error: accessDecision.error,
+        code: accessDecision.code,
+      });
+      return;
+    }
+
+    if (modulesRes.status === 'OK') {
+      req.modulePermissions = modulesRes.permissions;
+    }
+
+    const callerRole = existingProfile.role as AppHierarchyRole;
+    if (callerRole === 'ADMINISTRADOR' || callerRole === 'FUNCIONARIO') {
+      const requirement = resolveRequiredModulesForApiRoute(req.path, callerRole);
+      if (requirement) {
+        if (modulesRes.status === 'ERROR') {
+          res.status(503).json({
+            error: 'Não foi possível validar as permissões de módulos neste momento.',
+            code: 'MODULE_PERMISSIONS_UNAVAILABLE',
+          });
+          return;
+        }
+        if (
+          modulesRes.status !== 'OK' ||
+          !isAnyRequiredModuleEnabled(modulesRes.permissions, callerRole, requirement)
+        ) {
+          recordServerSecurityEvent(
+            {
               eventType: 'ACESSO_CONTA_DESATIVADA',
               identifierHash: hashAuditIdentifier(decoded.email || decoded.uid),
               uid: decoded.uid,
               companyId: existingProfile.companyId ?? null,
               ip: getClientIpAddress(req),
               reason: `MODULE_ACCESS_DENIED:${requirement.anyOf.join(',')}`,
-            });
-            res.status(403).json({
-              error:
-                'Este módulo encontra-se desativado para o seu nível hierárquico pelo Superadministrador.',
-              code: 'MODULE_ACCESS_DENIED',
-              requiredModules: requirement.anyOf,
-            });
-            return;
-          }
+            },
+            runtime.auditEvents
+          );
+          res.status(403).json({
+            error:
+              'Este módulo encontra-se desativado para o seu nível hierárquico pelo Superadministrador.',
+            code: 'MODULE_ACCESS_DENIED',
+            requiredModules: requirement.anyOf,
+          });
+          return;
         }
       }
     }
@@ -610,135 +789,12 @@ async function requireFirebaseAuth(
     req.callerCompany = cachedCompany;
     req.callerEmployee = cachedEmployee;
     next();
-  } catch (err) {
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code?: unknown }).code)
-        : '';
-    if (code === 'auth/user-disabled') {
-      res.status(403).json({
-        error: 'A sua conta encontra-se desativada ou suspensa.',
-        code: 'ACCOUNT_DISABLED',
-      });
-      return;
-    }
-    if (code === 'auth/id-token-revoked') {
-      res.status(401).json({
-        error: 'A sua sessão foi revogada. Inicie sessão novamente.',
-        code: 'TOKEN_REVOKED',
-      });
-      return;
-    }
-    res.status(401).json({ error: 'Sessão expirada ou token inválido.' });
-  }
+  };
 }
-
-app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({
-    service: 'ponto-digital-api',
-    status: 'ok',
-    timezone: 'Europe/Lisbon',
-    currency: 'EUR',
-    timestamp: new Date().toISOString(),
-  });
-});
 
 const loginAttemptSchema = z.object({
   identifier: z.string().min(1).max(180),
 });
-
-app.post('/api/auth/login-precheck', (req: Request, res: Response) => {
-  const parsed = loginAttemptSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Identificador inválido.' });
-    return;
-  }
-
-  const key = normalizeLoginIdentifierKey(parsed.data.identifier, getClientIpAddress(req));
-  const decision = loginBruteForceGuard.checkAttempt(key);
-  if (!decision.allowed) {
-    res.status(429).json({
-      error: 'Demasiadas tentativas falhadas seguidas. Acesso temporariamente bloqueado.',
-      code: 'LOGIN_TEMPORARILY_BLOCKED',
-      blockedUntilMs: decision.blockedUntilMs,
-      retryAfterSeconds: decision.retryAfterSeconds,
-      remainingAttempts: 0,
-    });
-    return;
-  }
-
-  res.json({
-    allowed: true,
-    consecutiveFailures: decision.consecutiveFailures,
-    remainingAttempts: decision.remainingAttempts,
-  });
-});
-
-app.post('/api/auth/login-failed', (req: Request, res: Response) => {
-  const parsed = loginAttemptSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Identificador inválido.' });
-    return;
-  }
-
-  const clientIp = getClientIpAddress(req);
-  const key = normalizeLoginIdentifierKey(parsed.data.identifier, clientIp);
-  const decision = loginBruteForceGuard.recordFailure(key);
-  const idHash = hashAuditIdentifier(parsed.data.identifier);
-
-  recordServerSecurityEvent({
-    eventType: decision.allowed ? 'LOGIN_FALHADO' : 'LOGIN_BLOQUEADO_TENTATIVAS',
-    identifierHash: idHash,
-    ip: clientIp,
-    reason: decision.allowed
-      ? `FAILED_ATTEMPT_${decision.consecutiveFailures}`
-      : 'MAX_ATTEMPTS_EXCEEDED_BLOCKED',
-  });
-
-  if (!decision.allowed) {
-    res.status(429).json({
-      error: 'Demasiadas tentativas falhadas seguidas. Acesso temporariamente bloqueado.',
-      code: 'LOGIN_TEMPORARILY_BLOCKED',
-      blockedUntilMs: decision.blockedUntilMs,
-      retryAfterSeconds: decision.retryAfterSeconds,
-      remainingAttempts: 0,
-    });
-    return;
-  }
-
-  res.status(401).json({
-    error: 'Credenciais inválidas.',
-    code: 'INVALID_CREDENTIALS',
-    consecutiveFailures: decision.consecutiveFailures,
-    remainingAttempts: decision.remainingAttempts,
-  });
-});
-
-app.post(
-  '/api/auth/verify-session',
-  requireFirebaseAuth,
-  (req: AuthenticatedRequest, res: Response) => {
-    const decoded = req.decodedToken!;
-    const clientIp = getClientIpAddress(req);
-    const bodyIdentifier =
-      typeof (req.body as { identifier?: unknown } | undefined)?.identifier === 'string'
-        ? (req.body as { identifier: string }).identifier
-        : '';
-    if (bodyIdentifier) {
-      loginBruteForceGuard.clearSuccess(normalizeLoginIdentifierKey(bodyIdentifier, clientIp));
-    }
-    if (decoded.email) {
-      loginBruteForceGuard.clearSuccess(normalizeLoginIdentifierKey(decoded.email, clientIp));
-    }
-
-    res.json({
-      uid: decoded.uid,
-      email: decoded.email ?? '',
-      emailVerified: Boolean(decoded.email_verified),
-      timezone: 'Europe/Lisbon',
-    });
-  }
-);
 
 const revokeUserSchema = z.object({
   targetUid: z
@@ -756,163 +812,9 @@ const revokeUserSchema = z.object({
   disabled: z.boolean(),
 });
 
-app.post(
-  '/api/auth/revoke-user',
-  requireFirebaseAuth,
-  async (req: AuthenticatedRequest, res: Response) => {
-    const parsed = revokeUserSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Parâmetros de revogação inválidos.' });
-      return;
-    }
-
-    const decoded = req.decodedToken!;
-    const callerProfile =
-      req.callerProfile ?? (await fetchUserProfileRest(decoded.uid, req.rawToken!));
-    const isSuperadminCaller = Boolean(
-      callerProfile?.active && callerProfile.role === 'SUPERADMIN'
-    );
-    const isCompanyAdminCaller = Boolean(
-      callerProfile?.active &&
-      callerProfile.role === 'ADMINISTRADOR' &&
-      parsed.data.companyId &&
-      callerProfile.companyId === parsed.data.companyId
-    );
-
-    if (!isSuperadminCaller && !isCompanyAdminCaller) {
-      res.status(403).json({ error: 'Sem permissão para gerir o estado desta sessão.' });
-      return;
-    }
-
-    const targetProfile = await fetchUserProfileRest(parsed.data.targetUid, req.rawToken!);
-    if (!isSuperadminCaller && targetProfile?.companyId !== callerProfile?.companyId) {
-      res.status(403).json({ error: 'Não pode revogar utilizadores de outra empresa.' });
-      return;
-    }
-
-    let authUpdated = false;
-    let tokensRevoked = false;
-    try {
-      await adminAuth.updateUser(parsed.data.targetUid, { disabled: parsed.data.disabled });
-      authUpdated = true;
-      if (parsed.data.disabled) {
-        await adminAuth.revokeRefreshTokens(parsed.data.targetUid);
-        tokensRevoked = true;
-      }
-    } catch {
-      // Ambientes locais sem credenciais de serviço Admin mantêm validação via revokedAtIso no Firestore
-    }
-
-    recordServerSecurityEvent({
-      eventType: 'SESSAO_REVOGADA_ADMIN',
-      identifierHash: hashAuditIdentifier(parsed.data.targetUid),
-      uid: parsed.data.targetUid,
-      companyId: parsed.data.companyId ?? targetProfile?.companyId ?? null,
-      ip: getClientIpAddress(req),
-      reason: parsed.data.disabled ? 'USER_DISABLED_BY_ADMIN' : 'USER_REACTIVATED_BY_ADMIN',
-    });
-
-    res.json({
-      ok: true,
-      targetUid: parsed.data.targetUid,
-      disabled: parsed.data.disabled,
-      authUpdated,
-      tokensRevoked,
-    });
-  }
-);
-
-app.get(
-  '/api/auth/security-events',
-  requireFirebaseAuth,
-  async (req: AuthenticatedRequest, res: Response) => {
-    const decoded = req.decodedToken!;
-    const callerProfile =
-      req.callerProfile ?? (await fetchUserProfileRest(decoded.uid, req.rawToken!));
-    if (!callerProfile?.active || callerProfile.role !== 'SUPERADMIN') {
-      res.status(403).json({ error: 'Acesso exclusivo do Superadministrador.' });
-      return;
-    }
-    res.json({ events: serverSecurityAuditEvents.slice(0, 100) });
-  }
-);
-
-app.get(
-  '/api/modules/permissions',
-  requireFirebaseAuth,
-  async (req: AuthenticatedRequest, res: Response) => {
-    const permissions = req.modulePermissions ?? (await fetchModulePermissionsRest(req.rawToken!));
-    res.json({ permissions });
-  }
-);
-
-app.post(
-  '/api/modules/permissions/invalidate',
-  requireFirebaseAuth,
-  async (req: AuthenticatedRequest, res: Response) => {
-    const decoded = req.decodedToken!;
-    const callerProfile =
-      req.callerProfile ?? (await fetchUserProfileRest(decoded.uid, req.rawToken!));
-    if (!callerProfile?.active || callerProfile.role !== 'SUPERADMIN') {
-      res
-        .status(403)
-        .json({ error: 'Apenas o Superadministrador pode gerir módulos da plataforma.' });
-      return;
-    }
-    invalidateModulePermissionsCache();
-    const validation = validateStrictModulePermissionsPayload(req.body);
-    if (validation.valid) {
-      cachedModulePermissions = validation.normalized;
-      cachedModulePermissionsExpiresAt = Date.now() + MODULE_PERMISSIONS_CACHE_TTL_MS;
-    }
-    res.json({ ok: true });
-  }
-);
-
 const biometricChallengeSchema = z.object({
   purpose: z.enum(['register', 'clock_in']),
 });
-
-app.post(
-  '/api/biometrics/challenge',
-  requireFirebaseAuth,
-  (req: AuthenticatedRequest, res: Response) => {
-    const parsed = biometricChallengeSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Finalidade de desafio biométrico inválida.' });
-      return;
-    }
-
-    const decoded = req.decodedToken!;
-    const now = Date.now();
-    pruneExpiredChallenges(now);
-
-    const nonce = crypto.randomBytes(16).toString('hex');
-    const challenge = crypto.randomBytes(32).toString('base64url');
-    const rpId = resolveExpectedRpId(req);
-    const exp = now + CHALLENGE_TTL_MS;
-
-    activeChallenges.set(nonce, exp);
-    const challengeToken = signChallengeToken({
-      nonce,
-      challenge,
-      uid: decoded.uid,
-      purpose: parsed.data.purpose,
-      rpId,
-      exp,
-    });
-
-    res.json({
-      challenge,
-      challengeToken,
-      rpId,
-      rpName: 'Ponto Digital',
-      userIdB64: Buffer.from(decoded.uid, 'utf8').toString('base64url'),
-      userEmail: decoded.email ?? '',
-      userName: (decoded.name as string | undefined) || decoded.email || 'Colaborador',
-    });
-  }
-);
 
 const verifyRegistrationSchema = z.object({
   challengeToken: z.string().min(10).max(2048),
@@ -927,67 +829,423 @@ const verifyRegistrationSchema = z.object({
   authenticatorData: z.string().min(32).max(2048).optional(),
 });
 
-app.post(
-  '/api/biometrics/verify-registration',
-  requireFirebaseAuth,
-  (req: AuthenticatedRequest, res: Response) => {
-    const parsed = verifyRegistrationSchema.safeParse(req.body);
+function mountCoreAuthAndModuleRoutes(
+  targetApp: express.Express,
+  requireFirebaseAuth: express.RequestHandler,
+  runtime: ServerRuntimeContext
+): void {
+  targetApp.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      service: 'ponto-digital-api',
+      status: 'ok',
+      timezone: 'Europe/Lisbon',
+      currency: 'EUR',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  targetApp.post('/api/auth/login-precheck', (req: Request, res: Response) => {
+    const parsed = loginAttemptSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Dados de registo biométrico inválidos.' });
+      res.status(400).json({ error: 'Identificador inválido.' });
       return;
     }
 
-    const decoded = req.decodedToken!;
-    try {
-      const payload = consumeAndVerifyChallengeToken(
-        parsed.data.challengeToken,
-        decoded.uid,
-        'register'
-      );
-      validateClientDataJson(
-        parsed.data.clientDataJSON,
-        'webauthn.create',
-        payload.challenge,
-        payload.rpId
-      );
-
-      // Garante que a chave pública SPKI DER enviada é válida e suportada pelo Node crypto
-      crypto.createPublicKey({
-        key: Buffer.from(parsed.data.publicKeySpki, 'base64url'),
-        format: 'der',
-        type: 'spki',
+    const key = normalizeLoginIdentifierKey(parsed.data.identifier, getClientIpAddress(req));
+    const decision = runtime.bruteForceGuard.checkAttempt(key);
+    if (!decision.allowed) {
+      res.status(429).json({
+        error: 'Demasiadas tentativas falhadas seguidas. Acesso temporariamente bloqueado.',
+        code: 'LOGIN_TEMPORARILY_BLOCKED',
+        blockedUntilMs: decision.blockedUntilMs,
+        retryAfterSeconds: decision.retryAfterSeconds,
+        remainingAttempts: 0,
       });
+      return;
+    }
 
-      if (parsed.data.authenticatorData) {
-        const authData = Buffer.from(parsed.data.authenticatorData, 'base64url');
-        if (authData.length < 37) {
-          throw new Error('Dados do autenticador biométrico incompletos.');
-        }
-        const expectedRpHash = crypto.createHash('sha256').update(payload.rpId).digest();
-        if (!crypto.timingSafeEqual(authData.subarray(0, 32), expectedRpHash)) {
-          throw new Error('Identificador de domínio do autenticador inválido.');
-        }
-        if ((authData[32] & 0x01) !== 0x01) {
-          throw new Error('Presença do utilizador não confirmada pelo dispositivo.');
-        }
+    res.json({
+      allowed: true,
+      consecutiveFailures: decision.consecutiveFailures,
+      remainingAttempts: decision.remainingAttempts,
+    });
+  });
+
+  targetApp.post('/api/auth/login-failed', (req: Request, res: Response) => {
+    const parsed = loginAttemptSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Identificador inválido.' });
+      return;
+    }
+
+    const clientIp = getClientIpAddress(req);
+    const key = normalizeLoginIdentifierKey(parsed.data.identifier, clientIp);
+    const decision = runtime.bruteForceGuard.recordFailure(key);
+    const idHash = hashAuditIdentifier(parsed.data.identifier);
+
+    recordServerSecurityEvent(
+      {
+        eventType: decision.allowed ? 'LOGIN_FALHADO' : 'LOGIN_BLOQUEADO_TENTATIVAS',
+        identifierHash: idHash,
+        ip: clientIp,
+        reason: decision.allowed
+          ? `FAILED_ATTEMPT_${decision.consecutiveFailures}`
+          : 'MAX_ATTEMPTS_EXCEEDED_BLOCKED',
+      },
+      runtime.auditEvents
+    );
+
+    if (!decision.allowed) {
+      res.status(429).json({
+        error: 'Demasiadas tentativas falhadas seguidas. Acesso temporariamente bloqueado.',
+        code: 'LOGIN_TEMPORARILY_BLOCKED',
+        blockedUntilMs: decision.blockedUntilMs,
+        retryAfterSeconds: decision.retryAfterSeconds,
+        remainingAttempts: 0,
+      });
+      return;
+    }
+
+    res.status(401).json({
+      error: 'Credenciais inválidas.',
+      code: 'INVALID_CREDENTIALS',
+      consecutiveFailures: decision.consecutiveFailures,
+      remainingAttempts: decision.remainingAttempts,
+    });
+  });
+
+  targetApp.post(
+    '/api/auth/verify-session',
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const decoded = req.decodedToken!;
+      const clientIp = getClientIpAddress(req);
+      const bodyIdentifier =
+        typeof (req.body as { identifier?: unknown } | undefined)?.identifier === 'string'
+          ? (req.body as { identifier: string }).identifier
+          : '';
+      if (bodyIdentifier) {
+        runtime.bruteForceGuard.clearSuccess(
+          normalizeLoginIdentifierKey(bodyIdentifier, clientIp)
+        );
+      }
+      if (decoded.email) {
+        runtime.bruteForceGuard.clearSuccess(normalizeLoginIdentifierKey(decoded.email, clientIp));
       }
 
-      const credDocId = crypto.createHash('sha256').update(parsed.data.credentialId).digest('hex');
-
       res.json({
-        verified: true,
-        credDocId,
-        credentialId: parsed.data.credentialId,
-        publicKeySpki: parsed.data.publicKeySpki,
-        algorithm: parsed.data.algorithm,
-      });
-    } catch (err) {
-      res.status(400).json({
-        error: err instanceof Error ? err.message : 'Falha na validação da credencial biométrica.',
+        uid: decoded.uid,
+        email: decoded.email ?? '',
+        emailVerified: Boolean(decoded.email_verified),
+        timezone: 'Europe/Lisbon',
       });
     }
-  }
-);
+  );
+
+  targetApp.post(
+    '/api/auth/revoke-user',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const parsed = revokeUserSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Parâmetros de revogação inválidos.' });
+        return;
+      }
+
+      const callerProfile = req.callerProfile;
+      if (!callerProfile || !callerProfile.active || callerProfile.accessDeleted) {
+        res.status(403).json({ error: 'Conta sem perfil ativo autorizado.' });
+        return;
+      }
+
+      const isSuperadminCaller = callerProfile.role === 'SUPERADMIN';
+      const isCompanyAdminCaller = Boolean(
+        callerProfile.role === 'ADMINISTRADOR' &&
+          parsed.data.companyId &&
+          callerProfile.companyId === parsed.data.companyId
+      );
+
+      if (!isSuperadminCaller && !isCompanyAdminCaller) {
+        res.status(403).json({ error: 'Sem permissão para gerir o estado desta sessão.' });
+        return;
+      }
+
+      const targetProfileRes = await fetchUserProfileRest(
+        parsed.data.targetUid,
+        req.rawToken!,
+        runtime.fetchImpl
+      );
+      if (targetProfileRes.status === 'ERROR') {
+        res.status(503).json({ error: 'Não foi possível validar o utilizador alvo.' });
+        return;
+      }
+      const targetProfile = targetProfileRes.status === 'OK' ? targetProfileRes.data : null;
+      if (
+        !isSuperadminCaller &&
+        (!targetProfile || targetProfile.companyId !== callerProfile.companyId)
+      ) {
+        res.status(403).json({ error: 'Não pode revogar utilizadores de outra empresa.' });
+        return;
+      }
+
+      const { authUpdated, tokensRevoked } = await runtime.revokeAuthUser(
+        parsed.data.targetUid,
+        parsed.data.disabled
+      );
+
+      recordServerSecurityEvent(
+        {
+          eventType: 'SESSAO_REVOGADA_ADMIN',
+          identifierHash: hashAuditIdentifier(parsed.data.targetUid),
+          uid: parsed.data.targetUid,
+          companyId: parsed.data.companyId ?? targetProfile?.companyId ?? null,
+          ip: getClientIpAddress(req),
+          reason: parsed.data.disabled ? 'USER_DISABLED_BY_ADMIN' : 'USER_REACTIVATED_BY_ADMIN',
+        },
+        runtime.auditEvents
+      );
+
+      res.json({
+        ok: true,
+        targetUid: parsed.data.targetUid,
+        disabled: parsed.data.disabled,
+        authUpdated,
+        tokensRevoked,
+      });
+    }
+  );
+
+  targetApp.get(
+    '/api/auth/security-events',
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const callerProfile = req.callerProfile;
+      if (!callerProfile?.active || callerProfile.role !== 'SUPERADMIN') {
+        res.status(403).json({ error: 'Acesso exclusivo do Superadministrador.' });
+        return;
+      }
+      res.json({ events: runtime.auditEvents.slice(0, 100) });
+    }
+  );
+
+  targetApp.get(
+    '/api/modules/permissions',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const callerProfile = req.callerProfile;
+      if (!callerProfile || !callerProfile.active || callerProfile.accessDeleted) {
+        res.status(403).json({ error: 'Conta sem perfil ativo autorizado.' });
+        return;
+      }
+
+      const freshResult = await runtime.modulePermissionsCache.getOrFetch(
+        () => fetchModulePermissionsRest(req.rawToken!, runtime.fetchImpl),
+        { forceRefresh: true }
+      );
+
+      if (freshResult.status === 'OK') {
+        res.json({ permissions: freshResult.permissions });
+        return;
+      }
+
+      if (freshResult.status === 'NOT_FOUND') {
+        if (callerProfile.role === 'SUPERADMIN') {
+          res.json({ permissions: createDefaultModulePermissions(), bootstrap: true });
+          return;
+        }
+        res.status(403).json({
+          error: 'Configuração de permissões de módulos não inicializada.',
+          code: 'MODULE_CONFIG_MISSING',
+        });
+        return;
+      }
+
+      res.status(503).json({
+        error: 'Não foi possível obter a configuração de módulos no servidor.',
+        code: 'MODULE_PERMISSIONS_UNAVAILABLE',
+      });
+    }
+  );
+
+  targetApp.post(
+    '/api/modules/permissions/invalidate',
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const callerProfile = req.callerProfile;
+      if (
+        !callerProfile ||
+        !callerProfile.active ||
+        callerProfile.accessDeleted ||
+        callerProfile.role !== 'SUPERADMIN'
+      ) {
+        res
+          .status(403)
+          .json({ error: 'Apenas o Superadministrador pode gerir módulos da plataforma.' });
+        return;
+      }
+
+      runtime.modulePermissionsCache.invalidate();
+
+      const bodyIsPlainObject =
+        Boolean(req.body) && typeof req.body === 'object' && !Array.isArray(req.body);
+      const bodyKeys = bodyIsPlainObject ? Object.keys(req.body as Record<string, unknown>) : [];
+
+      if (req.body !== undefined && !bodyIsPlainObject) {
+        res.status(400).json({ error: 'Payload de invalidação de módulos inválido.' });
+        return;
+      }
+
+      if (bodyKeys.length > 0) {
+        const validation = validateStrictModulePermissionsPayload(req.body);
+        if (!validation.valid) {
+          res.status(400).json({ error: validation.error });
+          return;
+        }
+        runtime.modulePermissionsCache.set(validation.normalized);
+        res.json({ ok: true, invalidated: true, warmed: true });
+        return;
+      }
+
+      res.json({ ok: true, invalidated: true, warmed: false });
+    }
+  );
+
+  targetApp.post(
+    '/api/biometrics/challenge',
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const callerProfile = req.callerProfile;
+      if (
+        !callerProfile ||
+        !callerProfile.active ||
+        callerProfile.accessDeleted ||
+        (callerProfile.role !== 'FUNCIONARIO' && callerProfile.role !== 'SUPERADMIN')
+      ) {
+        res.status(403).json({
+          error: 'Sem permissão para iniciar verificação biométrica nesta conta.',
+          code: 'ROLE_FORBIDDEN',
+        });
+        return;
+      }
+
+      const parsed = biometricChallengeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Finalidade de desafio biométrico inválida.' });
+        return;
+      }
+
+      const decoded = req.decodedToken!;
+      const now = Date.now();
+      pruneExpiredChallenges(runtime.activeChallenges, now);
+
+      const nonce = crypto.randomBytes(16).toString('hex');
+      const challenge = crypto.randomBytes(32).toString('base64url');
+      const rpId = resolveExpectedRpId(req);
+      const exp = now + CHALLENGE_TTL_MS;
+
+      runtime.activeChallenges.set(nonce, exp);
+      const challengeToken = signChallengeToken({
+        nonce,
+        challenge,
+        uid: decoded.uid,
+        purpose: parsed.data.purpose,
+        rpId,
+        exp,
+      });
+
+      res.json({
+        challenge,
+        challengeToken,
+        rpId,
+        rpName: 'Ponto Digital',
+        userIdB64: Buffer.from(decoded.uid, 'utf8').toString('base64url'),
+        userEmail: decoded.email ?? '',
+        userName: (decoded.name as string | undefined) || decoded.email || 'Colaborador',
+      });
+    }
+  );
+
+  targetApp.post(
+    '/api/biometrics/verify-registration',
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const callerProfile = req.callerProfile;
+      if (
+        !callerProfile ||
+        !callerProfile.active ||
+        callerProfile.accessDeleted ||
+        (callerProfile.role !== 'FUNCIONARIO' && callerProfile.role !== 'SUPERADMIN')
+      ) {
+        res.status(403).json({
+          error: 'Sem permissão para registar credencial biométrica nesta conta.',
+          code: 'ROLE_FORBIDDEN',
+        });
+        return;
+      }
+
+      const parsed = verifyRegistrationSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Dados de registo biométrico inválidos.' });
+        return;
+      }
+
+      const decoded = req.decodedToken!;
+      try {
+        const payload = consumeAndVerifyChallengeToken(
+          parsed.data.challengeToken,
+          decoded.uid,
+          'register',
+          runtime.activeChallenges
+        );
+        validateClientDataJson(
+          parsed.data.clientDataJSON,
+          'webauthn.create',
+          payload.challenge,
+          payload.rpId
+        );
+
+        // Garante que a chave pública SPKI DER enviada é válida e suportada pelo Node crypto
+        crypto.createPublicKey({
+          key: Buffer.from(parsed.data.publicKeySpki, 'base64url'),
+          format: 'der',
+          type: 'spki',
+        });
+
+        if (parsed.data.authenticatorData) {
+          const authData = Buffer.from(parsed.data.authenticatorData, 'base64url');
+          if (authData.length < 37) {
+            throw new Error('Dados do autenticador biométrico incompletos.');
+          }
+          const expectedRpHash = crypto.createHash('sha256').update(payload.rpId).digest();
+          if (!crypto.timingSafeEqual(authData.subarray(0, 32), expectedRpHash)) {
+            throw new Error('Identificador de domínio do autenticador inválido.');
+          }
+          if ((authData[32] & 0x01) !== 0x01) {
+            throw new Error('Presença do utilizador não confirmada pelo dispositivo.');
+          }
+        }
+
+        const credDocId = crypto
+          .createHash('sha256')
+          .update(parsed.data.credentialId)
+          .digest('hex');
+
+        res.json({
+          verified: true,
+          credDocId,
+          credentialId: parsed.data.credentialId,
+          publicKeySpki: parsed.data.publicKeySpki,
+          algorithm: parsed.data.algorithm,
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error ? err.message : 'Falha na validação da credencial biométrica.',
+        });
+      }
+    }
+  );
+}
 
 interface StoredCompanyDoc {
   status: string;
@@ -1055,128 +1313,212 @@ function parseFirestoreNumber(field?: {
   return null;
 }
 
+async function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit
+): Promise<globalThis.Response> {
+  if (init.signal) {
+    return fetchImpl(url, init);
+  }
+  const signal =
+    typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(FIRESTORE_REST_TIMEOUT_MS)
+      : undefined;
+  return fetchImpl(url, signal ? { ...init, signal } : init);
+}
+
+async function fetchCompanyForGeofenceResult(
+  companyId: string,
+  userIdToken: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<RestDocResult<StoredCompanyDoc | null>> {
+  const url = `${getFirestoreBaseUrl()}/companies/${encodeURIComponent(companyId)}`;
+
+  try {
+    const res = await fetchWithTimeout(fetchImpl, url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${userIdToken}` },
+    });
+
+    if (res.status === 404) {
+      return { status: 'NOT_FOUND' };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return { status: 'FORBIDDEN' };
+    }
+    if (!res.ok) {
+      return { status: 'ERROR', error: `HTTP ${res.status}` };
+    }
+
+    const docJson = (await res.json()) as {
+      fields?: {
+        status?: { stringValue?: string };
+        requireGpsOnClock?: { booleanValue?: boolean };
+        maxGpsAccuracyMeters?: { integerValue?: string; doubleValue?: number };
+        workplaceIds?: { arrayValue?: { values?: { stringValue?: string }[] } };
+      };
+    };
+
+    const fields = docJson.fields;
+    if (!fields) {
+      return { status: 'NOT_FOUND' };
+    }
+
+    const maxAcc = parseFirestoreNumber(fields.maxGpsAccuracyMeters) ?? 30;
+    const rawWorkplaceIds = fields.workplaceIds?.arrayValue?.values ?? [];
+    const workplaceIds = rawWorkplaceIds
+      .map((v) => v.stringValue)
+      .filter((v): v is string => typeof v === 'string' && /^[a-zA-Z0-9_\-]+$/.test(v));
+
+    return {
+      status: 'OK',
+      data: {
+        status: fields.status?.stringValue ?? 'ATIVA',
+        requireGpsOnClock: Boolean(fields.requireGpsOnClock?.booleanValue ?? true),
+        maxGpsAccuracyMeters: Math.min(2000, Math.max(5, maxAcc)),
+        workplaceIds,
+      },
+    };
+  } catch (err) {
+    return {
+      status: 'ERROR',
+      error: err instanceof Error ? err.message : 'COMPANY_FETCH_FAILED',
+    };
+  }
+}
+
 async function fetchCompanyForGeofence(
   companyId: string,
-  userIdToken: string
+  userIdToken: string,
+  fetchImpl: typeof fetch = fetch
 ): Promise<StoredCompanyDoc> {
-  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${encodeURIComponent(databaseId)}/documents/companies/${encodeURIComponent(companyId)}`;
-
-  const res = await fetch(url, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${userIdToken}` },
-  });
-
-  if (!res.ok) {
+  const result = await fetchCompanyForGeofenceResult(companyId, userIdToken, fetchImpl);
+  if (result.status === 'ERROR') {
+    throw new GeofenceBlockedError(
+      503,
+      'COMPANY_UNAVAILABLE',
+      'Não foi possível validar as regras de localização da empresa neste momento.'
+    );
+  }
+  if (result.status !== 'OK' || !result.data) {
     throw new GeofenceBlockedError(
       403,
       'COMPANY_UNAVAILABLE',
       'Não foi possível validar as regras de localização da empresa.'
     );
   }
+  return result.data;
+}
 
-  const docJson = (await res.json()) as {
-    fields?: {
-      status?: { stringValue?: string };
-      requireGpsOnClock?: { booleanValue?: boolean };
-      maxGpsAccuracyMeters?: { integerValue?: string; doubleValue?: number };
-      workplaceIds?: { arrayValue?: { values?: { stringValue?: string }[] } };
+async function fetchEmployeeForGeofenceResult(
+  companyId: string,
+  uid: string,
+  userIdToken: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<RestDocResult<StoredEmployeeContext | null>> {
+  const url = `${getFirestoreBaseUrl()}:runQuery`;
+
+  try {
+    const res = await fetchWithTimeout(fetchImpl, url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${userIdToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'employees' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'uid' },
+              op: 'EQUAL',
+              value: { stringValue: uid },
+            },
+          },
+          limit: 5,
+        },
+      }),
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      return { status: 'FORBIDDEN' };
+    }
+    if (!res.ok) {
+      return { status: 'ERROR', error: `HTTP ${res.status}` };
+    }
+
+    const rows = (await res.json()) as {
+      document?: {
+        fields?: {
+          companyId?: { stringValue?: string };
+          status?: { stringValue?: string };
+          accessActive?: { booleanValue?: boolean };
+          workplaceId?: { stringValue?: string; nullValue?: unknown };
+          workplaceIds?: { arrayValue?: { values?: { stringValue?: string }[] } };
+        };
+      };
+    }[];
+
+    for (const row of rows) {
+      const fields = row.document?.fields;
+      if (fields && fields.companyId?.stringValue === companyId) {
+        const wpId = fields.workplaceId?.stringValue;
+        const validPrimary = wpId && /^[a-zA-Z0-9_\-]+$/.test(wpId) ? wpId : null;
+        const rawIds = (fields.workplaceIds?.arrayValue?.values ?? [])
+          .map((v) => v.stringValue)
+          .filter((v): v is string => typeof v === 'string' && /^[a-zA-Z0-9_\-]+$/.test(v));
+        const merged = Array.from(new Set([...rawIds, ...(validPrimary ? [validPrimary] : [])]));
+        return {
+          status: 'OK',
+          data: {
+            status: fields.status?.stringValue ?? 'ATIVO',
+            accessActive:
+              fields.accessActive?.booleanValue === undefined
+                ? true
+                : Boolean(fields.accessActive.booleanValue),
+            workplaceId: validPrimary ?? merged[0] ?? null,
+            workplaceIds: merged,
+          },
+        };
+      }
+    }
+
+    return { status: 'NOT_FOUND' };
+  } catch (err) {
+    return {
+      status: 'ERROR',
+      error: err instanceof Error ? err.message : 'EMPLOYEE_FETCH_FAILED',
     };
-  };
-
-  const fields = docJson.fields ?? {};
-  const maxAcc = parseFirestoreNumber(fields.maxGpsAccuracyMeters) ?? 30;
-  const rawWorkplaceIds = fields.workplaceIds?.arrayValue?.values ?? [];
-  const workplaceIds = rawWorkplaceIds
-    .map((v) => v.stringValue)
-    .filter((v): v is string => typeof v === 'string' && /^[a-zA-Z0-9_\-]+$/.test(v));
-
-  return {
-    status: fields.status?.stringValue ?? 'ATIVA',
-    requireGpsOnClock: Boolean(fields.requireGpsOnClock?.booleanValue ?? true),
-    maxGpsAccuracyMeters: Math.min(2000, Math.max(5, maxAcc)),
-    workplaceIds,
-  };
+  }
 }
 
 async function fetchEmployeeForGeofence(
   companyId: string,
   uid: string,
-  userIdToken: string
+  userIdToken: string,
+  fetchImpl: typeof fetch = fetch
 ): Promise<StoredEmployeeContext | null> {
-  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${encodeURIComponent(databaseId)}/documents:runQuery`;
-
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${userIdToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [{ collectionId: 'employees' }],
-        where: {
-          fieldFilter: {
-            field: { fieldPath: 'uid' },
-            op: 'EQUAL',
-            value: { stringValue: uid },
-          },
-        },
-        limit: 5,
-      },
-    }),
-  });
-
-  if (!res.ok) {
-    return null;
+  const result = await fetchEmployeeForGeofenceResult(companyId, uid, userIdToken, fetchImpl);
+  if (result.status === 'ERROR') {
+    throw new GeofenceBlockedError(
+      503,
+      'EMPLOYEE_UNAVAILABLE',
+      'Não foi possível validar a ficha de colaborador no servidor.'
+    );
   }
-
-  const rows = (await res.json()) as {
-    document?: {
-      fields?: {
-        companyId?: { stringValue?: string };
-        status?: { stringValue?: string };
-        accessActive?: { booleanValue?: boolean };
-        workplaceId?: { stringValue?: string; nullValue?: unknown };
-        workplaceIds?: { arrayValue?: { values?: { stringValue?: string }[] } };
-      };
-    };
-  }[];
-
-  for (const row of rows) {
-    const fields = row.document?.fields;
-    if (fields && fields.companyId?.stringValue === companyId) {
-      const wpId = fields.workplaceId?.stringValue;
-      const validPrimary = wpId && /^[a-zA-Z0-9_\-]+$/.test(wpId) ? wpId : null;
-      const rawIds = (fields.workplaceIds?.arrayValue?.values ?? [])
-        .map((v) => v.stringValue)
-        .filter((v): v is string => typeof v === 'string' && /^[a-zA-Z0-9_\-]+$/.test(v));
-      const merged = Array.from(new Set([...rawIds, ...(validPrimary ? [validPrimary] : [])]));
-      return {
-        status: fields.status?.stringValue ?? 'ATIVO',
-        accessActive:
-          fields.accessActive?.booleanValue === undefined
-            ? true
-            : Boolean(fields.accessActive.booleanValue),
-        workplaceId: validPrimary ?? merged[0] ?? null,
-        workplaceIds: merged,
-      };
-    }
-  }
-
-  return null;
+  return result.status === 'OK' ? result.data : null;
 }
 
 async function fetchWorkplaceForGeofence(
   workplaceId: string,
   expectedCompanyId: string,
-  userIdToken: string
+  userIdToken: string,
+  fetchImpl: typeof fetch = fetch
 ): Promise<StoredWorkplaceDoc | null> {
-  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${encodeURIComponent(databaseId)}/documents/workplaces/${encodeURIComponent(workplaceId)}`;
+  const url = `${getFirestoreBaseUrl()}/workplaces/${encodeURIComponent(workplaceId)}`;
 
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(fetchImpl, url, {
     method: 'GET',
     headers: { Authorization: `Bearer ${userIdToken}` },
   });
@@ -1289,7 +1631,8 @@ async function fetchLatestTodayEntryRest(
   companyId: string,
   employeeUid: string,
   lisbonDateKey: string,
-  userIdToken: string
+  userIdToken: string,
+  fetchImpl: typeof fetch = fetch
 ): Promise<{
   type: ServerTimeEntryType;
   recordedAtIso: string;
@@ -1311,7 +1654,8 @@ async function fetchLatestTodayEntryRest(
       },
       limit: 100,
     },
-    userIdToken
+    userIdToken,
+    fetchImpl
   );
 
   let latest: {
@@ -1403,41 +1747,48 @@ const prepareTimeEntrySchema = z.object({
 });
 
 // Prepara carimbo temporal autoritativo do servidor + validação de sequência + GPS de alta precisão + hash SHA-256
-app.post(
-  '/api/time-entries/prepare',
-  requireFirebaseAuth,
-  async (req: AuthenticatedRequest, res: Response) => {
-    const parsed = prepareTimeEntrySchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Dados de marcação inválidos.' });
-      return;
-    }
+function mountTimeEntryRoutes(
+  targetApp: express.Express,
+  requireFirebaseAuth: express.RequestHandler,
+  runtime: ServerRuntimeContext
+): void {
+  targetApp.post(
+    '/api/time-entries/prepare',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const parsed = prepareTimeEntrySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Dados de marcação inválidos.' });
+        return;
+      }
 
-    const decoded = req.decodedToken!;
-    const nowDate = new Date();
-    const nowMs = nowDate.getTime();
-    const recordedAtIso = nowDate.toISOString();
-    const lisbonToday = getLisbonDateContext(nowDate);
-    pruneRecentPreparedPunches(nowMs);
+      const decoded = req.decodedToken!;
+      const nowDate = new Date();
+      const nowMs = nowDate.getTime();
+      const recordedAtIso = nowDate.toISOString();
+      const lisbonToday = getLisbonDateContext(nowDate);
+      pruneRecentPreparedPunches(nowMs);
 
-    let verificationMethod: 'BIOMETRIA_WEBAUTHN' | 'SESSAO_PADRAO' = 'SESSAO_PADRAO';
-    let biometricCredentialId: string | null = null;
-    let biometricVerifiedAtIso: string | null = null;
+      let verificationMethod: 'BIOMETRIA_WEBAUTHN' | 'SESSAO_PADRAO' = 'SESSAO_PADRAO';
+      let biometricCredentialId: string | null = null;
+      let biometricVerifiedAtIso: string | null = null;
 
-    if (parsed.data.biometricProof) {
-      const proof = parsed.data.biometricProof;
-      try {
-        const payload = consumeAndVerifyChallengeToken(
-          proof.challengeToken,
-          decoded.uid,
-          'clock_in'
-        );
-        const storedCredential = await fetchVerifiedBiometricCredential(
-          proof.credDocId,
-          decoded.uid,
-          parsed.data.companyId,
-          req.rawToken!
-        );
+      if (parsed.data.biometricProof) {
+        const proof = parsed.data.biometricProof;
+        try {
+          const payload = consumeAndVerifyChallengeToken(
+            proof.challengeToken,
+            decoded.uid,
+            'clock_in',
+            runtime.activeChallenges
+          );
+          const storedCredential = await fetchVerifiedBiometricCredential(
+            proof.credDocId,
+            decoded.uid,
+            parsed.data.companyId,
+            req.rawToken!,
+            runtime.fetchImpl
+          );
 
         const clientDataBytes = validateClientDataJson(
           proof.clientDataJSON,
@@ -1516,18 +1867,26 @@ app.post(
       const [callerProfile, companyDoc, employeeCtx, latestTodayEntry] = await Promise.all([
         req.callerProfile
           ? Promise.resolve(req.callerProfile)
-          : fetchUserProfileRest(decoded.uid, req.rawToken!),
+          : fetchUserProfileRest(decoded.uid, req.rawToken!, runtime.fetchImpl).then((r) =>
+              r.status === 'OK' ? r.data : null
+            ),
         sameCompanyAsProfile && req.callerCompany
           ? Promise.resolve(req.callerCompany)
-          : fetchCompanyForGeofence(parsed.data.companyId, req.rawToken!),
+          : fetchCompanyForGeofence(parsed.data.companyId, req.rawToken!, runtime.fetchImpl),
         sameCompanyAsProfile && req.callerEmployee !== undefined
           ? Promise.resolve(req.callerEmployee)
-          : fetchEmployeeForGeofence(parsed.data.companyId, decoded.uid, req.rawToken!),
+          : fetchEmployeeForGeofence(
+              parsed.data.companyId,
+              decoded.uid,
+              req.rawToken!,
+              runtime.fetchImpl
+            ),
         fetchLatestTodayEntryRest(
           parsed.data.companyId,
           decoded.uid,
           lisbonToday.dateKey,
-          req.rawToken!
+          req.rawToken!,
+          runtime.fetchImpl
         ),
       ]);
 
@@ -1709,7 +2068,7 @@ app.post(
 
       const fetchedWorkplaces = await Promise.all(
         candidateIds.map((id) =>
-          fetchWorkplaceForGeofence(id, parsed.data.companyId, req.rawToken!)
+          fetchWorkplaceForGeofence(id, parsed.data.companyId, req.rawToken!, runtime.fetchImpl)
         )
       );
 
@@ -1864,7 +2223,8 @@ app.post(
       allowedNextTypes: getAllowedNextServerEntryTypes(parsed.data.type),
     });
   }
-);
+  );
+}
 
 // --- Módulo de Notificações Push PWA (Web Push + Chaves VAPID + Lembretes Diários) ---
 
@@ -2259,15 +2619,6 @@ interface FirestoreFieldMap {
   };
 }
 
-const MODULE_PERMISSIONS_CACHE_TTL_MS = 2_000;
-let cachedModulePermissions: ModulePermissionsState | null = null;
-let cachedModulePermissionsExpiresAt = 0;
-
-function invalidateModulePermissionsCache(): void {
-  cachedModulePermissions = null;
-  cachedModulePermissionsExpiresAt = 0;
-}
-
 function extractBooleanMapFromFirestoreField(
   field: FirestoreFieldMap[string] | undefined
 ): Record<string, boolean> | undefined {
@@ -2282,77 +2633,108 @@ function extractBooleanMapFromFirestoreField(
   return result;
 }
 
-async function fetchModulePermissionsRest(userIdToken: string): Promise<ModulePermissionsState> {
-  const now = Date.now();
-  if (cachedModulePermissions && now < cachedModulePermissionsExpiresAt) {
-    return cachedModulePermissions;
-  }
-
+async function fetchModulePermissionsRest(
+  userIdToken: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<ModulePermissionsFetchResult> {
   try {
-    const res = await fetch(`${getFirestoreBaseUrl()}/modulePermissions/default`, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${userIdToken}` },
-    });
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      `${getFirestoreBaseUrl()}/modulePermissions/default`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${userIdToken}` },
+      }
+    );
 
+    if (res.status === 404) {
+      return { status: 'NOT_FOUND' };
+    }
     if (!res.ok) {
-      return DEFAULT_MODULE_PERMISSIONS;
+      return { status: 'ERROR', error: `HTTP ${res.status}` };
     }
 
     const docJson = (await res.json()) as { fields?: FirestoreFieldMap };
     const fields = docJson.fields;
     if (!fields) {
-      return DEFAULT_MODULE_PERMISSIONS;
+      return { status: 'NOT_FOUND' };
     }
 
-    const normalized = normalizeModulePermissions({
+    const parsed = parsePersistedModulePermissions({
       superadmin: extractBooleanMapFromFirestoreField(fields.superadmin),
       administrador: extractBooleanMapFromFirestoreField(fields.administrador),
       funcionario: extractBooleanMapFromFirestoreField(fields.funcionario),
     });
 
-    cachedModulePermissions = normalized;
-    cachedModulePermissionsExpiresAt = now + MODULE_PERMISSIONS_CACHE_TTL_MS;
-    return normalized;
-  } catch {
-    return cachedModulePermissions ?? DEFAULT_MODULE_PERMISSIONS;
+    if (!parsed) {
+      return { status: 'ERROR', error: 'INVALID_MODULE_CONFIG' };
+    }
+
+    return { status: 'OK', permissions: parsed };
+  } catch (err) {
+    return {
+      status: 'ERROR',
+      error: err instanceof Error ? err.message : 'MODULE_PERMISSIONS_FETCH_FAILED',
+    };
   }
 }
 
 async function fetchUserSessionRest(
   uid: string,
-  userIdToken: string
-): Promise<StoredUserSessionState | null> {
+  userIdToken: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<RestDocResult<StoredUserSessionState>> {
   try {
-    const res = await fetch(`${getFirestoreBaseUrl()}/userSessions/${encodeURIComponent(uid)}`, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${userIdToken}` },
-    });
-    if (!res.ok) return null;
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      `${getFirestoreBaseUrl()}/userSessions/${encodeURIComponent(uid)}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${userIdToken}` },
+      }
+    );
+    if (res.status === 404) {
+      return { status: 'NOT_FOUND' };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return { status: 'FORBIDDEN' };
+    }
+    if (!res.ok) {
+      return { status: 'ERROR', error: `HTTP ${res.status}` };
+    }
     const docJson = (await res.json()) as { fields?: FirestoreFieldMap };
     const fields = docJson.fields;
-    if (!fields) return null;
+    if (!fields) {
+      return { status: 'NOT_FOUND' };
+    }
 
     const activeSessionId = fields.activeSessionId?.stringValue ?? '';
     const version = parseFirestoreNumber(fields.version) ?? 1;
-    if (!activeSessionId) return null;
 
     return {
-      uid: fields.uid?.stringValue ?? uid,
-      activeSessionId,
-      version,
-      deviceLabel: fields.deviceLabel?.stringValue ?? null,
-      issuedAtIso: fields.issuedAtIso?.stringValue ?? null,
+      status: 'OK',
+      data: {
+        uid: fields.uid?.stringValue ?? uid,
+        activeSessionId,
+        version,
+        deviceLabel: fields.deviceLabel?.stringValue ?? null,
+        issuedAtIso: fields.issuedAtIso?.stringValue ?? null,
+      },
     };
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      status: 'ERROR',
+      error: err instanceof Error ? err.message : 'SESSION_FETCH_FAILED',
+    };
   }
 }
 
 async function runFirestoreQueryRest(
   structuredQuery: Record<string, unknown>,
-  userIdToken: string
+  userIdToken: string,
+  fetchImpl: typeof fetch = fetch
 ): Promise<{ name: string; fields: FirestoreFieldMap }[]> {
-  const res = await fetch(`${getFirestoreBaseUrl()}:runQuery`, {
+  const res = await fetchWithTimeout(fetchImpl, `${getFirestoreBaseUrl()}:runQuery`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${userIdToken}`,
@@ -2362,7 +2744,7 @@ async function runFirestoreQueryRest(
   });
 
   if (!res.ok) {
-    return [];
+    throw new Error(`Firestore runQuery falhou (HTTP ${res.status}).`);
   }
 
   const rows = (await res.json()) as {
@@ -2385,40 +2767,70 @@ function extractDocIdFromName(docName: string): string {
 
 async function fetchUserProfileRest(
   uid: string,
-  userIdToken: string
-): Promise<CallerUserProfile | null> {
-  const res = await fetch(`${getFirestoreBaseUrl()}/users/${encodeURIComponent(uid)}`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${userIdToken}` },
-  });
-  if (!res.ok) return null;
-  const docJson = (await res.json()) as { fields?: FirestoreFieldMap };
-  const fields = docJson.fields;
-  if (!fields) return null;
+  userIdToken: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<RestDocResult<CallerUserProfile>> {
+  try {
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      `${getFirestoreBaseUrl()}/users/${encodeURIComponent(uid)}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${userIdToken}` },
+      }
+    );
+    if (res.status === 404) {
+      return { status: 'NOT_FOUND' };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return { status: 'FORBIDDEN' };
+    }
+    if (!res.ok) {
+      return { status: 'ERROR', error: `HTTP ${res.status}` };
+    }
+    const docJson = (await res.json()) as { fields?: FirestoreFieldMap };
+    const fields = docJson.fields;
+    if (!fields) {
+      return { status: 'NOT_FOUND' };
+    }
 
-  return {
-    role: fields.role?.stringValue ?? '',
-    companyId: fields.companyId?.stringValue ?? null,
-    active: Boolean(fields.active?.booleanValue),
-    accessDeleted: Boolean(fields.accessDeleted?.booleanValue),
-    authMode: fields.authMode?.stringValue ?? null,
-    revokedAtIso: fields.revokedAtIso?.stringValue ?? null,
-  };
+    return {
+      status: 'OK',
+      data: {
+        role: fields.role?.stringValue ?? '',
+        companyId: fields.companyId?.stringValue ?? null,
+        active: Boolean(fields.active?.booleanValue),
+        accessDeleted: Boolean(fields.accessDeleted?.booleanValue),
+        authMode: fields.authMode?.stringValue ?? null,
+        revokedAtIso: fields.revokedAtIso?.stringValue ?? null,
+      },
+    };
+  } catch (err) {
+    return {
+      status: 'ERROR',
+      error: err instanceof Error ? err.message : 'PROFILE_FETCH_FAILED',
+    };
+  }
 }
 
 async function fetchCompanyPushConfigRest(
   companyId: string,
-  userIdToken: string
+  userIdToken: string,
+  fetchImpl: typeof fetch = fetch
 ): Promise<{
   name: string;
   status: string;
   pushRemindersEnabled: boolean;
   reminderGraceMinutes: number;
 } | null> {
-  const res = await fetch(`${getFirestoreBaseUrl()}/companies/${encodeURIComponent(companyId)}`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${userIdToken}` },
-  });
+  const res = await fetchWithTimeout(
+    fetchImpl,
+    `${getFirestoreBaseUrl()}/companies/${encodeURIComponent(companyId)}`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${userIdToken}` },
+    }
+  );
   if (!res.ok) return null;
   const docJson = (await res.json()) as { fields?: FirestoreFieldMap };
   const fields = docJson.fields;
@@ -2439,12 +2851,17 @@ async function fetchCompanyPushConfigRest(
 async function fetchScheduleRest(
   scheduleId: string,
   expectedCompanyId: string,
-  userIdToken: string
+  userIdToken: string,
+  fetchImpl: typeof fetch = fetch
 ): Promise<StoredScheduleDoc | null> {
-  const res = await fetch(`${getFirestoreBaseUrl()}/schedules/${encodeURIComponent(scheduleId)}`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${userIdToken}` },
-  });
+  const res = await fetchWithTimeout(
+    fetchImpl,
+    `${getFirestoreBaseUrl()}/schedules/${encodeURIComponent(scheduleId)}`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${userIdToken}` },
+    }
+  );
   if (!res.ok) return null;
   const docJson = (await res.json()) as { fields?: FirestoreFieldMap };
   const fields = docJson.fields;
@@ -2746,33 +3163,13 @@ async function runTrackedReminderSweep(): Promise<void> {
   }
 }
 
-setInterval(() => {
-  if (!PUSH_REMINDERS_FEATURE_ENABLED) return;
-  void runTrackedReminderSweep();
-}, 60_000);
-
-app.get(
-  '/api/push/vapid-public-key',
-  requireFirebaseAuth,
-  (_req: AuthenticatedRequest, res: Response) => {
-    if (!vapidConfig.configured || !VAPID_PUBLIC_KEY) {
-      res.status(503).json({
-        error:
-          vapidConfig.errorMessage ??
-          'Serviço Web Push indisponível: chaves VAPID não configuradas no servidor.',
-        configured: false,
-      });
-      return;
-    }
-
-    res.json({
-      publicKey: VAPID_PUBLIC_KEY,
-      configured: true,
-      keySource: vapidConfig.keySource,
-      subject: vapidConfig.subject,
-    });
-  }
-);
+if (process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test') {
+  const pushSweepTimer = setInterval(() => {
+    if (!PUSH_REMINDERS_FEATURE_ENABLED) return;
+    void runTrackedReminderSweep();
+  }, 60_000);
+  pushSweepTimer.unref?.();
+}
 
 const pushCompanySchema = z.object({
   companyId: z
@@ -2782,43 +3179,89 @@ const pushCompanySchema = z.object({
     .regex(/^[a-zA-Z0-9_\-]+$/),
 });
 
-app.post(
-  '/api/push/test',
-  requireFirebaseAuth,
-  async (req: AuthenticatedRequest, res: Response) => {
-    if (!vapidConfig.configured || !VAPID_PUBLIC_KEY) {
-      res.status(503).json({
-        error:
-          vapidConfig.errorMessage ??
-          'Serviço Web Push indisponível: chaves VAPID não configuradas no servidor.',
+const dispatchCompanyRemindersSchema = z.object({
+  companyId: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/),
+  dryRun: z.boolean().optional(),
+  targetEmployeeUid: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/)
+    .optional(),
+  reminderType: z.enum(['ENTRADA', 'SAIDA']).optional(),
+});
+
+function mountPushRoutes(
+  targetApp: express.Express,
+  requireFirebaseAuth: express.RequestHandler,
+  runtime: ServerRuntimeContext
+): void {
+  targetApp.get(
+    '/api/push/vapid-public-key',
+    requireFirebaseAuth,
+    (_req: AuthenticatedRequest, res: Response) => {
+      if (!vapidConfig.configured || !VAPID_PUBLIC_KEY) {
+        res.status(503).json({
+          error:
+            vapidConfig.errorMessage ??
+            'Serviço Web Push indisponível: chaves VAPID não configuradas no servidor.',
+          configured: false,
+        });
+        return;
+      }
+
+      res.json({
+        publicKey: VAPID_PUBLIC_KEY,
+        configured: true,
+        keySource: vapidConfig.keySource,
+        subject: vapidConfig.subject,
       });
-      return;
     }
+  );
 
-    const parsed = pushCompanySchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Identificador de empresa inválido.' });
-      return;
-    }
+  targetApp.post(
+    '/api/push/test',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      if (!vapidConfig.configured || !VAPID_PUBLIC_KEY) {
+        res.status(503).json({
+          error:
+            vapidConfig.errorMessage ??
+            'Serviço Web Push indisponível: chaves VAPID não configuradas no servidor.',
+        });
+        return;
+      }
 
-    const decoded = req.decodedToken!;
-    const [callerProfile, companyInfo] = await Promise.all([
-      req.callerProfile
-        ? Promise.resolve(req.callerProfile)
-        : fetchUserProfileRest(decoded.uid, req.rawToken!),
-      fetchCompanyPushConfigRest(parsed.data.companyId, req.rawToken!),
-    ]);
+      const parsed = pushCompanySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Identificador de empresa inválido.' });
+        return;
+      }
 
-    const tenantDecision = evaluateTenantEndpointAccess({
-      callerProfile: callerProfile ? { uid: decoded.uid, ...callerProfile } : null,
-      targetCompanyId: parsed.data.companyId,
-      company: companyInfo ? { id: parsed.data.companyId, status: companyInfo.status } : null,
-      requirement: 'ANY_ACTIVE_MEMBER',
-    });
-    if (!tenantDecision.allowed) {
-      res.status(tenantDecision.statusCode).json({ error: tenantDecision.error });
-      return;
-    }
+      const decoded = req.decodedToken!;
+      const [callerProfile, companyInfo] = await Promise.all([
+        req.callerProfile
+          ? Promise.resolve(req.callerProfile)
+          : fetchUserProfileRest(decoded.uid, req.rawToken!, runtime.fetchImpl).then((r) =>
+              r.status === 'OK' ? r.data : null
+            ),
+        fetchCompanyPushConfigRest(parsed.data.companyId, req.rawToken!, runtime.fetchImpl),
+      ]);
+
+      const tenantDecision = evaluateTenantEndpointAccess({
+        callerProfile: callerProfile ? { uid: decoded.uid, ...callerProfile } : null,
+        targetCompanyId: parsed.data.companyId,
+        company: companyInfo ? { id: parsed.data.companyId, status: companyInfo.status } : null,
+        requirement: 'ANY_ACTIVE_MEMBER',
+      });
+      if (!tenantDecision.allowed) {
+        res.status(tenantDecision.statusCode).json({ error: tenantDecision.error });
+        return;
+      }
 
     const subDocs = await runFirestoreQueryRest(
       {
@@ -2832,7 +3275,8 @@ app.post(
         },
         limit: 20,
       },
-      req.rawToken!
+      req.rawToken!,
+      runtime.fetchImpl
     );
 
     const subscriptions = subDocs
@@ -2884,13 +3328,13 @@ app.post(
       sentSubDocIds,
       expiredSubDocIds,
     });
-  }
-);
+    }
+  );
 
-app.post(
-  '/api/push/sync-reminder-state',
-  requireFirebaseAuth,
-  async (req: AuthenticatedRequest, res: Response) => {
+  targetApp.post(
+    '/api/push/sync-reminder-state',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
     if (!PUSH_REMINDERS_FEATURE_ENABLED) {
       res.json({
         enabled: false,
@@ -2924,7 +3368,7 @@ app.post(
     const lisbonCtx = getLisbonDateContext();
 
     const [companyInfo, empDocs, entryDocs, subDocs] = await Promise.all([
-      fetchCompanyPushConfigRest(companyId, req.rawToken!),
+      fetchCompanyPushConfigRest(companyId, req.rawToken!, runtime.fetchImpl),
       runFirestoreQueryRest(
         {
           from: [{ collectionId: 'employees' }],
@@ -2937,7 +3381,8 @@ app.post(
           },
           limit: 5,
         },
-        req.rawToken!
+        req.rawToken!,
+        runtime.fetchImpl
       ),
       runFirestoreQueryRest(
         {
@@ -2951,7 +3396,8 @@ app.post(
           },
           limit: 100,
         },
-        req.rawToken!
+        req.rawToken!,
+        runtime.fetchImpl
       ),
       runFirestoreQueryRest(
         {
@@ -2965,7 +3411,8 @@ app.post(
           },
           limit: 20,
         },
-        req.rawToken!
+        req.rawToken!,
+        runtime.fetchImpl
       ),
     ]);
 
@@ -2982,7 +3429,7 @@ app.post(
 
     const schedule =
       scheduleId && employeeStatus === 'ATIVO'
-        ? await fetchScheduleRest(scheduleId, companyId, req.rawToken!)
+        ? await fetchScheduleRest(scheduleId, companyId, req.rawToken!, runtime.fetchImpl)
         : null;
 
     let hasEntradaToday = false;
@@ -3081,124 +3528,119 @@ app.post(
       subscriptionCount: activeMatchingSubs.length,
       staleSubscriptionCount: subscriptions.length - activeMatchingSubs.length,
     });
-  }
-);
-
-const dispatchCompanyRemindersSchema = z.object({
-  companyId: z
-    .string()
-    .min(1)
-    .max(128)
-    .regex(/^[a-zA-Z0-9_\-]+$/),
-  dryRun: z.boolean().optional(),
-  targetEmployeeUid: z
-    .string()
-    .min(1)
-    .max(128)
-    .regex(/^[a-zA-Z0-9_\-]+$/)
-    .optional(),
-  reminderType: z.enum(['ENTRADA', 'SAIDA']).optional(),
-});
-
-app.post(
-  '/api/push/dispatch-company-reminders',
-  requireFirebaseAuth,
-  async (req: AuthenticatedRequest, res: Response) => {
-    if (!PUSH_REMINDERS_FEATURE_ENABLED) {
-      res.json({
-        companyPushEnabled: false,
-        disabled: true,
-        vapidConfigured: false,
-        activeDeviceCount: 0,
-        graceMinutes: 15,
-        lisbonTimeHHMM: getLisbonDateContext().timeHHMM,
-        lisbonDatePT: getLisbonDateContext().dateDisplayPT,
-        items: [],
-        employeesNotified: 0,
-        sentCount: 0,
-        failedCount: 0,
-        notifiedSubDocIds: [],
-        expiredSubDocIds: [],
-      });
-      return;
     }
+  );
 
-    const parsed = dispatchCompanyRemindersSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Parâmetros de envio de lembretes inválidos.' });
-      return;
-    }
+  targetApp.post(
+    '/api/push/dispatch-company-reminders',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      if (!PUSH_REMINDERS_FEATURE_ENABLED) {
+        res.json({
+          companyPushEnabled: false,
+          disabled: true,
+          vapidConfigured: false,
+          activeDeviceCount: 0,
+          graceMinutes: 15,
+          lisbonTimeHHMM: getLisbonDateContext().timeHHMM,
+          lisbonDatePT: getLisbonDateContext().dateDisplayPT,
+          items: [],
+          employeesNotified: 0,
+          sentCount: 0,
+          failedCount: 0,
+          notifiedSubDocIds: [],
+          expiredSubDocIds: [],
+        });
+        return;
+      }
 
-    const decoded = req.decodedToken!;
-    const { companyId, dryRun = false, targetEmployeeUid, reminderType } = parsed.data;
+      const parsed = dispatchCompanyRemindersSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Parâmetros de envio de lembretes inválidos.' });
+        return;
+      }
 
-    const callerProfile =
-      req.callerProfile ?? (await fetchUserProfileRest(decoded.uid, req.rawToken!));
-    const isSuperadminCaller = callerProfile?.active && callerProfile.role === 'SUPERADMIN';
-    const isCompanyAdminCaller =
-      callerProfile?.active &&
-      callerProfile.role === 'ADMINISTRADOR' &&
-      callerProfile.companyId === companyId;
+      const decoded = req.decodedToken!;
+      const { companyId, dryRun = false, targetEmployeeUid, reminderType } = parsed.data;
 
-    if (!isSuperadminCaller && !isCompanyAdminCaller) {
-      res.status(403).json({
-        error:
-          'Apenas administradores ativos da empresa ou superadministradores podem gerir lembretes Push.',
-      });
-      return;
-    }
+      const callerProfile = req.callerProfile
+        ? req.callerProfile
+        : await fetchUserProfileRest(decoded.uid, req.rawToken!, runtime.fetchImpl).then((r) =>
+            r.status === 'OK' ? r.data : null
+          );
+      const isSuperadminCaller = callerProfile?.active && callerProfile.role === 'SUPERADMIN';
+      const isCompanyAdminCaller =
+        callerProfile?.active &&
+        callerProfile.role === 'ADMINISTRADOR' &&
+        callerProfile.companyId === companyId;
 
-    if (!dryRun && (!vapidConfig.configured || !VAPID_PUBLIC_KEY)) {
-      res.status(503).json({
-        error:
-          vapidConfig.errorMessage ??
-          'Serviço Web Push indisponível: chaves VAPID não configuradas no servidor.',
-      });
-      return;
-    }
+      if (!isSuperadminCaller && !isCompanyAdminCaller) {
+        res.status(403).json({
+          error:
+            'Apenas administradores ativos da empresa ou superadministradores podem gerir lembretes Push.',
+        });
+        return;
+      }
 
-    const companyInfo = await fetchCompanyPushConfigRest(companyId, req.rawToken!);
-    if (!companyInfo || companyInfo.status === 'SUSPENSA') {
-      res.status(403).json({ error: 'Empresa indisponível ou suspensa.' });
-      return;
-    }
+      if (!dryRun && (!vapidConfig.configured || !VAPID_PUBLIC_KEY)) {
+        res.status(503).json({
+          error:
+            vapidConfig.errorMessage ??
+            'Serviço Web Push indisponível: chaves VAPID não configuradas no servidor.',
+        });
+        return;
+      }
 
-    const lisbonCtx = getLisbonDateContext();
+      const companyInfo = await fetchCompanyPushConfigRest(
+        companyId,
+        req.rawToken!,
+        runtime.fetchImpl
+      );
+      if (!companyInfo || companyInfo.status === 'SUSPENSA') {
+        res.status(403).json({ error: 'Empresa indisponível ou suspensa.' });
+        return;
+      }
 
-    const scopeFilter = isSuperadminCaller
-      ? {
-          fieldFilter: {
-            field: { fieldPath: 'companyId' },
-            op: 'EQUAL',
-            value: { stringValue: companyId },
-          },
-        }
-      : {
-          fieldFilter: {
-            field: { fieldPath: 'adminUids' },
-            op: 'ARRAY_CONTAINS',
-            value: { stringValue: decoded.uid },
-          },
-        };
+      const lisbonCtx = getLisbonDateContext();
 
-    const [empDocs, schedDocs, entryDocs, subDocs] = await Promise.all([
-      runFirestoreQueryRest(
-        { from: [{ collectionId: 'employees' }], where: scopeFilter, limit: 300 },
-        req.rawToken!
-      ),
-      runFirestoreQueryRest(
-        { from: [{ collectionId: 'schedules' }], where: scopeFilter, limit: 100 },
-        req.rawToken!
-      ),
-      runFirestoreQueryRest(
-        { from: [{ collectionId: 'timeEntries' }], where: scopeFilter, limit: 1000 },
-        req.rawToken!
-      ),
-      runFirestoreQueryRest(
-        { from: [{ collectionId: 'pushSubscriptions' }], where: scopeFilter, limit: 500 },
-        req.rawToken!
-      ),
-    ]);
+      const scopeFilter = isSuperadminCaller
+        ? {
+            fieldFilter: {
+              field: { fieldPath: 'companyId' },
+              op: 'EQUAL',
+              value: { stringValue: companyId },
+            },
+          }
+        : {
+            fieldFilter: {
+              field: { fieldPath: 'adminUids' },
+              op: 'ARRAY_CONTAINS',
+              value: { stringValue: decoded.uid },
+            },
+          };
+
+      const [empDocs, schedDocs, entryDocs, subDocs] = await Promise.all([
+        runFirestoreQueryRest(
+          { from: [{ collectionId: 'employees' }], where: scopeFilter, limit: 300 },
+          req.rawToken!,
+          runtime.fetchImpl
+        ),
+        runFirestoreQueryRest(
+          { from: [{ collectionId: 'schedules' }], where: scopeFilter, limit: 100 },
+          req.rawToken!,
+          runtime.fetchImpl
+        ),
+        runFirestoreQueryRest(
+          { from: [{ collectionId: 'timeEntries' }], where: scopeFilter, limit: 1000 },
+          req.rawToken!,
+          runtime.fetchImpl
+        ),
+        runFirestoreQueryRest(
+          { from: [{ collectionId: 'pushSubscriptions' }], where: scopeFilter, limit: 500 },
+          req.rawToken!,
+          runtime.fetchImpl
+        ),
+      ]);
 
     const schedulesById = new Map<string, StoredScheduleDoc>();
     for (const sDoc of schedDocs) {
@@ -3431,19 +3873,25 @@ app.post(
       notifiedSubDocIds,
       expiredSubDocIds,
     });
-  }
-);
+    }
+  );
+}
 
 // --- Motor de Cálculo de Jornada de Trabalho (Validação Server-Side sobre Registos Imutáveis) ---
 
 async function fetchCompanyCalculationConfigRest(
   companyId: string,
-  userIdToken: string
+  userIdToken: string,
+  fetchImpl: typeof fetch = fetch
 ): Promise<(WorkdayCompanyInput & { status: string; adminUids: string[] }) | null> {
-  const res = await fetch(`${getFirestoreBaseUrl()}/companies/${encodeURIComponent(companyId)}`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${userIdToken}` },
-  });
+  const res = await fetchWithTimeout(
+    fetchImpl,
+    `${getFirestoreBaseUrl()}/companies/${encodeURIComponent(companyId)}`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${userIdToken}` },
+    }
+  );
   if (!res.ok) return null;
   const docJson = (await res.json()) as { fields?: FirestoreFieldMap };
   const fields = docJson.fields;
@@ -3689,6 +4137,7 @@ async function computeAuthoritativeWorkdayReport(params: {
   filterEmployeeUid?: string | null;
   filterWorkplaceId?: string | null;
   userIdToken: string;
+  fetchImpl?: typeof fetch;
 }): Promise<MonthlyReportData> {
   const {
     companyId,
@@ -3698,9 +4147,10 @@ async function computeAuthoritativeWorkdayReport(params: {
     filterEmployeeUid = null,
     filterWorkplaceId = null,
     userIdToken,
+    fetchImpl = fetch,
   } = params;
 
-  const companyConfig = await fetchCompanyCalculationConfigRest(companyId, userIdToken);
+  const companyConfig = await fetchCompanyCalculationConfigRest(companyId, userIdToken, fetchImpl);
   if (!companyConfig) {
     throw new Error('Empresa não encontrada ou sem permissão de acesso.');
   }
@@ -3728,7 +4178,8 @@ async function computeAuthoritativeWorkdayReport(params: {
           },
           limit: 2000,
         },
-        userIdToken
+        userIdToken,
+        fetchImpl
       ),
       runFirestoreQueryRest(
         {
@@ -3742,7 +4193,8 @@ async function computeAuthoritativeWorkdayReport(params: {
           },
           limit: 20,
         },
-        userIdToken
+        userIdToken,
+        fetchImpl
       ),
       runFirestoreQueryRest(
         {
@@ -3756,7 +4208,8 @@ async function computeAuthoritativeWorkdayReport(params: {
           },
           limit: 200,
         },
-        userIdToken
+        userIdToken,
+        fetchImpl
       ),
     ]);
 
@@ -3772,7 +4225,8 @@ async function computeAuthoritativeWorkdayReport(params: {
 
     const emp = employees[0];
     if (emp?.scheduleId) {
-      const res = await fetch(
+      const res = await fetchWithTimeout(
+        fetchImpl,
         `${getFirestoreBaseUrl()}/schedules/${encodeURIComponent(emp.scheduleId)}`,
         { method: 'GET', headers: { Authorization: `Bearer ${userIdToken}` } }
       );
@@ -3797,7 +4251,8 @@ async function computeAuthoritativeWorkdayReport(params: {
     if (wpIdsToFetch.length > 0) {
       await Promise.all(
         wpIdsToFetch.map(async (wid) => {
-          const res = await fetch(
+          const res = await fetchWithTimeout(
+            fetchImpl,
             `${getFirestoreBaseUrl()}/workplaces/${encodeURIComponent(wid)}`,
             {
               method: 'GET',
@@ -3833,7 +4288,8 @@ async function computeAuthoritativeWorkdayReport(params: {
           },
           limit,
         },
-        userIdToken
+        userIdToken,
+        fetchImpl
       );
 
     const [entryDocs, empDocs, schedDocs, wpDocs, rateDocs] = await Promise.all([
@@ -3884,10 +4340,14 @@ async function computeAuthoritativeWorkdayReport(params: {
     if (missingSchedIds.length > 0 || missingWpIds.length > 0) {
       await Promise.all([
         ...missingSchedIds.map(async (sid) => {
-          const res = await fetch(`${getFirestoreBaseUrl()}/schedules/${encodeURIComponent(sid)}`, {
-            method: 'GET',
-            headers: { Authorization: `Bearer ${userIdToken}` },
-          });
+          const res = await fetchWithTimeout(
+            fetchImpl,
+            `${getFirestoreBaseUrl()}/schedules/${encodeURIComponent(sid)}`,
+            {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${userIdToken}` },
+            }
+          );
           if (!res.ok) return;
           const docJson = (await res.json()) as { name?: string; fields?: FirestoreFieldMap };
           if (docJson.name && docJson.fields) {
@@ -3896,7 +4356,8 @@ async function computeAuthoritativeWorkdayReport(params: {
           }
         }),
         ...missingWpIds.map(async (wid) => {
-          const res = await fetch(
+          const res = await fetchWithTimeout(
+            fetchImpl,
             `${getFirestoreBaseUrl()}/workplaces/${encodeURIComponent(wid)}`,
             {
               method: 'GET',
@@ -3974,242 +4435,296 @@ const calculateWorkdaySchema = z.object({
     .optional(),
 });
 
-app.post(
-  '/api/workday/calculate',
-  requireFirebaseAuth,
-  async (req: AuthenticatedRequest, res: Response) => {
-    const parsed = calculateWorkdaySchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Parâmetros de cálculo de jornada inválidos.' });
-      return;
-    }
-
-    const normalizedPeriod = normalizePeriodToMMYYYY(parsed.data.period);
-    if (!normalizedPeriod) {
-      res.status(400).json({ error: 'Período inválido. Utilize o formato MM/AAAA ou AAAA-MM.' });
-      return;
-    }
-
-    const decoded = req.decodedToken!;
-    const callerProfile =
-      req.callerProfile ?? (await fetchUserProfileRest(decoded.uid, req.rawToken!));
-    if (!callerProfile || !callerProfile.active || callerProfile.accessDeleted) {
-      res.status(403).json({ error: 'Conta sem perfil ativo autorizado.' });
-      return;
-    }
-
-    const isSuperadmin = callerProfile.role === 'SUPERADMIN';
-    const isCompanyAdmin =
-      callerProfile.role === 'ADMINISTRADOR' && callerProfile.companyId === parsed.data.companyId;
-    const isCompanyEmployee =
-      callerProfile.role === 'FUNCIONARIO' && callerProfile.companyId === parsed.data.companyId;
-
-    if (!isSuperadmin && !isCompanyAdmin && !isCompanyEmployee) {
-      res.status(403).json({ error: 'Sem permissão para calcular jornadas desta empresa.' });
-      return;
-    }
-
-    let effectiveEmployeeUid = parsed.data.employeeUid ?? null;
-    if (isCompanyEmployee) {
-      if (effectiveEmployeeUid && effectiveEmployeeUid !== decoded.uid) {
-        res
-          .status(403)
-          .json({ error: 'Colaboradores só podem consultar o próprio apuramento de horas.' });
-        return;
-      }
-      effectiveEmployeeUid = decoded.uid;
-    }
-
-    try {
-      const report = await computeAuthoritativeWorkdayReport({
-        companyId: parsed.data.companyId,
-        periodInput: normalizedPeriod.periodLabel,
-        callerUid: decoded.uid,
-        callerRole: callerProfile.role,
-        filterEmployeeUid: effectiveEmployeeUid,
-        filterWorkplaceId: parsed.data.workplaceId ?? null,
-        userIdToken: req.rawToken!,
-      });
-
-      res.json(report);
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Erro ao processar motor de cálculo de jornada.';
-      res.status(400).json({ error: msg });
-    }
-  }
-);
-
-const prepareTimesheetSnapshotSchema = z.object({
-  companyId: z
-    .string()
-    .min(1)
-    .max(128)
-    .regex(/^[a-zA-Z0-9_\-]+$/),
-  period: z.string().min(4).max(20),
-  employeeUid: z
-    .string()
-    .min(1)
-    .max(128)
-    .regex(/^[a-zA-Z0-9_\-]+$/),
-  targetStatus: z.enum(['ABERTO', 'FECHADO']).default('FECHADO'),
-});
-
-app.post(
-  '/api/timesheets/prepare-snapshot',
-  requireFirebaseAuth,
-  async (req: AuthenticatedRequest, res: Response) => {
-    const parsed = prepareTimesheetSnapshotSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Dados de espelho de ponto inválidos.' });
-      return;
-    }
-
-    const normalizedPeriod = normalizePeriodToMMYYYY(parsed.data.period);
-    if (!normalizedPeriod) {
-      res.status(400).json({ error: 'Período mensal inválido.' });
-      return;
-    }
-
-    const decoded = req.decodedToken!;
-    const callerProfile =
-      req.callerProfile ?? (await fetchUserProfileRest(decoded.uid, req.rawToken!));
-    const isSuperadmin =
-      callerProfile?.active && !callerProfile.accessDeleted && callerProfile.role === 'SUPERADMIN';
-    const isCompanyAdmin =
-      callerProfile?.active &&
-      !callerProfile.accessDeleted &&
-      callerProfile.role === 'ADMINISTRADOR' &&
-      callerProfile.companyId === parsed.data.companyId;
-
-    if (!isSuperadmin && !isCompanyAdmin) {
-      res.status(403).json({
-        error:
-          'Apenas administradores ativos da empresa ou superadministradores podem fechar espelhos de ponto.',
-      });
-      return;
-    }
-
-    try {
-      const report = await computeAuthoritativeWorkdayReport({
-        companyId: parsed.data.companyId,
-        periodInput: normalizedPeriod.periodLabel,
-        callerUid: decoded.uid,
-        callerRole: callerProfile.role,
-        filterEmployeeUid: parsed.data.employeeUid,
-        userIdToken: req.rawToken!,
-      });
-
-      const empSummary = report.employeeSummaries.find(
-        (item) => item.employeeUid === parsed.data.employeeUid
-      );
-
-      if (!empSummary) {
-        res
-          .status(404)
-          .json({ error: 'Colaborador não encontrado ou sem vínculo ativo nesta empresa.' });
+function mountWorkdayAndReportRoutes(
+  targetApp: express.Express,
+  requireFirebaseAuth: express.RequestHandler,
+  runtime: ServerRuntimeContext
+): void {
+  targetApp.post(
+    '/api/workday/calculate',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const parsed = calculateWorkdaySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Parâmetros de cálculo de jornada inválidos.' });
         return;
       }
 
-      const timesheetId = `ts_${crypto
-        .createHash('sha256')
-        .update(
-          `${parsed.data.companyId}:${parsed.data.employeeUid}:${normalizedPeriod.periodLabel}`
-        )
-        .digest('hex')
-        .slice(0, 32)}`;
+      const normalizedPeriod = normalizePeriodToMMYYYY(parsed.data.period);
+      if (!normalizedPeriod) {
+        res.status(400).json({ error: 'Período inválido. Utilize o formato MM/AAAA ou AAAA-MM.' });
+        return;
+      }
 
-      const integrityValid =
-        empSummary.integrityMismatchCount === 0 && empSummary.incompleteDaysCount === 0;
+      const decoded = req.decodedToken!;
+      const callerProfile = req.callerProfile
+        ? req.callerProfile
+        : await fetchUserProfileRest(decoded.uid, req.rawToken!, runtime.fetchImpl).then((r) =>
+            r.status === 'OK' ? r.data : null
+          );
+      if (!callerProfile || !callerProfile.active || callerProfile.accessDeleted) {
+        res.status(403).json({ error: 'Conta sem perfil ativo autorizado.' });
+        return;
+      }
 
+      const isSuperadmin = callerProfile.role === 'SUPERADMIN';
+      const isCompanyAdmin =
+        callerProfile.role === 'ADMINISTRADOR' && callerProfile.companyId === parsed.data.companyId;
+      const isCompanyEmployee =
+        callerProfile.role === 'FUNCIONARIO' && callerProfile.companyId === parsed.data.companyId;
+
+      if (!isSuperadmin && !isCompanyAdmin && !isCompanyEmployee) {
+        res.status(403).json({ error: 'Sem permissão para calcular jornadas desta empresa.' });
+        return;
+      }
+
+      let effectiveEmployeeUid = parsed.data.employeeUid ?? null;
+      if (isCompanyEmployee) {
+        if (effectiveEmployeeUid && effectiveEmployeeUid !== decoded.uid) {
+          res
+            .status(403)
+            .json({ error: 'Colaboradores só podem consultar o próprio apuramento de horas.' });
+          return;
+        }
+        effectiveEmployeeUid = decoded.uid;
+      }
+
+      try {
+        const report = await computeAuthoritativeWorkdayReport({
+          companyId: parsed.data.companyId,
+          periodInput: normalizedPeriod.periodLabel,
+          callerUid: decoded.uid,
+          callerRole: callerProfile.role,
+          filterEmployeeUid: effectiveEmployeeUid,
+          filterWorkplaceId: parsed.data.workplaceId ?? null,
+          userIdToken: req.rawToken!,
+          fetchImpl: runtime.fetchImpl,
+        });
+
+        res.json(report);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Erro ao processar motor de cálculo de jornada.';
+        res.status(400).json({ error: msg });
+      }
+    }
+  );
+
+  targetApp.post(
+    '/api/timesheets/prepare-snapshot',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const parsed = prepareTimesheetSnapshotSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Dados de espelho de ponto inválidos.' });
+        return;
+      }
+
+      const normalizedPeriod = normalizePeriodToMMYYYY(parsed.data.period);
+      if (!normalizedPeriod) {
+        res.status(400).json({ error: 'Período mensal inválido.' });
+        return;
+      }
+
+      const decoded = req.decodedToken!;
+      const callerProfile = req.callerProfile
+        ? req.callerProfile
+        : await fetchUserProfileRest(decoded.uid, req.rawToken!, runtime.fetchImpl).then((r) =>
+            r.status === 'OK' ? r.data : null
+          );
+      const isSuperadmin =
+        callerProfile?.active && !callerProfile.accessDeleted && callerProfile.role === 'SUPERADMIN';
+      const isCompanyAdmin =
+        callerProfile?.active &&
+        !callerProfile.accessDeleted &&
+        callerProfile.role === 'ADMINISTRADOR' &&
+        callerProfile.companyId === parsed.data.companyId;
+
+      if (!callerProfile || (!isSuperadmin && !isCompanyAdmin)) {
+        res.status(403).json({
+          error:
+            'Apenas administradores ativos da empresa ou superadministradores podem fechar espelhos de ponto.',
+        });
+        return;
+      }
+
+      try {
+        const report = await computeAuthoritativeWorkdayReport({
+          companyId: parsed.data.companyId,
+          periodInput: normalizedPeriod.periodLabel,
+          callerUid: decoded.uid,
+          callerRole: callerProfile.role,
+          filterEmployeeUid: parsed.data.employeeUid,
+          userIdToken: req.rawToken!,
+          fetchImpl: runtime.fetchImpl,
+        });
+
+        const empSummary = report.employeeSummaries.find(
+          (item) => item.employeeUid === parsed.data.employeeUid
+        );
+
+        if (!empSummary) {
+          res
+            .status(404)
+            .json({ error: 'Colaborador não encontrado ou sem vínculo ativo nesta empresa.' });
+          return;
+        }
+
+        const timesheetId = `ts_${crypto
+          .createHash('sha256')
+          .update(
+            `${parsed.data.companyId}:${parsed.data.employeeUid}:${normalizedPeriod.periodLabel}`
+          )
+          .digest('hex')
+          .slice(0, 32)}`;
+
+        const integrityValid =
+          empSummary.integrityMismatchCount === 0 && empSummary.incompleteDaysCount === 0;
+
+        res.json({
+          timesheetId,
+          companyId: parsed.data.companyId,
+          employeeUid: empSummary.employeeUid,
+          employeeName: empSummary.employeeName,
+          periodLabel: normalizedPeriod.periodLabel,
+          status: parsed.data.targetStatus,
+          daysWorked: empSummary.daysWorked,
+          normalMinutes: empSummary.normalMinutes,
+          overtimeMinutes: empSummary.overtimeMinutes,
+          pausedMinutes: empSummary.pausedMinutes,
+          totalWorkedMinutes: empSummary.totalMinutes,
+          expectedMinutes: empSummary.expectedMinutes,
+          normalHourlyRateEur: empSummary.currentNormalHourlyRateEur ?? report.normalHourlyRateEur,
+          overtimeHourlyRateEur:
+            empSummary.currentOvertimeHourlyRateEur ?? report.overtimeHourlyRateEur,
+          normalPayEur: empSummary.normalPayEur,
+          overtimePayEur: empSummary.overtimePayEur,
+          totalPayEur: empSummary.totalPayEur,
+          incompleteDaysCount: empSummary.incompleteDaysCount,
+          verifiedEntriesCount: empSummary.verifiedEntriesCount,
+          totalEntriesCount: empSummary.totalEntriesCount,
+          integrityValid,
+          calculationHash: report.validation.calculationHash ?? '',
+          calculatedAtIso: report.validation.calculatedAtIso,
+          calculatedByUid: decoded.uid,
+          workplaceBreakdowns: empSummary.workplaceBreakdowns,
+          dailyBreakdowns: report.dailyBreakdowns,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao consolidar espelho de ponto.';
+        res.status(400).json({ error: msg });
+      }
+    }
+  );
+
+  // Prepara metadados de relatório PDF validados para o período solicitado
+  targetApp.post(
+    '/api/reports/blueprint',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const parsed = prepareReportSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Parâmetros de relatório inválidos.' });
+        return;
+      }
+
+      const decoded = req.decodedToken!;
+      const [callerProfile, companyInfo] = await Promise.all([
+        req.callerProfile
+          ? Promise.resolve(req.callerProfile)
+          : fetchUserProfileRest(decoded.uid, req.rawToken!, runtime.fetchImpl).then((r) =>
+              r.status === 'OK' ? r.data : null
+            ),
+        fetchCompanyPushConfigRest(parsed.data.companyId, req.rawToken!, runtime.fetchImpl),
+      ]);
+
+      const tenantDecision = evaluateTenantEndpointAccess({
+        callerProfile: callerProfile ? { uid: decoded.uid, ...callerProfile } : null,
+        targetCompanyId: parsed.data.companyId,
+        company: companyInfo ? { id: parsed.data.companyId, status: companyInfo.status } : null,
+        requirement: 'ADMIN_OR_SUPERADMIN',
+      });
+      if (!tenantDecision.allowed) {
+        res.status(tenantDecision.statusCode).json({ error: tenantDecision.error });
+        return;
+      }
+
+      const normalizedPeriod = normalizePeriodToMMYYYY(parsed.data.periodLabel);
       res.json({
-        timesheetId,
         companyId: parsed.data.companyId,
-        employeeUid: empSummary.employeeUid,
-        employeeName: empSummary.employeeName,
-        periodLabel: normalizedPeriod.periodLabel,
-        status: parsed.data.targetStatus,
-        daysWorked: empSummary.daysWorked,
-        normalMinutes: empSummary.normalMinutes,
-        overtimeMinutes: empSummary.overtimeMinutes,
-        pausedMinutes: empSummary.pausedMinutes,
-        totalWorkedMinutes: empSummary.totalMinutes,
-        expectedMinutes: empSummary.expectedMinutes,
-        normalHourlyRateEur: empSummary.currentNormalHourlyRateEur ?? report.normalHourlyRateEur,
-        overtimeHourlyRateEur:
-          empSummary.currentOvertimeHourlyRateEur ?? report.overtimeHourlyRateEur,
-        normalPayEur: empSummary.normalPayEur,
-        overtimePayEur: empSummary.overtimePayEur,
-        totalPayEur: empSummary.totalPayEur,
-        incompleteDaysCount: empSummary.incompleteDaysCount,
-        verifiedEntriesCount: empSummary.verifiedEntriesCount,
-        totalEntriesCount: empSummary.totalEntriesCount,
-        integrityValid,
-        calculationHash: report.validation.calculationHash ?? '',
-        calculatedAtIso: report.validation.calculatedAtIso,
-        calculatedByUid: decoded.uid,
-        workplaceBreakdowns: empSummary.workplaceBreakdowns,
-        dailyBreakdowns: report.dailyBreakdowns,
+        title: parsed.data.title.trim(),
+        periodLabel: normalizedPeriod?.periodLabel ?? parsed.data.periodLabel.trim(),
+        format: 'PDF',
+        status: 'GERADO',
+        requestedByUid: decoded.uid,
+        generatedAtIso: new Date().toISOString(),
       });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Erro ao consolidar espelho de ponto.';
-      res.status(400).json({ error: msg });
     }
-  }
-);
+  );
+}
 
-const prepareReportSchema = z.object({
-  companyId: z
-    .string()
-    .min(1)
-    .max(128)
-    .regex(/^[a-zA-Z0-9_\-]+$/),
-  title: z.string().min(3).max(140),
-  periodLabel: z.string().min(4).max(40),
-});
+function mountApiFallbackHandlers(targetApp: express.Express): void {
+  // Garante que qualquer rota /api/* desconhecida ou erro JSON devolva sempre JSON (nunca HTML do SPA)
+  targetApp.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({
+      error: 'Endpoint de API não encontrado.',
+      code: 'API_ROUTE_NOT_FOUND',
+    });
+  });
 
-// Prepara metadados de relatório PDF validados para o período solicitado
-app.post(
-  '/api/reports/blueprint',
-  requireFirebaseAuth,
-  async (req: AuthenticatedRequest, res: Response) => {
-    const parsed = prepareReportSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Parâmetros de relatório inválidos.' });
+  targetApp.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
       return;
     }
 
-    const decoded = req.decodedToken!;
-    const [callerProfile, companyInfo] = await Promise.all([
-      req.callerProfile
-        ? Promise.resolve(req.callerProfile)
-        : fetchUserProfileRest(decoded.uid, req.rawToken!),
-      fetchCompanyPushConfigRest(parsed.data.companyId, req.rawToken!),
-    ]);
-
-    const tenantDecision = evaluateTenantEndpointAccess({
-      callerProfile: callerProfile ? { uid: decoded.uid, ...callerProfile } : null,
-      targetCompanyId: parsed.data.companyId,
-      company: companyInfo ? { id: parsed.data.companyId, status: companyInfo.status } : null,
-      requirement: 'ADMIN_OR_SUPERADMIN',
-    });
-    if (!tenantDecision.allowed) {
-      res.status(tenantDecision.statusCode).json({ error: tenantDecision.error });
+    const errObj = typeof err === 'object' && err !== null ? (err as { type?: unknown }) : {};
+    if (errObj.type === 'entity.parse.failed') {
+      res.status(400).json({
+        error: 'Corpo JSON inválido no pedido enviado ao servidor.',
+        code: 'INVALID_JSON_PAYLOAD',
+      });
+      return;
+    }
+    if (errObj.type === 'entity.too.large') {
+      res.status(413).json({
+        error: 'O pedido enviado excede o tamanho máximo permitido.',
+        code: 'PAYLOAD_TOO_LARGE',
+      });
       return;
     }
 
-    const normalizedPeriod = normalizePeriodToMMYYYY(parsed.data.periodLabel);
-    res.json({
-      companyId: parsed.data.companyId,
-      title: parsed.data.title.trim(),
-      periodLabel: normalizedPeriod?.periodLabel ?? parsed.data.periodLabel.trim(),
-      format: 'PDF',
-      status: 'GERADO',
-      requestedByUid: decoded.uid,
-      generatedAtIso: new Date().toISOString(),
-    });
+    if (req.path.startsWith('/api')) {
+      res.status(500).json({
+        error: 'Erro interno ao processar o pedido na API.',
+        code: 'INTERNAL_API_ERROR',
+      });
+      return;
+    }
+
+    next(err);
+  });
+}
+
+export function createApiApp(deps: ServerRuntimeDependencies = {}): express.Express {
+  const targetApp = express();
+  const runtime = createRuntimeContext(deps);
+  const requireFirebaseAuth = createRequireFirebaseAuth(runtime);
+
+  mountBaseMiddleware(targetApp);
+  mountCoreAuthAndModuleRoutes(targetApp, requireFirebaseAuth, runtime);
+  mountTimeEntryRoutes(targetApp, requireFirebaseAuth, runtime);
+  mountPushRoutes(targetApp, requireFirebaseAuth, runtime);
+  mountWorkdayAndReportRoutes(targetApp, requireFirebaseAuth, runtime);
+
+  if (deps.mountFallbackHandlers !== false) {
+    mountApiFallbackHandlers(targetApp);
   }
-);
+
+  return targetApp;
+}
+
+export const app = createApiApp({ mountFallbackHandlers: false });
 
 const VITE_NOOP_CLIENT_SCRIPT = `
 const sheetsMap = new Map();
@@ -4262,46 +4777,7 @@ export class ErrorOverlay {
 `;
 
 async function startServer(): Promise<void> {
-  // Garante que qualquer rota /api/* desconhecida ou erro JSON devolva sempre JSON (nunca HTML do SPA)
-  app.use('/api', (_req: Request, res: Response) => {
-    res.status(404).json({
-      error: 'Endpoint de API não encontrado.',
-      code: 'API_ROUTE_NOT_FOUND',
-    });
-  });
-
-  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
-    if (res.headersSent) {
-      next(err);
-      return;
-    }
-
-    const errObj = typeof err === 'object' && err !== null ? (err as { type?: unknown }) : {};
-    if (errObj.type === 'entity.parse.failed') {
-      res.status(400).json({
-        error: 'Corpo JSON inválido no pedido enviado ao servidor.',
-        code: 'INVALID_JSON_PAYLOAD',
-      });
-      return;
-    }
-    if (errObj.type === 'entity.too.large') {
-      res.status(413).json({
-        error: 'O pedido enviado excede o tamanho máximo permitido.',
-        code: 'PAYLOAD_TOO_LARGE',
-      });
-      return;
-    }
-
-    if (req.path.startsWith('/api')) {
-      res.status(500).json({
-        error: 'Erro interno ao processar o pedido na API.',
-        code: 'INTERNAL_API_ERROR',
-      });
-      return;
-    }
-
-    next(err);
-  });
+  mountApiFallbackHandlers(app);
 
   const httpServer = http.createServer(app);
   const hmrDisabled =

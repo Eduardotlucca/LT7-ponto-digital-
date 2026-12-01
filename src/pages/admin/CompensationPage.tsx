@@ -26,8 +26,11 @@ import {
 import { formatCurrencyEUR, formatDateTimePT } from '../../utils/formatters';
 
 export function CompensationPage() {
-  const { profile, company } = useAuth();
+  const { profile, company, isModuleEnabled } = useAuth();
   const { language, tx } = useLanguage();
+  const canReadEmployees =
+    isModuleEnabled('admin_employees') || isModuleEnabled('admin_compensation');
+  const canReadWorkplaces = isModuleEnabled('admin_workplaces');
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
   const [ratesHistory, setRatesHistory] = useState<CompensationRateRecord[]>([]);
@@ -60,20 +63,28 @@ export function CompensationPage() {
           : where('adminUids', 'array-contains', profile.uid);
 
       const [empSnap, wpSnap, ratesSnap] = await Promise.all([
-        getDocs(query(collection(db, 'employees'), scopeConstraint)),
-        getDocs(query(collection(db, 'workplaces'), scopeConstraint)),
+        canReadEmployees
+          ? getDocs(query(collection(db, 'employees'), scopeConstraint))
+          : Promise.resolve(null),
+        canReadWorkplaces
+          ? getDocs(query(collection(db, 'workplaces'), scopeConstraint))
+          : Promise.resolve(null),
         getDocs(query(collection(db, 'compensationRates'), scopeConstraint)),
       ]);
 
-      const empList = empSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
-        .filter((e) => e.companyId === profile.companyId)
-        .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'));
+      const empList = empSnap
+        ? empSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
+            .filter((e) => e.companyId === profile.companyId)
+            .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'))
+        : [];
 
-      const wpList = wpSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as WorkplaceRecord)
-        .filter((w) => w.companyId === profile.companyId)
-        .sort((a, b) => a.name.localeCompare(b.name, 'pt-PT'));
+      const wpList = wpSnap
+        ? wpSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() }) as WorkplaceRecord)
+            .filter((w) => w.companyId === profile.companyId)
+            .sort((a, b) => a.name.localeCompare(b.name, 'pt-PT'))
+        : [];
 
       const ratesList = ratesSnap.docs
         .map((d) => ({ id: d.id, ...d.data() }) as CompensationRateRecord)
@@ -88,7 +99,7 @@ export function CompensationPage() {
     } finally {
       setLoading(false);
     }
-  }, [profile?.companyId, profile?.role, profile?.uid]);
+  }, [canReadEmployees, canReadWorkplaces, profile?.companyId, profile?.role, profile?.uid]);
 
   useEffect(() => {
     void loadData();

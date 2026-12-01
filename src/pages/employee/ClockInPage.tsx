@@ -40,6 +40,7 @@ import {
 } from '../../services/api';
 import { recordAuditEntry } from '../../services/audit';
 import { isRealMutationAllowed } from '../../services/impersonation';
+import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import {
   GeofenceStatus,
   GpsStatus,
@@ -517,6 +518,8 @@ export function ClockInPage() {
           ? getServerSynchronizedTimestampIso(capturedGps.capturedAtIso, Date.now())
           : null;
 
+        await assertActiveDeviceSession(profile.uid);
+
         logApiRequestDiagnostics({
           path: '/api/time-entries/prepare',
           method: 'POST',
@@ -597,6 +600,7 @@ export function ClockInPage() {
         };
 
         let docId = '';
+        await assertActiveDeviceSession(profile.uid);
         try {
           const ref = await addDoc(collection(db, 'timeEntries'), {
             ...newEntryPayload,

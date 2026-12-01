@@ -14,6 +14,7 @@ import {
 import { db, getProvisioningAuth } from '../config/firebase';
 import { apiRequest, isApiBackendUnavailableError } from './api';
 import { recordAuditEntry } from './audit';
+import { assertActiveDeviceSession } from './sessionGuard';
 import { AdminUsernameRecord, UserProfileRecord, UserRole } from '../types/domain';
 import { mapFirebaseAuthError } from '../utils/firebaseAuthErrors';
 
@@ -38,6 +39,7 @@ export async function syncCompanyAdminUids(params: {
   isSuperadmin: boolean;
 }): Promise<string[]> {
   const { companyId, nextAdminUids, callerUid, isSuperadmin } = params;
+  await assertActiveDeviceSession(callerUid);
   const normalizedUids = Array.from(
     new Set(nextAdminUids.filter((u): u is string => typeof u === 'string' && u.length > 0))
   ).slice(0, 25);
@@ -133,6 +135,8 @@ export async function createCompanyAdminAccount(params: {
   if (currentAdminUids.length >= 25) {
     throw new Error('Limite máximo de 25 administradores ativos por empresa atingido.');
   }
+
+  await assertActiveDeviceSession(actor.uid);
 
   const usernameRef = doc(db, 'adminUsernames', username);
   const [existingUsernameSnap, existingAppUsernameSnap] = await Promise.all([
@@ -240,6 +244,8 @@ export async function toggleCompanyAdminStatus(params: {
     throw new Error('Administrador não pertence a esta empresa.');
   }
 
+  await assertActiveDeviceSession(actor.uid);
+
   const nextAdminUids = nextActive
     ? Array.from(new Set([...currentAdminUids, targetProfile.uid])).slice(0, 25)
     : currentAdminUids.filter((u) => u !== targetProfile.uid);
@@ -309,6 +315,8 @@ export async function listCompanyAdmins(params: {
   isSuperadmin: boolean;
 }): Promise<UserProfileRecord[]> {
   const { companyId, companyAdminUids, callerUid, isSuperadmin } = params;
+
+  await assertActiveDeviceSession(callerUid);
 
   const candidateUids = new Set<string>(companyAdminUids);
 

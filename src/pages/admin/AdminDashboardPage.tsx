@@ -30,13 +30,18 @@ import {
 } from '../../utils/formatters';
 
 export function AdminDashboardPage() {
-  const { profile, company } = useAuth();
+  const { profile, company, isModuleEnabled } = useAuth();
   const { language, t, tx } = useLanguage();
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
   const [entries, setEntries] = useState<TimeEntryRecord[]>([]);
   const [occurrences, setOccurrences] = useState<OccurrenceRecord[]>([]);
   const [loading, setLoading] = useState(true);
+
+  const canReadEmployees = isModuleEnabled('admin_employees');
+  const canReadWorkplaces = isModuleEnabled('admin_workplaces');
+  const canReadEntries = isModuleEnabled('admin_entries');
+  const canReadOccurrences = isModuleEnabled('admin_occurrences');
 
   const loadOverview = useCallback(async () => {
     if (!profile?.companyId || !profile.uid) {
@@ -52,45 +57,74 @@ export function AdminDashboardPage() {
           : where('adminUids', 'array-contains', profile.uid);
 
       const [empSnap, wpSnap, entriesSnap, occSnap] = await Promise.all([
-        getDocs(query(collection(db, 'employees'), scopeConstraint)),
-        getDocs(query(collection(db, 'workplaces'), scopeConstraint)),
-        getDocs(query(collection(db, 'timeEntries'), scopeConstraint)),
-        getDocs(query(collection(db, 'occurrences'), scopeConstraint)),
+        canReadEmployees
+          ? getDocs(query(collection(db, 'employees'), scopeConstraint))
+          : Promise.resolve(null),
+        canReadWorkplaces
+          ? getDocs(query(collection(db, 'workplaces'), scopeConstraint))
+          : Promise.resolve(null),
+        canReadEntries
+          ? getDocs(query(collection(db, 'timeEntries'), scopeConstraint))
+          : Promise.resolve(null),
+        canReadOccurrences
+          ? getDocs(query(collection(db, 'occurrences'), scopeConstraint))
+          : Promise.resolve(null),
       ]);
 
       setEmployees(
-        empSnap.docs
-          .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
-          .filter((item) => item.companyId === cid)
+        empSnap
+          ? empSnap.docs
+              .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
+              .filter((item) => item.companyId === cid)
+          : []
       );
       setWorkplaces(
-        wpSnap.docs
-          .map((d) => ({ id: d.id, ...d.data() }) as WorkplaceRecord)
-          .filter((item) => item.companyId === cid)
+        wpSnap
+          ? wpSnap.docs
+              .map((d) => ({ id: d.id, ...d.data() }) as WorkplaceRecord)
+              .filter((item) => item.companyId === cid)
+          : []
       );
-      const loadedEntries = entriesSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord)
-        .filter((item) => item.companyId === cid);
+      const loadedEntries = entriesSnap
+        ? entriesSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord)
+            .filter((item) => item.companyId === cid)
+        : [];
       loadedEntries.sort((a, b) => b.recordedAtIso.localeCompare(a.recordedAtIso));
       setEntries(loadedEntries);
       setOccurrences(
-        occSnap.docs
-          .map((d) => ({ id: d.id, ...d.data() }) as OccurrenceRecord)
-          .filter((item) => item.companyId === cid)
+        occSnap
+          ? occSnap.docs
+              .map((d) => ({ id: d.id, ...d.data() }) as OccurrenceRecord)
+              .filter((item) => item.companyId === cid)
+          : []
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'admin-dashboard');
     } finally {
       setLoading(false);
     }
-  }, [profile?.companyId, profile?.role, profile?.uid]);
+  }, [
+    canReadEmployees,
+    canReadEntries,
+    canReadOccurrences,
+    canReadWorkplaces,
+    profile?.companyId,
+    profile?.role,
+    profile?.uid,
+  ]);
 
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
 
   useEffect(() => {
-    if (!profile?.companyId || !profile.uid) return;
+    if (!profile?.companyId || !profile.uid || !canReadEntries) {
+      if (!canReadEntries) {
+        setEntries([]);
+      }
+      return;
+    }
     const cid = profile.companyId;
     const scopeConstraint =
       profile.role === 'SUPERADMIN'
@@ -106,11 +140,13 @@ export function AdminDashboardPage() {
           .sort((a, b) => b.recordedAtIso.localeCompare(a.recordedAtIso));
         setEntries(liveEntries);
       },
-      () => undefined
+      (err) => {
+        console.warn('[LT7 Ponto] Erro no stream em tempo real do painel administrativo:', err);
+      }
     );
 
     return () => unsubscribe();
-  }, [profile?.companyId, profile?.role, profile?.uid]);
+  }, [canReadEntries, profile?.companyId, profile?.role, profile?.uid]);
 
   const activeEmployees = employees.filter((e) => e.status === 'ATIVO').length;
   const pendingOccurrences = occurrences.filter((o) => o.status === 'PENDENTE').length;

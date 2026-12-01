@@ -39,7 +39,7 @@ const TimeEntryMap = lazy(() =>
 );
 
 export function TimeEntriesPage() {
-  const { profile, company } = useAuth();
+  const { profile, company, isModuleEnabled } = useAuth();
   const { language, t, tx } = useLanguage();
   const [searchParams] = useSearchParams();
   const requestedEntryId = searchParams.get('entry');
@@ -47,6 +47,9 @@ export function TimeEntriesPage() {
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
   const [transfers, setTransfers] = useState<WorkplaceTransferRecord[]>([]);
   const [loading, setLoading] = useState(true);
+
+  const canReadEntries = isModuleEnabled('admin_entries');
+  const canReadWorkplaces = isModuleEnabled('admin_workplaces') || canReadEntries;
 
   const [filterEmployeeUid, setFilterEmployeeUid] = useState('ALL');
   const [filterWorkplaceId, setFilterWorkplaceId] = useState('ALL');
@@ -61,7 +64,10 @@ export function TimeEntriesPage() {
   const [correctionFeedback, setCorrectionFeedback] = useState<string | null>(null);
 
   const loadEntriesAndMapData = useCallback(async () => {
-    if (!profile?.companyId || !profile.uid) {
+    if (!profile?.companyId || !profile.uid || !canReadEntries) {
+      setEntries([]);
+      setWorkplaces([]);
+      setTransfers([]);
       setLoading(false);
       return;
     }
@@ -74,7 +80,9 @@ export function TimeEntriesPage() {
 
       const [entriesSnap, workplacesSnap, transfersSnap] = await Promise.all([
         getDocs(query(collection(db, 'timeEntries'), scopeConstraint)),
-        getDocs(query(collection(db, 'workplaces'), scopeConstraint)),
+        canReadWorkplaces
+          ? getDocs(query(collection(db, 'workplaces'), scopeConstraint))
+          : Promise.resolve(null),
         getDocs(query(collection(db, 'workplaceTransfers'), scopeConstraint)),
       ]);
 
@@ -83,10 +91,12 @@ export function TimeEntriesPage() {
         .filter((item) => item.companyId === profile.companyId)
         .sort((a, b) => b.recordedAtIso.localeCompare(a.recordedAtIso));
 
-      const wpList = workplacesSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as WorkplaceRecord)
-        .filter((item) => item.companyId === profile.companyId)
-        .sort((a, b) => a.name.localeCompare(b.name, 'pt-PT'));
+      const wpList = workplacesSnap
+        ? workplacesSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() }) as WorkplaceRecord)
+            .filter((item) => item.companyId === profile.companyId)
+            .sort((a, b) => a.name.localeCompare(b.name, 'pt-PT'))
+        : [];
 
       const transferList = transfersSnap.docs
         .map((d) => ({ id: d.id, ...d.data() }) as WorkplaceTransferRecord)
@@ -101,7 +111,7 @@ export function TimeEntriesPage() {
     } finally {
       setLoading(false);
     }
-  }, [profile?.companyId, profile?.role, profile?.uid]);
+  }, [canReadEntries, canReadWorkplaces, profile?.companyId, profile?.role, profile?.uid]);
 
   useEffect(() => {
     void loadEntriesAndMapData();
@@ -114,7 +124,7 @@ export function TimeEntriesPage() {
   }, [requestedEntryId]);
 
   useEffect(() => {
-    if (!profile?.companyId || !profile.uid) return;
+    if (!profile?.companyId || !profile.uid || !canReadEntries) return;
     const cid = profile.companyId;
     const scopeConstraint =
       profile.role === 'SUPERADMIN'
@@ -130,42 +140,13 @@ export function TimeEntriesPage() {
           .sort((a, b) => b.recordedAtIso.localeCompare(a.recordedAtIso));
         setEntries(liveEntries);
       },
-      () => undefined
-    );
-
-    return () => unsubscribe();
-  }, [profile?.companyId, profile?.role, profile?.uid]);
-
-  useEffect(() => {
-    if (requestedEntryId) {
-      setSelectedEntryId(requestedEntryId);
-    }
-  }, [requestedEntryId]);
-
-  useEffect(() => {
-    if (!profile?.companyId || !profile.uid) return;
-    const cid = profile.companyId;
-    const scopeConstraint =
-      profile.role === 'SUPERADMIN'
-        ? where('companyId', '==', cid)
-        : where('adminUids', 'array-contains', profile.uid);
-
-    const unsubscribe = onSnapshot(
-      query(collection(db, 'timeEntries'), scopeConstraint),
-      (snapshot) => {
-        const liveEntries = snapshot.docs
-          .map((d) => ({ id: d.id, ...d.data() }) as TimeEntryRecord)
-          .filter((item) => item.companyId === cid)
-          .sort((a, b) => b.recordedAtIso.localeCompare(a.recordedAtIso));
-        setEntries(liveEntries);
-      },
-      () => {
-        // Mantém os dados carregados por getDocs caso o stream encontre erro transitório
+      (err) => {
+        console.warn('[LT7 Ponto] Erro no stream em tempo real de registos de ponto:', err);
       }
     );
 
     return () => unsubscribe();
-  }, [profile?.companyId, profile?.role, profile?.uid]);
+  }, [canReadEntries, profile?.companyId, profile?.role, profile?.uid]);
 
   const employeeOptions = useMemo(() => {
     const map = new Map<string, string>();

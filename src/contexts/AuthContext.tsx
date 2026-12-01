@@ -20,6 +20,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   query,
@@ -31,17 +32,18 @@ import {
 } from 'firebase/firestore';
 import {
   AppModuleKey,
-  DEFAULT_MODULE_PERMISSIONS,
   ModulePermissionsState,
   createDefaultModulePermissions,
+  createLockedDownModulePermissions,
   isModuleEnabledForRole,
-  normalizeModulePermissions,
+  parsePersistedModulePermissions,
   validateStrictModulePermissionsPayload,
 } from '../../shared/modules';
 import {
   SESSION_LOGGED_OUT_MARKER,
   SESSION_REPLACED_MESSAGE_EN,
   SESSION_REPLACED_MESSAGE_PT,
+  isValidSessionTokenFormat,
 } from '../../shared/sessionControl';
 import { auth, db, googleProvider, handleFirestoreError } from '../config/firebase';
 import { normalizeLanguage, translate } from '../i18n/translations';
@@ -67,6 +69,7 @@ import {
   getStoredDeviceSessionId,
   setStoredDeviceSessionId,
 } from '../services/session';
+import { assertActiveDeviceSession } from '../services/sessionGuard';
 import {
   AdminUsernameRecord,
   AppUsernameRecord,
@@ -262,7 +265,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
   const [myEmployeeDocs, setMyEmployeeDocs] = useState<EmployeeRecord[]>([]);
   const [modulePermissions, setModulePermissions] = useState<ModulePermissionsState>(() =>
-    createDefaultModulePermissions()
+    createLockedDownModulePermissions()
   );
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -276,6 +279,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const pendingNewLoginRef = useRef(false);
   const claimingSessionRef = useRef(false);
   const pendingAuthErrorRef = useRef<string | null>(null);
+  const revalidationInFlightRef = useRef<Promise<void> | null>(null);
 
   const forceSignOutWithError = useCallback(async (uid: string | null, message: string) => {
     pendingAuthErrorRef.current = message;
@@ -328,28 +332,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // Restauração de sessão após recarregar página/app
+      // Restauração de sessão após recarregar página/app ou reconexão (fail-closed se documento ausente)
+      if (!localSessionId || !isValidSessionTokenFormat(localSessionId)) {
+        await forceSignOutWithError(uid, getSessionReplacedMessage(userLang));
+        return false;
+      }
+
       claimingSessionRef.current = true;
       try {
         const outcome = await runTransaction(db, async (tx) => {
           const snap = await tx.get(sessionRef);
           if (!snap.exists()) {
-            const adoptedId = localSessionId || generateDeviceSessionId();
-            const nowIso = new Date().toISOString();
-            tx.set(sessionRef, {
-              uid,
-              activeSessionId: adoptedId,
-              version: 1,
-              deviceLabel,
-              issuedAtIso: nowIso,
-              updatedAt: serverTimestamp(),
-            });
-            return { allowed: true as const, sessionId: adoptedId };
+            return { allowed: false as const };
           }
 
           const existing = snap.data() as Partial<UserSessionRecord>;
           if (
-            !localSessionId ||
             !existing.activeSessionId ||
             existing.activeSessionId === SESSION_LOGGED_OUT_MARKER ||
             existing.activeSessionId !== localSessionId
@@ -401,7 +399,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setImpersonationSession(null);
         setImpersonatedEmployeeRecord(null);
         saveStoredImpersonationSession(null);
-        setModulePermissions(createDefaultModulePermissions());
+        setModulePermissions(createLockedDownModulePermissions());
 
         if (pendingAuthErrorRef.current) {
           setAuthError(pendingAuthErrorRef.current);
@@ -427,11 +425,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const userRef = doc(db, 'users', user.uid);
         let [userSnap, initialModulesSnap] = await Promise.all([
           getDoc(userRef),
-          getDoc(doc(db, 'modulePermissions', 'default')).catch(() => null),
+          getDocFromServer(doc(db, 'modulePermissions', 'default')).catch(() => null),
         ]);
 
-        if (initialModulesSnap?.exists()) {
-          setModulePermissions(normalizeModulePermissions(initialModulesSnap.data()));
+        const parsedInitialModules = initialModulesSnap?.exists()
+          ? parsePersistedModulePermissions(initialModulesSnap.data())
+          : null;
+        if (parsedInitialModules) {
+          setModulePermissions(parsedInitialModules);
+        } else {
+          setModulePermissions(createLockedDownModulePermissions());
         }
 
         // Arranque automático para Superadministrador ou reivindicação de convite verificado
@@ -448,7 +451,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
-            await seedDefaultPlatformData(user.uid);
             userSnap = await getDoc(userRef);
           } else if (emailLower && user.emailVerified) {
             const inviteRef = doc(db, 'invitations', emailLower);
@@ -557,6 +559,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
 
         if (loadedProfile.role === 'SUPERADMIN') {
+          if (!parsedInitialModules) {
+            setModulePermissions(createDefaultModulePermissions());
+          }
           const storedPreview = loadStoredImpersonationSession();
           const empPreviewPromise =
             storedPreview && storedPreview.startedByUid === user.uid
@@ -788,10 +793,101 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         null)
       : null;
 
-  // Subscrição em tempo real às permissões de módulos definidas pela Superadministração
+  const revalidateActiveSessionFromServer = useCallback(
+    async (reason: string) => {
+      if (
+        !activeUserUid ||
+        !activeUserRole ||
+        claimingSessionRef.current ||
+        !auth.currentUser ||
+        auth.currentUser.uid !== activeUserUid
+      ) {
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
+      if (revalidationInFlightRef.current) {
+        return revalidationInFlightRef.current;
+      }
+
+      const currentLang = rawProfile?.preferredLanguage
+        ? normalizeLanguage(rawProfile.preferredLanguage)
+        : resolveGuestLanguage();
+
+      const task = (async () => {
+        try {
+          const localSessionId = getStoredDeviceSessionId(activeUserUid);
+          if (!localSessionId || !isValidSessionTokenFormat(localSessionId)) {
+            await forceSignOutWithError(activeUserUid, getSessionReplacedMessage(currentLang));
+            return;
+          }
+
+          const sessionSnap = await getDocFromServer(doc(db, 'userSessions', activeUserUid));
+          const serverSessionId = sessionSnap.exists()
+            ? ((sessionSnap.data() as Partial<UserSessionRecord>).activeSessionId ?? '')
+            : '';
+
+          if (
+            !sessionSnap.exists() ||
+            !serverSessionId ||
+            serverSessionId === SESSION_LOGGED_OUT_MARKER ||
+            serverSessionId !== localSessionId
+          ) {
+            await forceSignOutWithError(activeUserUid, getSessionReplacedMessage(currentLang));
+            return;
+          }
+
+          try {
+            await apiRequest('/api/auth/verify-session', {
+              method: 'POST',
+              body: JSON.stringify({ reason }),
+            });
+          } catch (apiErr) {
+            if (!isApiBackendUnavailableError(apiErr)) {
+              const errMsg =
+                apiErr instanceof Error && apiErr.message
+                  ? apiErr.message
+                  : getSessionReplacedMessage(currentLang);
+              await forceSignOutWithError(activeUserUid, errMsg);
+              return;
+            }
+          }
+
+          const modulesSnap = await getDocFromServer(doc(db, 'modulePermissions', 'default')).catch(
+            () => null
+          );
+          if (modulesSnap?.exists()) {
+            const parsed = parsePersistedModulePermissions(modulesSnap.data());
+            setModulePermissions(parsed ?? createLockedDownModulePermissions());
+          } else if (activeUserRole !== 'SUPERADMIN') {
+            setModulePermissions(createLockedDownModulePermissions());
+          }
+        } catch (err) {
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as { code?: unknown }).code)
+              : '';
+          if (code === 'permission-denied' || code === 'unauthenticated') {
+            await forceSignOutWithError(activeUserUid, getSessionReplacedMessage(currentLang));
+          } else if (activeUserRole !== 'SUPERADMIN') {
+            setModulePermissions(createLockedDownModulePermissions());
+          }
+        } finally {
+          revalidationInFlightRef.current = null;
+        }
+      })();
+
+      revalidationInFlightRef.current = task;
+      return task;
+    },
+    [activeUserRole, activeUserUid, forceSignOutWithError, rawProfile?.preferredLanguage]
+  );
+
+  // Subscrição em tempo real às permissões de módulos definidas pela Superadministração (fail-closed)
   useEffect(() => {
-    if (!activeUserUid) {
-      setModulePermissions(createDefaultModulePermissions());
+    if (!activeUserUid || !activeUserRole) {
+      setModulePermissions(createLockedDownModulePermissions());
       return;
     }
 
@@ -799,18 +895,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       doc(db, 'modulePermissions', 'default'),
       (snap) => {
         if (!snap.exists()) {
-          setModulePermissions(createDefaultModulePermissions());
+          setModulePermissions(
+            activeUserRole === 'SUPERADMIN'
+              ? createDefaultModulePermissions()
+              : createLockedDownModulePermissions()
+          );
           return;
         }
-        setModulePermissions(normalizeModulePermissions(snap.data()));
+        const parsed = parsePersistedModulePermissions(snap.data());
+        setModulePermissions(parsed ?? createLockedDownModulePermissions());
       },
-      () => undefined
+      async () => {
+        try {
+          const freshSnap = await getDocFromServer(doc(db, 'modulePermissions', 'default'));
+          if (freshSnap.exists()) {
+            const parsed = parsePersistedModulePermissions(freshSnap.data());
+            if (parsed) {
+              setModulePermissions(parsed);
+              return;
+            }
+          }
+        } catch {
+          // Falha ao ler permissões no servidor aplica política fail-closed abaixo
+        }
+        setModulePermissions(
+          activeUserRole === 'SUPERADMIN'
+            ? createDefaultModulePermissions()
+            : createLockedDownModulePermissions()
+        );
+        void revalidateActiveSessionFromServer('modules_snapshot_error');
+      }
     );
 
     return () => unsubscribe();
-  }, [activeUserUid]);
+  }, [activeUserRole, activeUserUid, revalidateActiveSessionFromServer]);
 
-  // Escuta imediata de substituição de sessão noutro dispositivo + fallback por erro HTTP 401 da API
+  // Escuta imediata de substituição de sessão noutro dispositivo + fallback API + recuperação em reconexão
   useEffect(() => {
     if (!activeUserUid || !activeUserRole) return;
 
@@ -830,7 +950,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       doc(db, 'userSessions', activeUserUid),
       (snap) => {
         if (claimingSessionRef.current) return;
-        if (!snap.exists()) return;
+        if (!snap.exists()) {
+          void forceSignOutWithError(activeUserUid, getSessionReplacedMessage(currentLang));
+          return;
+        }
         const data = snap.data() as Partial<UserSessionRecord>;
         const localSessionId = getStoredDeviceSessionId(activeUserUid);
         if (
@@ -842,14 +965,59 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           void forceSignOutWithError(activeUserUid, getSessionReplacedMessage(currentLang));
         }
       },
-      () => undefined
+      () => {
+        void revalidateActiveSessionFromServer('user_session_snapshot_error');
+      }
     );
+
+    const handleReconnectEvent = () => {
+      void revalidateActiveSessionFromServer('reconnect_or_foreground');
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void revalidateActiveSessionFromServer('visibility_visible');
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleReconnectEvent);
+      window.addEventListener('focus', handleReconnectEvent);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    const periodicTimer =
+      typeof window !== 'undefined'
+        ? window.setInterval(() => {
+            if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+              void revalidateActiveSessionFromServer('foreground_heartbeat');
+            }
+          }, 45_000)
+        : null;
 
     return () => {
       unregisterApiHandler();
       unsubscribeSnapshot();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleReconnectEvent);
+        window.removeEventListener('focus', handleReconnectEvent);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (periodicTimer !== null && typeof window !== 'undefined') {
+        window.clearInterval(periodicTimer);
+      }
     };
-  }, [activeUserRole, activeUserUid, forceSignOutWithError, rawProfile?.preferredLanguage]);
+  }, [
+    activeUserRole,
+    activeUserUid,
+    forceSignOutWithError,
+    rawProfile?.preferredLanguage,
+    revalidateActiveSessionFromServer,
+  ]);
 
   useEffect(() => {
     if (!activeUserUid || !activeUserRole) return;
@@ -890,11 +1058,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return { ...prev, ...data };
         });
       },
-      () => undefined
+      () => {
+        void revalidateActiveSessionFromServer('user_profile_snapshot_error');
+      }
     );
 
     return () => unsubscribe();
-  }, [activeUserRole, activeUserUid, forceSignOutWithError]);
+  }, [activeUserRole, activeUserUid, forceSignOutWithError, revalidateActiveSessionFromServer]);
 
   useEffect(() => {
     if (!activeUserUid || !activeMemberCompanyId) return;
@@ -919,11 +1089,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         setMemberCompany(comp);
       },
-      () => undefined
+      () => {
+        void revalidateActiveSessionFromServer('company_snapshot_error');
+      }
     );
 
     return () => unsubscribe();
-  }, [activeMemberCompanyId, activeUserUid, forceSignOutWithError]);
+  }, [
+    activeMemberCompanyId,
+    activeUserUid,
+    forceSignOutWithError,
+    revalidateActiveSessionFromServer,
+  ]);
 
   useEffect(() => {
     if (!activeUserUid || activeUserRole !== 'FUNCIONARIO' || !activeEmployeeDocId) return;
@@ -948,11 +1125,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         setMyEmployeeDocs((prev) => prev.map((item) => (item.id === emp.id ? emp : item)));
       },
-      () => undefined
+      () => {
+        void revalidateActiveSessionFromServer('employee_snapshot_error');
+      }
     );
 
     return () => unsubscribe();
-  }, [activeEmployeeDocId, activeUserRole, activeUserUid, forceSignOutWithError]);
+  }, [
+    activeEmployeeDocId,
+    activeUserRole,
+    activeUserUid,
+    forceSignOutWithError,
+    revalidateActiveSessionFromServer,
+  ]);
 
   const isSuperadmin = rawProfile?.role === 'SUPERADMIN';
 
@@ -1106,6 +1291,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         throw new Error(validation.error);
       }
 
+      await assertActiveDeviceSession(rawProfile.uid);
+
       await setDoc(doc(db, 'modulePermissions', 'default'), {
         ...validation.normalized,
         updatedByUid: rawProfile.uid,
@@ -1117,7 +1304,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await Promise.all([
         apiRequest('/api/modules/permissions/invalidate', {
           method: 'POST',
-          body: JSON.stringify({}),
+          body: JSON.stringify(validation.normalized),
         }).catch(() => undefined),
         recordAuditEntry({
           companyId: null,

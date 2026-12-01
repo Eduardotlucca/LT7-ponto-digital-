@@ -15,6 +15,7 @@ import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
+import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import {
   EmployeeRecord,
   OperationType,
@@ -47,8 +48,10 @@ const EMPTY_FORM: WorkplaceFormState = {
 };
 
 export function WorkplacesPage() {
-  const { profile, company, refreshSession } = useAuth();
+  const { profile, company, refreshSession, isModuleEnabled } = useAuth();
   const { tx } = useLanguage();
+  const canReadEmployees = isModuleEnabled('admin_employees') || isModuleEnabled('admin_workplaces');
+  const canSyncWorkplaces = isModuleEnabled('admin_workplaces') || isModuleEnabled('admin_settings');
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -69,7 +72,7 @@ export function WorkplacesPage() {
 
   const syncCompanyWorkplaceIds = useCallback(
     async (ids: string[]) => {
-      if (!profile?.companyId) return;
+      if (!profile?.companyId || !canSyncWorkplaces) return;
       const normalized = Array.from(new Set(ids)).slice(0, 50);
       const current = Array.from(new Set(company?.workplaceIds ?? []));
       const sameLength = normalized.length === current.length;
@@ -77,6 +80,7 @@ export function WorkplacesPage() {
       if (sameItems) return;
 
       try {
+        await assertActiveDeviceSession(profile.uid);
         await updateDoc(doc(db, 'companies', profile.companyId), {
           workplaceIds: normalized,
           updatedAt: serverTimestamp(),
@@ -86,7 +90,7 @@ export function WorkplacesPage() {
         handleFirestoreError(err, OperationType.UPDATE, `companies/${profile.companyId}`);
       }
     },
-    [company?.workplaceIds, profile?.companyId, refreshSession]
+    [canSyncWorkplaces, company?.workplaceIds, profile?.companyId, profile?.uid, refreshSession]
   );
 
   const loadWorkplaces = useCallback(async () => {
@@ -103,7 +107,9 @@ export function WorkplacesPage() {
 
       const [wpSnap, empSnap] = await Promise.all([
         getDocs(query(collection(db, 'workplaces'), scopeConstraint)),
-        getDocs(query(collection(db, 'employees'), scopeConstraint)),
+        canReadEmployees
+          ? getDocs(query(collection(db, 'employees'), scopeConstraint))
+          : Promise.resolve(null),
       ]);
 
       const list = wpSnap.docs
@@ -112,9 +118,11 @@ export function WorkplacesPage() {
       list.sort((a, b) => a.name.localeCompare(b.name, 'pt-PT'));
       setWorkplaces(list);
 
-      const empList = empSnap.docs
-        .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
-        .filter((item) => item.companyId === profile.companyId);
+      const empList = empSnap
+        ? empSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() }) as EmployeeRecord)
+            .filter((item) => item.companyId === profile.companyId)
+        : [];
       empList.sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'));
       setEmployees(empList);
 
@@ -124,7 +132,7 @@ export function WorkplacesPage() {
     } finally {
       setLoading(false);
     }
-  }, [profile?.companyId, profile?.role, profile?.uid, syncCompanyWorkplaceIds]);
+  }, [canReadEmployees, profile?.companyId, profile?.role, profile?.uid, syncCompanyWorkplaceIds]);
 
   useEffect(() => {
     void loadWorkplaces();
@@ -176,6 +184,7 @@ export function WorkplacesPage() {
     setSavingAssign(true);
     setAssignFeedback(null);
     try {
+      await assertActiveDeviceSession(profile.uid);
       const selectedSet = new Set(selectedEmpIds);
       const changedEmployees: {
         emp: EmployeeRecord;
@@ -359,6 +368,7 @@ export function WorkplacesPage() {
 
     setSubmitting(true);
     try {
+      await assertActiveDeviceSession(profile.uid);
       const adminUids =
         profile.role === 'ADMINISTRADOR' && !company.adminUids.includes(profile.uid)
           ? [...company.adminUids, profile.uid].slice(0, 25)

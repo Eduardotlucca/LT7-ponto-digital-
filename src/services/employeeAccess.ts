@@ -14,6 +14,7 @@ import { EmployeeRecord, UserRole } from '../types/domain';
 import { apiRequest, isApiBackendUnavailableError } from './api';
 import { recordAuditEntry } from './audit';
 import { applyCompensationRateUpdate } from './compensation';
+import { assertActiveDeviceSession } from './sessionGuard';
 import type { CompensationRateRecord } from '../types/domain';
 import { mapFirebaseAuthError } from '../utils/firebaseAuthErrors';
 
@@ -234,6 +235,8 @@ export async function createEmployeeWithOptionalAccess(
   const { companyId, companyName, adminUids, employeeData, accessConfig, actor } = params;
   const lang = params.language ?? 'pt';
   const en = lang === 'en';
+
+  await assertActiveDeviceSession(actor.uid);
 
   const empRef = doc(collection(db, 'employees'));
   const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
@@ -535,6 +538,8 @@ export async function provisionAccessForExistingEmployee(params: {
     throw new Error(validation.error);
   }
 
+  await assertActiveDeviceSession(actor.uid);
+
   const normalizedUsername = validation.normalizedUsername;
   const available = await isUsernameGloballyAvailable(normalizedUsername);
   if (!available) {
@@ -662,6 +667,8 @@ export async function toggleEmployeeAppAccess(params: {
     );
   }
 
+  await assertActiveDeviceSession(actor.uid);
+
   const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
   const accessSuspendedAtIso = nextAccessActive ? null : new Date().toISOString();
   const batch = writeBatch(db);
@@ -742,6 +749,8 @@ export async function deleteEmployeeAppAccess(params: {
         : 'Este funcionário não possui acesso ao aplicativo para excluir.'
     );
   }
+
+  await assertActiveDeviceSession(actor.uid);
 
   const revokedUid = employee.uid;
   const revokedAtIso = new Date().toISOString();
@@ -831,6 +840,8 @@ export async function forceEmployeePasswordChangeOnNextLogin(params: {
     );
   }
 
+  await assertActiveDeviceSession(actor.uid);
+
   const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
   const batch = writeBatch(db);
 
@@ -896,6 +907,8 @@ export async function resetEmployeePassword(params: {
         : 'Este funcionário não tem conta de acesso criada.'
     );
   }
+
+  await assertActiveDeviceSession(actor.uid);
 
   const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
 
@@ -1170,6 +1183,8 @@ export async function reissueEmployeeCredentials(params: {
   if (!validation.ok) {
     throw new Error(validation.error);
   }
+
+  await assertActiveDeviceSession(actor.uid);
 
   const targetUsername = validation.normalizedUsername;
   const oldUsername = employee.username ? normalizeEmployeeUsername(employee.username) : null;

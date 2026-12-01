@@ -355,6 +355,41 @@ export function createDefaultModulePermissions(): ModulePermissionsState {
   };
 }
 
+export function createLockedDownModulePermissions(): ModulePermissionsState {
+  return {
+    superadmin: {
+      superadmin_dashboard: false,
+      superadmin_companies: false,
+      superadmin_users: false,
+      superadmin_plans: false,
+      superadmin_reports: false,
+      superadmin_settings: false,
+      superadmin_modules: true,
+    },
+    administrador: {
+      admin_dashboard: false,
+      admin_employees: false,
+      admin_compensation: false,
+      admin_schedules: false,
+      admin_workplaces: false,
+      admin_entries: false,
+      admin_occurrences: false,
+      admin_timesheets: false,
+      admin_signatures: false,
+      admin_reports: false,
+      admin_admins: false,
+      admin_settings: false,
+    },
+    funcionario: {
+      employee_clock_in: false,
+      employee_history: false,
+      employee_timesheet: false,
+      employee_justifications: false,
+      employee_profile: false,
+    },
+  };
+}
+
 export function getModuleDefinition(key: AppModuleKey): ModuleDefinition | undefined {
   return MODULE_DEFINITIONS.find((mod) => mod.key === key);
 }
@@ -384,6 +419,50 @@ function mergeRoleMap<TKey extends string>(
   return result;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function parsePersistedRoleMap<TKey extends string>(
+  keys: readonly TKey[],
+  candidate: unknown,
+  lockedKey?: TKey
+): Record<TKey, boolean> {
+  const result = {} as Record<TKey, boolean>;
+  const source = isPlainRecord(candidate) ? candidate : null;
+  for (const key of keys) {
+    result[key] = source && typeof source[key] === 'boolean' ? source[key] : false;
+  }
+  if (lockedKey) {
+    result[lockedKey] = true;
+  }
+  return result;
+}
+
+export function parsePersistedModulePermissions(raw: unknown): ModulePermissionsState | null {
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+  const hasAnySection =
+    isPlainRecord(raw.superadmin) ||
+    isPlainRecord(raw.administrador) ||
+    isPlainRecord(raw.funcionario);
+
+  if (!hasAnySection) {
+    return null;
+  }
+
+  return {
+    superadmin: parsePersistedRoleMap(
+      SUPERADMIN_MODULE_KEYS,
+      raw.superadmin,
+      'superadmin_modules'
+    ),
+    administrador: parsePersistedRoleMap(ADMIN_MODULE_KEYS, raw.administrador),
+    funcionario: parsePersistedRoleMap(EMPLOYEE_MODULE_KEYS, raw.funcionario),
+  };
+}
+
 export function normalizeModulePermissions(raw: unknown): ModulePermissionsState {
   if (!raw || typeof raw !== 'object') {
     return createDefaultModulePermissions();
@@ -409,22 +488,79 @@ export function normalizeModulePermissions(raw: unknown): ModulePermissionsState
   };
 }
 
+function readStrictRoleMap<TKey extends string>(
+  keys: readonly TKey[],
+  candidate: unknown,
+  sectionLabel: string
+): { valid: true; value: Record<TKey, boolean> } | { valid: false; error: string } {
+  if (!isPlainRecord(candidate)) {
+    return {
+      valid: false,
+      error: `Secção de módulos "${sectionLabel}" em falta ou inválida.`,
+    };
+  }
+  const result = {} as Record<TKey, boolean>;
+  for (const key of keys) {
+    if (typeof candidate[key] !== 'boolean') {
+      return {
+        valid: false,
+        error: `Permissão obrigatória "${key}" em falta ou inválida na secção "${sectionLabel}".`,
+      };
+    }
+    result[key] = candidate[key];
+  }
+  return { valid: true, value: result };
+}
+
 export function validateStrictModulePermissionsPayload(
   raw: unknown
 ): { valid: true; normalized: ModulePermissionsState } | { valid: false; error: string } {
-  if (!raw || typeof raw !== 'object') {
+  if (!isPlainRecord(raw)) {
     return { valid: false, error: 'Configuração de módulos inválida.' };
   }
 
-  const normalized = normalizeModulePermissions(raw);
-  if (!normalized.superadmin.superadmin_modules) {
+  const superadminParsed = readStrictRoleMap(
+    SUPERADMIN_MODULE_KEYS,
+    raw.superadmin,
+    'superadmin'
+  );
+  if (!superadminParsed.valid) {
+    return superadminParsed;
+  }
+
+  const administradorParsed = readStrictRoleMap(
+    ADMIN_MODULE_KEYS,
+    raw.administrador,
+    'administrador'
+  );
+  if (!administradorParsed.valid) {
+    return administradorParsed;
+  }
+
+  const funcionarioParsed = readStrictRoleMap(
+    EMPLOYEE_MODULE_KEYS,
+    raw.funcionario,
+    'funcionario'
+  );
+  if (!funcionarioParsed.valid) {
+    return funcionarioParsed;
+  }
+
+  if (superadminParsed.value.superadmin_modules !== true) {
     return {
       valid: false,
       error: 'O módulo de gestão de módulos deve permanecer ativo para o Superadministrador.',
     };
   }
 
-  return { valid: true, normalized };
+  return {
+    valid: true,
+    normalized: {
+      superadmin: superadminParsed.value,
+      administrador: administradorParsed.value,
+      funcionario: funcionarioParsed.value,
+    },
+  };
 }
 
 export function isModuleEnabledForRole(
@@ -433,27 +569,30 @@ export function isModuleEnabledForRole(
   moduleKey: AppModuleKey
 ): boolean {
   if (!callerRole) return false;
-  const resolved = permissions ?? DEFAULT_MODULE_PERMISSIONS;
   const def = getModuleDefinition(moduleKey);
   if (!def) return false;
 
   if (callerRole === 'SUPERADMIN') {
+    if (moduleKey === 'superadmin_modules') return true;
     if (def.role === 'SUPERADMIN') {
-      if (moduleKey === 'superadmin_modules') return true;
-      return resolved.superadmin[moduleKey as SuperadminModuleKey] !== false;
+      return permissions ? permissions.superadmin[moduleKey as SuperadminModuleKey] === true : false;
     }
     // O Superadministrador mantém acesso transversal ao inspecionar empresas ou testar o PWA
     return true;
   }
 
+  if (!permissions) {
+    return false;
+  }
+
   if (callerRole === 'ADMINISTRADOR') {
     if (def.role !== 'ADMINISTRADOR') return false;
-    return resolved.administrador[moduleKey as AdminModuleKey] !== false;
+    return permissions.administrador[moduleKey as AdminModuleKey] === true;
   }
 
   if (callerRole === 'FUNCIONARIO') {
     if (def.role !== 'FUNCIONARIO') return false;
-    return resolved.funcionario[moduleKey as EmployeeModuleKey] !== false;
+    return permissions.funcionario[moduleKey as EmployeeModuleKey] === true;
   }
 
   return false;
@@ -526,4 +665,70 @@ export function isAnyRequiredModuleEnabled(
 ): boolean {
   if (!requirement) return true;
   return requirement.anyOf.some((key) => isModuleEnabledForRole(permissions, callerRole, key));
+}
+
+export type ModulePermissionsFetchResult =
+  | { status: 'OK'; permissions: ModulePermissionsState }
+  | { status: 'NOT_FOUND' }
+  | { status: 'ERROR'; error: string };
+
+export class ModulePermissionsCache {
+  private cachedState: ModulePermissionsState | null = null;
+  private fetchedAtMs = 0;
+  private invalidationEpoch = 0;
+  private readonly ttlMs: number;
+
+  constructor(ttlMs = 2_000) {
+    this.ttlMs = ttlMs;
+  }
+
+  getCached(nowMs: number = Date.now()): ModulePermissionsState | null {
+    if (!this.cachedState) return null;
+    if (nowMs - this.fetchedAtMs >= this.ttlMs) {
+      this.cachedState = null;
+      this.fetchedAtMs = 0;
+      return null;
+    }
+    return this.cachedState;
+  }
+
+  set(state: ModulePermissionsState, nowMs: number = Date.now()): void {
+    this.cachedState = state;
+    this.fetchedAtMs = nowMs;
+  }
+
+  invalidate(): void {
+    this.cachedState = null;
+    this.fetchedAtMs = 0;
+    this.invalidationEpoch += 1;
+  }
+
+  async getOrFetch(
+    fetcher: () => Promise<ModulePermissionsFetchResult>,
+    options: { forceRefresh?: boolean; nowMs?: number } = {}
+  ): Promise<ModulePermissionsFetchResult> {
+    const nowMs = options.nowMs ?? Date.now();
+    if (!options.forceRefresh) {
+      const hit = this.getCached(nowMs);
+      if (hit) {
+        return { status: 'OK', permissions: hit };
+      }
+    }
+
+    const epochBeforeFetch = this.invalidationEpoch;
+    const result = await fetcher();
+
+    if (result.status === 'OK') {
+      if (this.invalidationEpoch === epochBeforeFetch) {
+        this.set(result.permissions, Date.now());
+      }
+      return result;
+    }
+
+    if (this.invalidationEpoch === epochBeforeFetch) {
+      this.cachedState = null;
+      this.fetchedAtMs = 0;
+    }
+    return result;
+  }
 }
