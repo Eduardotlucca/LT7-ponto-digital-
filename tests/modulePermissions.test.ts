@@ -2,12 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  countEnabledAdminModules,
   createDefaultModulePermissions,
+  createFullAdminModulePermissions,
   isAnyRequiredModuleEnabled,
   isModuleEnabledForRole,
+  normalizeAdminModuleOverrides,
   normalizeModulePermissions,
   resolveFirstAuthorizedRoute,
   resolveRequiredModulesForApiRoute,
+  validateAdminModuleOverridesPayload,
   validateStrictModulePermissionsPayload,
 } from '../shared/modules';
 
@@ -128,5 +132,93 @@ describe('Arquitetura modular e controlo hierárquico de permissões', () => {
     const rulesCode = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8');
     expect(rulesCode).toContain('function isRoleModuleEnabled(');
     expect(rulesCode).toContain("isRoleModuleEnabled('funcionario', 'employee_clock_in')");
+    expect(rulesCode).toContain('function isAdminModuleAllowed(');
+    expect(rulesCode).toContain('function isAdminOfCompany(');
+  });
+
+  it('aplica blocos individuais de acesso por administrador mantendo o teto global e rota inicial segura', () => {
+    const globalPerms = normalizeModulePermissions({
+      administrador: {
+        admin_dashboard: true,
+        admin_employees: true,
+        admin_schedules: true,
+        admin_workplaces: true,
+        admin_entries: true,
+        admin_reports: false,
+      },
+    });
+
+    const restrictedAdminBlocks = createFullAdminModulePermissions();
+    restrictedAdminBlocks.admin_dashboard = false;
+    restrictedAdminBlocks.admin_employees = false;
+    restrictedAdminBlocks.admin_compensation = false;
+    restrictedAdminBlocks.admin_schedules = true;
+    restrictedAdminBlocks.admin_workplaces = true;
+    restrictedAdminBlocks.admin_entries = true;
+    restrictedAdminBlocks.admin_occurrences = false;
+    restrictedAdminBlocks.admin_timesheets = false;
+    restrictedAdminBlocks.admin_signatures = false;
+    restrictedAdminBlocks.admin_reports = true; // Teto global está false, não deve conceder acesso
+    restrictedAdminBlocks.admin_admins = false;
+    restrictedAdminBlocks.admin_settings = false;
+
+    const strictOverride = validateAdminModuleOverridesPayload(restrictedAdminBlocks);
+    expect(strictOverride.valid).toBe(true);
+
+    expect(
+      isModuleEnabledForRole(globalPerms, 'ADMINISTRADOR', 'admin_dashboard', restrictedAdminBlocks)
+    ).toBe(false);
+    expect(
+      isModuleEnabledForRole(globalPerms, 'ADMINISTRADOR', 'admin_schedules', restrictedAdminBlocks)
+    ).toBe(true);
+    expect(
+      isModuleEnabledForRole(globalPerms, 'ADMINISTRADOR', 'admin_reports', restrictedAdminBlocks)
+    ).toBe(false);
+
+    expect(resolveFirstAuthorizedRoute(globalPerms, 'ADMINISTRADOR', restrictedAdminBlocks)).toBe(
+      '/admin/jornadas'
+    );
+
+    const counted = countEnabledAdminModules(globalPerms, restrictedAdminBlocks);
+    expect(counted).toEqual({ enabled: 3, total: 12 });
+
+    expect(normalizeAdminModuleOverrides(null)).toBeNull();
+
+    const timesheetsReq = resolveRequiredModulesForApiRoute(
+      '/api/timesheets/prepare-snapshot',
+      'ADMINISTRADOR'
+    );
+    expect(
+      isAnyRequiredModuleEnabled(globalPerms, 'ADMINISTRADOR', timesheetsReq, restrictedAdminBlocks)
+    ).toBe(false);
+
+    const workdayReq = resolveRequiredModulesForApiRoute('/api/workday/calculate', 'ADMINISTRADOR');
+    expect(
+      isAnyRequiredModuleEnabled(globalPerms, 'ADMINISTRADOR', workdayReq, restrictedAdminBlocks)
+    ).toBe(true);
+  });
+
+  it('vincula empresa, administrador e dados operacionais desde o início via companyId', () => {
+    const companiesPage = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/superadmin/CompaniesPage.tsx'),
+      'utf-8'
+    );
+    expect(companiesPage).toContain('createCompanyAdminAccount');
+    expect(companiesPage).toContain('AdminAccessBlocksSelector');
+    expect(companiesPage).toContain('checkAdminUsernameAvailable');
+
+    const adminsPage = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/admin/AdminsPage.tsx'),
+      'utf-8'
+    );
+    expect(adminsPage).toContain('updateCompanyAdminPermissions');
+    expect(adminsPage).toContain('AdminAccessBlocksSelector');
+
+    const schedulesPage = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/admin/SchedulesPage.tsx'),
+      'utf-8'
+    );
+    expect(schedulesPage).toContain("where('companyId', '==', profile.companyId)");
+    expect(schedulesPage).not.toContain('array-contains');
   });
 });

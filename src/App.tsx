@@ -124,7 +124,12 @@ function HomeRedirect() {
     return <Navigate to="/login" replace />;
   }
 
-  return <Navigate to={getAuthorizedHomePath(profile.role, modulePermissions)} replace />;
+  return (
+    <Navigate
+      to={getAuthorizedHomePath(profile.role, modulePermissions, profile.adminModules)}
+      replace
+    />
+  );
 }
 
 function AppShell() {

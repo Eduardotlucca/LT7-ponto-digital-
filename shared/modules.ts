@@ -551,10 +551,56 @@ export function validateStrictModulePermissionsPayload(
   };
 }
 
+export type AdminModuleOverrides = Partial<Record<AdminModuleKey, boolean>> | null | undefined;
+
+export function createFullAdminModulePermissions(): AdminModulePermissions {
+  return { ...DEFAULT_MODULE_PERMISSIONS.administrador };
+}
+
+export function normalizeAdminModuleOverrides(raw: unknown): AdminModulePermissions | null {
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+  const hasAnyBoolean = ADMIN_MODULE_KEYS.some((key) => typeof raw[key] === 'boolean');
+  if (!hasAnyBoolean) {
+    return null;
+  }
+  const result = {} as AdminModulePermissions;
+  for (const key of ADMIN_MODULE_KEYS) {
+    result[key] = raw[key] === true;
+  }
+  return result;
+}
+
+export function validateAdminModuleOverridesPayload(
+  raw: unknown
+): { valid: true; normalized: AdminModulePermissions } | { valid: false; error: string } {
+  const parsed = readStrictRoleMap(ADMIN_MODULE_KEYS, raw, 'administrador');
+  if (!parsed.valid) {
+    return parsed;
+  }
+  return {
+    valid: true,
+    normalized: parsed.value,
+  };
+}
+
+export function countEnabledAdminModules(
+  permissions: ModulePermissionsState | null | undefined,
+  userAdminModules?: AdminModuleOverrides
+): { enabled: number; total: number } {
+  const total = ADMIN_MODULE_KEYS.length;
+  const enabled = ADMIN_MODULE_KEYS.filter((key) =>
+    isModuleEnabledForRole(permissions, 'ADMINISTRADOR', key, userAdminModules)
+  ).length;
+  return { enabled, total };
+}
+
 export function isModuleEnabledForRole(
   permissions: ModulePermissionsState | null | undefined,
   callerRole: AppHierarchyRole | null | undefined,
-  moduleKey: AppModuleKey
+  moduleKey: AppModuleKey,
+  userAdminModules?: AdminModuleOverrides
 ): boolean {
   if (!callerRole) return false;
   const def = getModuleDefinition(moduleKey);
@@ -577,7 +623,12 @@ export function isModuleEnabledForRole(
 
   if (callerRole === 'ADMINISTRADOR') {
     if (def.role !== 'ADMINISTRADOR') return false;
-    return permissions.administrador[moduleKey as AdminModuleKey] === true;
+    const globalEnabled = permissions.administrador[moduleKey as AdminModuleKey] === true;
+    if (!globalEnabled) return false;
+    if (userAdminModules && typeof userAdminModules === 'object') {
+      return userAdminModules[moduleKey as AdminModuleKey] === true;
+    }
+    return true;
   }
 
   if (callerRole === 'FUNCIONARIO') {
@@ -590,10 +641,13 @@ export function isModuleEnabledForRole(
 
 export function resolveFirstAuthorizedRoute(
   permissions: ModulePermissionsState | null | undefined,
-  role: AppHierarchyRole
+  role: AppHierarchyRole,
+  userAdminModules?: AdminModuleOverrides
 ): string | null {
   const candidates = getModulesForRole(role);
-  const firstEnabled = candidates.find((mod) => isModuleEnabledForRole(permissions, role, mod.key));
+  const firstEnabled = candidates.find((mod) =>
+    isModuleEnabledForRole(permissions, role, mod.key, userAdminModules)
+  );
   return firstEnabled?.route ?? null;
 }
 
@@ -651,10 +705,13 @@ export function resolveRequiredModulesForApiRoute(
 export function isAnyRequiredModuleEnabled(
   permissions: ModulePermissionsState | null | undefined,
   callerRole: AppHierarchyRole,
-  requirement: ApiModuleRequirement | null
+  requirement: ApiModuleRequirement | null,
+  userAdminModules?: AdminModuleOverrides
 ): boolean {
   if (!requirement) return true;
-  return requirement.anyOf.some((key) => isModuleEnabledForRole(permissions, callerRole, key));
+  return requirement.anyOf.some((key) =>
+    isModuleEnabledForRole(permissions, callerRole, key, userAdminModules)
+  );
 }
 
 export type ModulePermissionsFetchResult =

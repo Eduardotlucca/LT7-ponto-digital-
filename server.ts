@@ -39,9 +39,11 @@ import {
   ModulePermissionsCache,
   createDefaultModulePermissions,
   isAnyRequiredModuleEnabled,
+  normalizeAdminModuleOverrides,
   parsePersistedModulePermissions,
   resolveRequiredModulesForApiRoute,
   validateStrictModulePermissionsPayload,
+  type AdminModulePermissions,
   type AppHierarchyRole,
   type ModulePermissionsFetchResult,
   type ModulePermissionsState,
@@ -162,6 +164,7 @@ interface CallerUserProfile {
   accessDeleted: boolean;
   authMode: string | null;
   revokedAtIso: string | null;
+  adminModules?: AdminModulePermissions | null;
 }
 
 interface AuthenticatedRequest extends Request {
@@ -755,7 +758,12 @@ function createRequireFirebaseAuth(runtime: ServerRuntimeContext) {
         }
         if (
           modulesRes.status !== 'OK' ||
-          !isAnyRequiredModuleEnabled(modulesRes.permissions, callerRole, requirement)
+          !isAnyRequiredModuleEnabled(
+            modulesRes.permissions,
+            callerRole,
+            requirement,
+            existingProfile.adminModules
+          )
         ) {
           recordServerSecurityEvent(
             {
@@ -2814,6 +2822,13 @@ async function fetchUserProfileRest(
       return { status: 'NOT_FOUND' };
     }
 
+    const rawAdminModulesMap = fields.adminModules?.mapValue?.fields;
+    const parsedAdminModulesInput: Record<string, unknown> | null = rawAdminModulesMap
+      ? Object.fromEntries(
+          Object.entries(rawAdminModulesMap).map(([key, val]) => [key, val?.booleanValue])
+        )
+      : null;
+
     return {
       status: 'OK',
       data: {
@@ -2823,6 +2838,7 @@ async function fetchUserProfileRest(
         accessDeleted: Boolean(fields.accessDeleted?.booleanValue),
         authMode: fields.authMode?.stringValue ?? null,
         revokedAtIso: fields.revokedAtIso?.stringValue ?? null,
+        adminModules: normalizeAdminModuleOverrides(parsedAdminModulesInput),
       },
     };
   } catch (err) {
@@ -3623,21 +3639,13 @@ function mountPushRoutes(
 
       const lisbonCtx = getLisbonDateContext();
 
-      const scopeFilter = isSuperadminCaller
-        ? {
-            fieldFilter: {
-              field: { fieldPath: 'companyId' },
-              op: 'EQUAL',
-              value: { stringValue: companyId },
-            },
-          }
-        : {
-            fieldFilter: {
-              field: { fieldPath: 'adminUids' },
-              op: 'ARRAY_CONTAINS',
-              value: { stringValue: decoded.uid },
-            },
-          };
+      const scopeFilter = {
+        fieldFilter: {
+          field: { fieldPath: 'companyId' },
+          op: 'EQUAL',
+          value: { stringValue: companyId },
+        },
+      };
 
       const [empDocs, schedDocs, entryDocs, subDocs] = await Promise.all([
         runFirestoreQueryRest(
@@ -4294,9 +4302,9 @@ async function computeAuthoritativeWorkdayReport(params: {
       );
     }
   } else {
-    const scopeField = callerRole === 'SUPERADMIN' ? 'companyId' : 'adminUids';
-    const scopeOp = callerRole === 'SUPERADMIN' ? 'EQUAL' : 'ARRAY_CONTAINS';
-    const scopeVal = callerRole === 'SUPERADMIN' ? companyId : callerUid;
+    const scopeField = 'companyId';
+    const scopeOp = 'EQUAL';
+    const scopeVal = companyId;
 
     const buildQuery = (collectionId: string, limit: number) =>
       runFirestoreQueryRest(

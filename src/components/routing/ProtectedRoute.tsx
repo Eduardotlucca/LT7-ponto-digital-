@@ -1,6 +1,7 @@
 import { Link, Navigate, Outlet } from 'react-router-dom';
 import { Lock, LogOut } from 'lucide-react';
 import {
+  AdminModuleOverrides,
   AppModuleKey,
   ModulePermissionsState,
   resolveFirstAuthorizedRoute,
@@ -26,12 +27,16 @@ export function getHomePathForRole(role: UserRole): string {
 
 export function getAuthorizedHomePath(
   role: UserRole,
-  modulePermissions?: ModulePermissionsState | null
+  modulePermissions?: ModulePermissionsState | null,
+  userAdminModules?: AdminModuleOverrides
 ): string {
   if (!modulePermissions) {
     return getHomePathForRole(role);
   }
-  return resolveFirstAuthorizedRoute(modulePermissions, role) ?? getHomePathForRole(role);
+  return (
+    resolveFirstAuthorizedRoute(modulePermissions, role, userAdminModules) ??
+    getHomePathForRole(role)
+  );
 }
 
 export function ProtectedRoute({ allowedRoles }: { allowedRoles: UserRole[] }) {
@@ -78,7 +83,12 @@ export function ProtectedRoute({ allowedRoles }: { allowedRoles: UserRole[] }) {
   }
 
   if (!allowedRoles.includes(profile.role)) {
-    return <Navigate to={getAuthorizedHomePath(profile.role, modulePermissions)} replace />;
+    return (
+      <Navigate
+        to={getAuthorizedHomePath(profile.role, modulePermissions, profile.adminModules)}
+        replace
+      />
+    );
   }
 
   if (profile.forcePasswordChange) {
@@ -100,7 +110,11 @@ export function ModuleGuard({ moduleKey }: { moduleKey: AppModuleKey }) {
     return <Outlet />;
   }
 
-  const authorizedRoute = resolveFirstAuthorizedRoute(modulePermissions, profile.role);
+  const authorizedRoute = resolveFirstAuthorizedRoute(
+    modulePermissions,
+    profile.role,
+    profile.adminModules
+  );
 
   return (
     <div className="mx-auto my-6 max-w-lg rounded-2xl border border-rose-200 bg-white p-6 text-center shadow-xs sm:my-10 sm:p-8">

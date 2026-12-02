@@ -55,10 +55,7 @@ export function SchedulesPage() {
     }
     setLoading(true);
     try {
-      const scopeConstraint =
-        profile.role === 'SUPERADMIN'
-          ? where('companyId', '==', profile.companyId)
-          : where('adminUids', 'array-contains', profile.uid);
+      const scopeConstraint = where('companyId', '==', profile.companyId);
       const snap = await getDocs(query(collection(db, 'schedules'), scopeConstraint));
       setSchedules(
         snap.docs
@@ -70,7 +67,7 @@ export function SchedulesPage() {
     } finally {
       setLoading(false);
     }
-  }, [profile?.companyId, profile?.role, profile?.uid]);
+  }, [profile?.companyId, profile?.uid]);
 
   useEffect(() => {
     void loadSchedules();

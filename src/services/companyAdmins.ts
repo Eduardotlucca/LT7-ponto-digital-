@@ -11,6 +11,11 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import {
+  AdminModulePermissions,
+  normalizeAdminModuleOverrides,
+  validateAdminModuleOverridesPayload,
+} from '../../shared/modules';
 import { db, getProvisioningAuth } from '../config/firebase';
 import { apiRequest, isApiBackendUnavailableError } from './api';
 import { recordAuditEntry } from './audit';
@@ -32,13 +37,24 @@ export function buildSyntheticAdminEmail(username: string, companyId: string): s
   return `${safeUsername}.${safeCompany}@adm.lt7ponto.pt`;
 }
 
+export async function checkAdminUsernameAvailable(rawUsername: string): Promise<boolean> {
+  const username = normalizeAdminUsername(rawUsername);
+  if (!isValidAdminUsernameFormat(username)) {
+    return false;
+  }
+  const [adminSnap, appSnap] = await Promise.all([
+    getDoc(doc(db, 'adminUsernames', username)),
+    getDoc(doc(db, 'appUsernames', username)),
+  ]);
+  return !adminSnap.exists() && !appSnap.exists();
+}
+
 export async function syncCompanyAdminUids(params: {
   companyId: string;
   nextAdminUids: string[];
   callerUid: string;
-  isSuperadmin: boolean;
 }): Promise<string[]> {
-  const { companyId, nextAdminUids, callerUid, isSuperadmin } = params;
+  const { companyId, nextAdminUids, callerUid } = params;
   await assertActiveDeviceSession(callerUid);
   const normalizedUids = Array.from(
     new Set(nextAdminUids.filter((u): u is string => typeof u === 'string' && u.length > 0))
@@ -64,10 +80,10 @@ export async function syncCompanyAdminUids(params: {
   const refsToUpdate: ReturnType<typeof doc>[] = [];
 
   for (const colName of mutableCollections) {
-    const q = isSuperadmin
-      ? query(collection(db, colName), where('companyId', '==', companyId))
-      : query(collection(db, colName), where('adminUids', 'array-contains', callerUid));
-    const snap = await getDocs(q);
+    const snap = await getDocs(
+      query(collection(db, colName), where('companyId', '==', companyId))
+    ).catch(() => null);
+    if (!snap) continue;
     for (const d of snap.docs) {
       const data = d.data() as { companyId?: string; status?: string };
       if (data.companyId !== companyId) continue;
@@ -101,13 +117,19 @@ export async function createCompanyAdminAccount(params: {
   password: string;
   phone?: string;
   jobTitle?: string;
+  adminModules?: AdminModulePermissions | null;
   actor: {
     uid: string;
     role: UserRole;
     fullName: string;
     username?: string;
   };
-}): Promise<{ uid: string; username: string; nextAdminUids: string[] }> {
+}): Promise<{
+  uid: string;
+  username: string;
+  nextAdminUids: string[];
+  adminModules: AdminModulePermissions | null;
+}> {
   const {
     companyId,
     companyName,
@@ -117,6 +139,7 @@ export async function createCompanyAdminAccount(params: {
     password,
     phone,
     jobTitle,
+    adminModules = null,
     actor,
   } = params;
 
@@ -134,6 +157,15 @@ export async function createCompanyAdminAccount(params: {
   }
   if (currentAdminUids.length >= 25) {
     throw new Error('Limite máximo de 25 administradores ativos por empresa atingido.');
+  }
+
+  let normalizedAdminModules: AdminModulePermissions | null = null;
+  if (adminModules !== null && adminModules !== undefined) {
+    const validation = validateAdminModuleOverridesPayload(adminModules);
+    if (!validation.valid) {
+      throw new Error(validation.error);
+    }
+    normalizedAdminModules = validation.normalized;
   }
 
   await assertActiveDeviceSession(actor.uid);
@@ -172,6 +204,7 @@ export async function createCompanyAdminAccount(params: {
       role: 'ADMINISTRADOR',
       companyId,
       jobTitle: jobTitle?.trim().slice(0, 100) || 'Administrador da Empresa',
+      adminModules: normalizedAdminModules,
       active: true,
       createdByUid: actor.uid,
       createdAt: serverTimestamp(),
@@ -196,7 +229,6 @@ export async function createCompanyAdminAccount(params: {
       companyId,
       nextAdminUids,
       callerUid: actor.uid,
-      isSuperadmin: actor.role === 'SUPERADMIN',
     });
 
     await recordAuditEntry({
@@ -220,7 +252,61 @@ export async function createCompanyAdminAccount(params: {
     await signOut(provisioningAuth).catch(() => undefined);
   }
 
-  return { uid: newUid, username, nextAdminUids: syncedUids };
+  return { uid: newUid, username, nextAdminUids: syncedUids, adminModules: normalizedAdminModules };
+}
+
+export async function updateCompanyAdminPermissions(params: {
+  companyId: string;
+  companyName: string;
+  companyAdminUids: string[];
+  targetProfile: UserProfileRecord;
+  adminModules: AdminModulePermissions | null;
+  actor: {
+    uid: string;
+    role: UserRole;
+    fullName: string;
+    username?: string;
+  };
+}): Promise<AdminModulePermissions | null> {
+  const { companyId, companyName, companyAdminUids, targetProfile, adminModules, actor } = params;
+
+  if (targetProfile.companyId !== companyId || targetProfile.role !== 'ADMINISTRADOR') {
+    throw new Error('Administrador não pertence a esta empresa.');
+  }
+  if (actor.role !== 'SUPERADMIN' && targetProfile.uid === actor.uid) {
+    throw new Error('Por segurança, não pode alterar os seus próprios blocos de acesso.');
+  }
+
+  let normalizedModules: AdminModulePermissions | null = null;
+  if (adminModules !== null) {
+    const validation = validateAdminModuleOverridesPayload(adminModules);
+    if (!validation.valid) {
+      throw new Error(validation.error);
+    }
+    normalizedModules = validation.normalized;
+  }
+
+  await assertActiveDeviceSession(actor.uid);
+
+  await updateDoc(doc(db, 'users', targetProfile.uid), {
+    adminModules: normalizedModules,
+    updatedAt: serverTimestamp(),
+  });
+
+  await recordAuditEntry({
+    companyId,
+    actorUid: actor.uid,
+    actorRole: actor.role,
+    actorName: actor.fullName,
+    actorUsername: actor.username,
+    action: 'ADMIN_PERMISSOES_ATUALIZADAS',
+    targetCollection: 'users',
+    targetId: targetProfile.uid,
+    summary: `Blocos de acesso de "${targetProfile.fullName}"${targetProfile.username ? ` (@${targetProfile.username})` : ''} atualizados na empresa ${companyName}.`,
+    adminUids: companyAdminUids.slice(0, 25),
+  });
+
+  return normalizedModules;
 }
 
 export async function toggleCompanyAdminStatus(params: {
@@ -274,7 +360,6 @@ export async function toggleCompanyAdminStatus(params: {
     companyId,
     nextAdminUids,
     callerUid: actor.uid,
-    isSuperadmin: actor.role === 'SUPERADMIN',
   });
 
   try {
@@ -312,64 +397,75 @@ export async function listCompanyAdmins(params: {
   companyId: string;
   companyAdminUids: string[];
   callerUid: string;
-  isSuperadmin: boolean;
 }): Promise<UserProfileRecord[]> {
-  const { companyId, companyAdminUids, callerUid, isSuperadmin } = params;
+  const { companyId, companyAdminUids, callerUid } = params;
 
   await assertActiveDeviceSession(callerUid);
 
-  const candidateUids = new Set<string>(companyAdminUids);
+  const [usersSnap, usernameSnap] = await Promise.all([
+    getDocs(query(collection(db, 'users'), where('companyId', '==', companyId))),
+    getDocs(query(collection(db, 'adminUsernames'), where('companyId', '==', companyId))).catch(
+      () => null
+    ),
+  ]);
 
-  const usernameQuery = isSuperadmin
-    ? query(collection(db, 'adminUsernames'), where('companyId', '==', companyId))
-    : query(collection(db, 'adminUsernames'), where('adminUids', 'array-contains', callerUid));
+  const byUid = new Map<string, UserProfileRecord>();
+  for (const d of usersSnap.docs) {
+    const data = d.data() as UserProfileRecord;
+    if (data.companyId !== companyId || data.role !== 'ADMINISTRADOR') continue;
+    byUid.set(data.uid, {
+      ...data,
+      adminModules: normalizeAdminModuleOverrides(data.adminModules),
+    });
+  }
 
-  const usernameSnap = await getDocs(usernameQuery);
+  const missingUids = new Set<string>(companyAdminUids);
   const usernameRecordsByUid = new Map<string, AdminUsernameRecord>();
-  for (const d of usernameSnap.docs) {
-    const rec = { id: d.id, ...d.data() } as AdminUsernameRecord;
-    if (rec.companyId !== companyId) continue;
-    candidateUids.add(rec.uid);
-    usernameRecordsByUid.set(rec.uid, rec);
+  if (usernameSnap) {
+    for (const d of usernameSnap.docs) {
+      const rec = { id: d.id, ...d.data() } as AdminUsernameRecord;
+      if (rec.companyId !== companyId) continue;
+      missingUids.add(rec.uid);
+      usernameRecordsByUid.set(rec.uid, rec);
+    }
   }
 
-  if (isSuperadmin) {
-    const usersSnap = await getDocs(
-      query(collection(db, 'users'), where('companyId', '==', companyId))
-    );
-    const profiles = usersSnap.docs
-      .map((d) => d.data() as UserProfileRecord)
-      .filter((u) => u.role === 'ADMINISTRADOR');
-    return profiles.sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'));
-  }
-
-  const fetched = await Promise.all(
-    Array.from(candidateUids).map(async (uid) => {
-      try {
-        const snap = await getDoc(doc(db, 'users', uid));
-        if (!snap.exists()) return null;
-        const data = snap.data() as UserProfileRecord;
-        if (data.companyId !== companyId || data.role !== 'ADMINISTRADOR') return null;
-        return data;
-      } catch {
+  await Promise.all(
+    Array.from(missingUids)
+      .filter((uid) => !byUid.has(uid))
+      .map(async (uid) => {
+        try {
+          const snap = await getDoc(doc(db, 'users', uid));
+          if (snap.exists()) {
+            const data = snap.data() as UserProfileRecord;
+            if (data.companyId === companyId && data.role === 'ADMINISTRADOR') {
+              byUid.set(data.uid, {
+                ...data,
+                adminModules: normalizeAdminModuleOverrides(data.adminModules),
+              });
+              return;
+            }
+          }
+        } catch {
+          // fallback abaixo
+        }
         const fallback = usernameRecordsByUid.get(uid);
-        if (!fallback) return null;
-        return {
-          uid: fallback.uid,
-          fullName: fallback.username,
-          email: fallback.authEmail,
-          username: fallback.username,
-          authEmail: fallback.authEmail,
-          authMode: 'USERNAME_PASSWORD',
-          role: 'ADMINISTRADOR',
-          companyId: fallback.companyId,
-          active: fallback.active,
-        } satisfies UserProfileRecord;
-      }
-    })
+        if (fallback) {
+          byUid.set(fallback.uid, {
+            uid: fallback.uid,
+            fullName: fallback.username,
+            email: fallback.authEmail,
+            username: fallback.username,
+            authEmail: fallback.authEmail,
+            authMode: 'USERNAME_PASSWORD',
+            role: 'ADMINISTRADOR',
+            companyId: fallback.companyId,
+            active: fallback.active,
+            adminModules: null,
+          });
+        }
+      })
   );
 
-  return fetched
-    .filter((u): u is UserProfileRecord => Boolean(u))
-    .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'));
+  return Array.from(byUid.values()).sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-PT'));
 }

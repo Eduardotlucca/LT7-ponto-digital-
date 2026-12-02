@@ -6,6 +6,7 @@ import {
   SESSION_LOGGED_OUT_MARKER,
   SESSION_REPLACED_CODE,
   SESSION_REQUIRED_CODE,
+  SESSION_VALIDATION_UNAVAILABLE_CODE,
   evaluateSingleSessionAccess,
   isValidSessionTokenFormat,
 } from '../shared/sessionControl';
@@ -96,16 +97,20 @@ describe('Controlo centralizado de sessões simultâneas', () => {
     const missingHeaderProtected = evaluateSingleSessionAccess({
       sessionHeaderId: undefined,
       storedSession: null,
+      sessionFetchStatus: 'NOT_FOUND',
     });
     expect(missingHeaderProtected.allowed).toBe(false);
+    expect(missingHeaderProtected.statusCode).toBe(401);
     expect(missingHeaderProtected.code).toBe(SESSION_REQUIRED_CODE);
 
-    const bootstrapVerifySession = evaluateSingleSessionAccess({
-      sessionHeaderId: undefined,
+    const unavailableBackend = evaluateSingleSessionAccess({
+      sessionHeaderId: oldSessionId,
       storedSession: null,
+      sessionFetchStatus: 'ERROR',
     });
-    expect(bootstrapVerifySession.allowed).toBe(false);
-    expect(bootstrapVerifySession.code).toBe(SESSION_REQUIRED_CODE);
+    expect(unavailableBackend.allowed).toBe(false);
+    expect(unavailableBackend.statusCode).toBe(503);
+    expect(unavailableBackend.code).toBe(SESSION_VALIDATION_UNAVAILABLE_CODE);
   });
 
   it('isola o identificador local da sessão por utilizador e gera tokens válidos', () => {

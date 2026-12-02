@@ -1,3 +1,5 @@
+import type { AdminModulePermissions } from '../../shared/modules';
+
 export type UserRole = 'SUPERADMIN' | 'ADMINISTRADOR' | 'FUNCIONARIO';
 
 export type CompanyStatus = 'ATIVA' | 'SUSPENSA' | 'TRIAL';
@@ -106,6 +108,7 @@ export interface UserProfileRecord {
   accessDeleted?: boolean;
   revokedAtIso?: string | null;
   preferredLanguage?: 'pt' | 'en';
+  adminModules?: AdminModulePermissions | null;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

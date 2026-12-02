@@ -51,10 +51,7 @@ export function AdminDashboardPage() {
     setLoading(true);
     try {
       const cid = profile.companyId;
-      const scopeConstraint =
-        profile.role === 'SUPERADMIN'
-          ? where('companyId', '==', cid)
-          : where('adminUids', 'array-contains', profile.uid);
+      const scopeConstraint = where('companyId', '==', cid);
 
       const [empSnap, wpSnap, entriesSnap, occSnap] = await Promise.all([
         canReadEmployees
@@ -110,7 +107,6 @@ export function AdminDashboardPage() {
     canReadOccurrences,
     canReadWorkplaces,
     profile?.companyId,
-    profile?.role,
     profile?.uid,
   ]);
 
@@ -126,10 +122,7 @@ export function AdminDashboardPage() {
       return;
     }
     const cid = profile.companyId;
-    const scopeConstraint =
-      profile.role === 'SUPERADMIN'
-        ? where('companyId', '==', cid)
-        : where('adminUids', 'array-contains', profile.uid);
+    const scopeConstraint = where('companyId', '==', cid);
 
     const unsubscribe = onSnapshot(
       query(collection(db, 'timeEntries'), scopeConstraint),
@@ -146,7 +139,7 @@ export function AdminDashboardPage() {
     );
 
     return () => unsubscribe();
-  }, [canReadEntries, profile?.companyId, profile?.role, profile?.uid]);
+  }, [canReadEntries, profile?.companyId, profile?.uid]);
 
   const activeEmployees = employees.filter((e) => e.status === 'ATIVO').length;
   const pendingOccurrences = occurrences.filter((o) => o.status === 'PENDENTE').length;

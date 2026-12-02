@@ -8,28 +8,46 @@ import {
   Loader2,
   Plus,
   ShieldCheck,
+  SlidersHorizontal,
   UserCheck,
   UserPlus,
   UserX,
+  X,
 } from 'lucide-react';
 import { updatePassword } from 'firebase/auth';
+import { AdminModulePermissions, countEnabledAdminModules } from '../../../shared/modules';
+import { AdminAccessBlocksSelector } from '../../components/admin/AdminAccessBlocksSelector';
 import { PageHeader } from '../../components/common/PageHeader';
 import { auth, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
-import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import {
   createCompanyAdminAccount,
   listCompanyAdmins,
   toggleCompanyAdminStatus,
+  updateCompanyAdminPermissions,
 } from '../../services/companyAdmins';
+import { assertActiveDeviceSession } from '../../services/sessionGuard';
 import { OperationType, UserProfileRecord } from '../../types/domain';
 import { mapFirebaseAuthError } from '../../utils/firebaseAuthErrors';
 import { formatDateTimePT } from '../../utils/formatters';
 
+function generateRandomPassword(length = 10): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#';
+  const values = new Uint32Array(length);
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(values);
+  } else {
+    for (let i = 0; i < length; i += 1) {
+      values[i] = Math.floor(Math.random() * chars.length);
+    }
+  }
+  return Array.from(values, (v) => chars[v % chars.length]).join('');
+}
+
 export function AdminsPage() {
-  const { profile, company, refreshSession } = useAuth();
+  const { profile, company, modulePermissions, refreshSession } = useAuth();
   const { language, tx } = useLanguage();
   const [admins, setAdmins] = useState<UserProfileRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -40,12 +58,17 @@ export function AdminsPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [phone, setPhone] = useState('');
   const [jobTitle, setJobTitle] = useState('');
+  const [newAdminModules, setNewAdminModules] = useState<AdminModulePermissions | null>(null);
 
   const [newOwnPassword, setNewOwnPassword] = useState('');
   const [updatingOwnPassword, setUpdatingOwnPassword] = useState(false);
 
   const [creating, setCreating] = useState(false);
   const [togglingUid, setTogglingUid] = useState<string | null>(null);
+  const [editingAccessAdmin, setEditingAccessAdmin] = useState<UserProfileRecord | null>(null);
+  const [editingAccessMap, setEditingAccessMap] = useState<AdminModulePermissions | null>(null);
+  const [savingAccess, setSavingAccess] = useState(false);
+
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -60,7 +83,6 @@ export function AdminsPage() {
         companyId: company.id,
         companyAdminUids: company.adminUids ?? [],
         callerUid: profile.uid,
-        isSuperadmin: profile.role === 'SUPERADMIN',
       });
       setAdmins(adminList);
     } catch (err) {
@@ -68,7 +90,7 @@ export function AdminsPage() {
     } finally {
       setLoading(false);
     }
-  }, [company, profile?.companyId, profile?.role, profile?.uid]);
+  }, [company, profile?.companyId, profile?.uid]);
 
   useEffect(() => {
     void loadAdmins();
@@ -91,6 +113,7 @@ export function AdminsPage() {
         password,
         phone,
         jobTitle,
+        adminModules: newAdminModules,
         actor: {
           uid: profile.uid,
           role: profile.role,
@@ -99,10 +122,11 @@ export function AdminsPage() {
         },
       });
 
+      const { enabled, total } = countEnabledAdminModules(modulePermissions, newAdminModules);
       setSuccessMsg(
         tx(
-          `Administrador criado com sucesso (@${result.username}). Já pode iniciar sessão com nome de utilizador e palavra-passe.`,
-          `Administrator created successfully (@${result.username}). They can now sign in with username and password.`
+          `Administrador criado com sucesso (@${result.username} · ${enabled}/${total} blocos ativos). Já pode iniciar sessão com nome de utilizador e palavra-passe.`,
+          `Administrator created successfully (@${result.username} · ${enabled}/${total} active blocks). They can now sign in with username and password.`
         )
       );
       setFullName('');
@@ -110,12 +134,51 @@ export function AdminsPage() {
       setPassword('');
       setPhone('');
       setJobTitle('');
+      setNewAdminModules(null);
       await refreshSession();
       await loadAdmins();
     } catch (err) {
       setErrorMsg(mapFirebaseAuthError(err, 'PROVISION', language));
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleSaveEditedAccess = async () => {
+    if (!company || !profile || !editingAccessAdmin) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setSavingAccess(true);
+    try {
+      await updateCompanyAdminPermissions({
+        companyId: company.id,
+        companyName: company.name,
+        companyAdminUids: company.adminUids ?? [],
+        targetProfile: editingAccessAdmin,
+        adminModules: editingAccessMap,
+        actor: {
+          uid: profile.uid,
+          role: profile.role,
+          fullName: profile.fullName,
+          username: profile.username,
+        },
+      });
+      setSuccessMsg(
+        tx(
+          `Blocos de acesso de "${editingAccessAdmin.fullName}" atualizados.`,
+          `Access blocks updated for "${editingAccessAdmin.fullName}".`
+        )
+      );
+      setEditingAccessAdmin(null);
+      await loadAdmins();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : tx('Erro ao atualizar blocos de acesso.', 'Failed to update access blocks.')
+      );
+    } finally {
+      setSavingAccess(false);
     }
   };
 
@@ -213,8 +276,8 @@ export function AdminsPage() {
       <PageHeader
         title={tx('Administradores da empresa', 'Company administrators')}
         subtitle={tx(
-          `Gestão de acessos administrativos restritos exclusivamente a ${company?.name ?? 'esta empresa'}.`,
-          `Management of administrative accounts restricted exclusively to ${company?.name ?? 'this company'}.`
+          `Gestão de acessos administrativos e blocos modulares restritos exclusivamente a ${company?.name ?? 'esta empresa'}.`,
+          `Management of administrative accounts and module access blocks restricted exclusively to ${company?.name ?? 'this company'}.`
         )}
       />
 
@@ -226,8 +289,8 @@ export function AdminsPage() {
           </p>
           <p className="mt-0.5 text-indigo-900">
             {tx(
-              `Todos os administradores criados nesta secção ficam obrigatoriamente vinculados a ${company?.name ?? ''} e operam sem qualquer visibilidade sobre outras empresas.`,
-              `All administrators created here are bound exclusively to ${company?.name ?? ''} with zero visibility across other companies.`
+              `Todos os administradores criados nesta secção ficam obrigatoriamente vinculados a ${company?.name ?? ''} e partilham automaticamente os horários, obras e funcionários da empresa.`,
+              `All administrators created here are bound exclusively to ${company?.name ?? ''} and automatically share the company's schedules, sites, and employees.`
             )}
           </p>
         </div>
@@ -300,10 +363,22 @@ export function AdminsPage() {
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-slate-700">
-                {tx('Palavra-passe individual', 'Individual password')}{' '}
-                <span className="text-rose-600">*</span>
-              </label>
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Palavra-passe individual', 'Individual password')}{' '}
+                  <span className="text-rose-600">*</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPassword(generateRandomPassword());
+                    setShowPassword(true);
+                  }}
+                  className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800"
+                >
+                  {tx('Gerar automática', 'Generate')}
+                </button>
+              </div>
               <div className="relative mt-1">
                 <input
                   required
@@ -351,6 +426,12 @@ export function AdminsPage() {
               />
             </div>
           </div>
+
+          <AdminAccessBlocksSelector
+            value={newAdminModules}
+            onChange={setNewAdminModules}
+            globalPermissions={modulePermissions}
+          />
 
           <button
             type="submit"
@@ -452,6 +533,7 @@ export function AdminsPage() {
                   <th className="px-5 py-3">{tx('Nome', 'Name')}</th>
                   <th className="px-5 py-3">{tx('Utilizador / Identificador', 'Username / ID')}</th>
                   <th className="px-5 py-3">{tx('Cargo', 'Role')}</th>
+                  <th className="px-5 py-3">{tx('Blocos de acesso', 'Access blocks')}</th>
                   <th className="px-5 py-3">{tx('Último acesso', 'Last access')}</th>
                   <th className="px-5 py-3">{tx('Estado', 'Status')}</th>
                   <th className="px-5 py-3 text-right">{tx('Ações', 'Actions')}</th>
@@ -461,6 +543,12 @@ export function AdminsPage() {
                 {admins.map((admin) => {
                   const isSelf = admin.uid === profile?.uid;
                   const isBusy = togglingUid === admin.uid;
+                  const canEditBlocks = profile?.role === 'SUPERADMIN' || !isSelf;
+                  const { enabled, total } = countEnabledAdminModules(
+                    modulePermissions,
+                    admin.adminModules
+                  );
+                  const isCustom = Boolean(admin.adminModules);
                   return (
                     <tr key={admin.uid}>
                       <td className="px-5 py-3.5 font-semibold text-slate-900">
@@ -476,6 +564,20 @@ export function AdminsPage() {
                       </td>
                       <td className="px-5 py-3.5 text-slate-600">
                         {admin.jobTitle || tx('Administrador', 'Administrator')}
+                      </td>
+                      <td className="px-5 py-3.5">
+                        <span
+                          className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                            isCustom ? 'bg-amber-50 text-amber-800' : 'bg-indigo-50 text-indigo-700'
+                          }`}
+                        >
+                          {isCustom
+                            ? tx(
+                                `Personalizado (${enabled}/${total})`,
+                                `Custom (${enabled}/${total})`
+                              )
+                            : tx(`Completo (${enabled}/${total})`, `Full (${enabled}/${total})`)}
+                        </span>
                       </td>
                       <td className="px-5 py-3.5 text-slate-500 tabular-nums">
                         {admin.lastLoginAtIso
@@ -494,25 +596,39 @@ export function AdminsPage() {
                         </span>
                       </td>
                       <td className="px-5 py-3.5 text-right">
-                        <button
-                          type="button"
-                          disabled={isSelf || isBusy}
-                          onClick={() => void handleToggleStatus(admin)}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                        >
-                          {isBusy ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : admin.active ? (
-                            <UserX className="h-3.5 w-3.5 text-rose-600" />
-                          ) : (
-                            <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
-                          )}
-                          <span>
-                            {admin.active
-                              ? tx('Desativar', 'Deactivate')
-                              : tx('Ativar', 'Activate')}
-                          </span>
-                        </button>
+                        <div className="inline-flex flex-wrap justify-end gap-1.5">
+                          <button
+                            type="button"
+                            disabled={!canEditBlocks}
+                            onClick={() => {
+                              setEditingAccessAdmin(admin);
+                              setEditingAccessMap(admin.adminModules ?? null);
+                            }}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-indigo-200 px-3 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-40"
+                          >
+                            <SlidersHorizontal className="h-3.5 w-3.5" />
+                            <span>{tx('Acessos', 'Access')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSelf || isBusy}
+                            onClick={() => void handleToggleStatus(admin)}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : admin.active ? (
+                              <UserX className="h-3.5 w-3.5 text-rose-600" />
+                            ) : (
+                              <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
+                            )}
+                            <span>
+                              {admin.active
+                                ? tx('Desativar', 'Deactivate')
+                                : tx('Ativar', 'Activate')}
+                            </span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -522,6 +638,61 @@ export function AdminsPage() {
           </div>
         )}
       </section>
+
+      {editingAccessAdmin && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-0 backdrop-blur-xs sm:items-center sm:p-4">
+          <div className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-5 pb-safe-modal shadow-xl sm:rounded-2xl sm:p-6">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  {tx('Gerir blocos de acesso', 'Manage access blocks')}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {editingAccessAdmin.fullName} ·{' '}
+                  {editingAccessAdmin.username
+                    ? `@${editingAccessAdmin.username}`
+                    : editingAccessAdmin.email}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingAccessAdmin(null)}
+                aria-label={tx('Fechar', 'Close')}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              <AdminAccessBlocksSelector
+                value={editingAccessMap}
+                onChange={setEditingAccessMap}
+                globalPermissions={modulePermissions}
+              />
+
+              <div className="flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setEditingAccessAdmin(null)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  {tx('Cancelar', 'Cancel')}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingAccess}
+                  onClick={() => void handleSaveEditedAccess()}
+                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {savingAccess && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{tx('Guardar blocos de acesso', 'Save access blocks')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

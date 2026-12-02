@@ -1047,11 +1047,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         setRawProfile((prev) => {
           if (!prev) return data;
+          const prevModulesJson = JSON.stringify(prev.adminModules ?? null);
+          const nextModulesJson = JSON.stringify(data.adminModules ?? null);
           if (
             prev.preferredLanguage === data.preferredLanguage &&
             prev.forcePasswordChange === data.forcePasswordChange &&
             prev.fullName === data.fullName &&
-            prev.revokedAtIso === data.revokedAtIso
+            prev.jobTitle === data.jobTitle &&
+            prev.phone === data.phone &&
+            prev.revokedAtIso === data.revokedAtIso &&
+            prevModulesJson === nextModulesJson
           ) {
             return prev;
           }
@@ -1276,8 +1281,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const isModuleEnabled = useCallback(
     (moduleKey: AppModuleKey) =>
-      isModuleEnabledForRole(modulePermissions, rawProfile?.role, moduleKey),
-    [modulePermissions, rawProfile?.role]
+      isModuleEnabledForRole(
+        modulePermissions,
+        rawProfile?.role,
+        moduleKey,
+        rawProfile?.adminModules
+      ),
+    [modulePermissions, rawProfile?.adminModules, rawProfile?.role]
   );
 
   const updateModulePermissions = useCallback(

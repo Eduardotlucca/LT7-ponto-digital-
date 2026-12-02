@@ -98,6 +98,8 @@
         "lastLoginAtIso": { "type": "string", "maxLength": 40 },
         "accessDeleted": { "type": "boolean" },
         "revokedAtIso": { "type": "string", "maxLength": 40 },
+        "preferredLanguage": { "type": "string", "enum": ["pt", "en"], "maxLength": 5 },
+        "adminModules": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

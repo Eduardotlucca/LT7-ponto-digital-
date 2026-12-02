@@ -72,10 +72,7 @@ export function ReportsPage() {
     }
     setLoading(true);
     try {
-      const scopeConstraint =
-        profile.role === 'SUPERADMIN'
-          ? where('companyId', '==', profile.companyId)
-          : where('adminUids', 'array-contains', profile.uid);
+      const scopeConstraint = where('companyId', '==', profile.companyId);
 
       const [reportsSnap, employeesSnap, workplacesSnap] = await Promise.all([
         getDocs(query(collection(db, 'reports'), scopeConstraint)),

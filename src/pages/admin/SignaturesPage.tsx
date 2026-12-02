@@ -20,10 +20,7 @@ export function SignaturesPage() {
     }
     setLoading(true);
     try {
-      const scopeConstraint =
-        profile.role === 'SUPERADMIN'
-          ? where('companyId', '==', profile.companyId)
-          : where('adminUids', 'array-contains', profile.uid);
+      const scopeConstraint = where('companyId', '==', profile.companyId);
       const snap = await getDocs(query(collection(db, 'signatures'), scopeConstraint));
       setSignatures(
         snap.docs
@@ -35,7 +32,7 @@ export function SignaturesPage() {
     } finally {
       setLoading(false);
     }
-  }, [profile?.companyId, profile?.role, profile?.uid]);
+  }, [profile?.companyId, profile?.uid]);
 
   useEffect(() => {
     void loadSignatures();

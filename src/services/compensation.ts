@@ -76,11 +76,9 @@ export async function applyCompensationRateUpdate(
 
   let existingRates = params.existingRates;
   if (!existingRates) {
-    const scopeConstraint =
-      actor.role === 'SUPERADMIN'
-        ? where('companyId', '==', companyId)
-        : where('adminUids', 'array-contains', actor.uid);
-    const snap = await getDocs(query(collection(db, 'compensationRates'), scopeConstraint));
+    const snap = await getDocs(
+      query(collection(db, 'compensationRates'), where('companyId', '==', companyId))
+    );
     existingRates = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }) as CompensationRateRecord)
       .filter((r) => r.companyId === companyId);

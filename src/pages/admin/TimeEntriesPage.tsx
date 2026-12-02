@@ -73,10 +73,7 @@ export function TimeEntriesPage() {
     }
     setLoading(true);
     try {
-      const scopeConstraint =
-        profile.role === 'SUPERADMIN'
-          ? where('companyId', '==', profile.companyId)
-          : where('adminUids', 'array-contains', profile.uid);
+      const scopeConstraint = where('companyId', '==', profile.companyId);
 
       const [entriesSnap, workplacesSnap, transfersSnap] = await Promise.all([
         getDocs(query(collection(db, 'timeEntries'), scopeConstraint)),
@@ -111,7 +108,7 @@ export function TimeEntriesPage() {
     } finally {
       setLoading(false);
     }
-  }, [canReadEntries, canReadWorkplaces, profile?.companyId, profile?.role, profile?.uid]);
+  }, [canReadEntries, canReadWorkplaces, profile?.companyId, profile?.uid]);
 
   useEffect(() => {
     void loadEntriesAndMapData();
@@ -126,10 +123,7 @@ export function TimeEntriesPage() {
   useEffect(() => {
     if (!profile?.companyId || !profile.uid || !canReadEntries) return;
     const cid = profile.companyId;
-    const scopeConstraint =
-      profile.role === 'SUPERADMIN'
-        ? where('companyId', '==', cid)
-        : where('adminUids', 'array-contains', profile.uid);
+    const scopeConstraint = where('companyId', '==', cid);
 
     const unsubscribe = onSnapshot(
       query(collection(db, 'timeEntries'), scopeConstraint),
@@ -146,7 +140,7 @@ export function TimeEntriesPage() {
     );
 
     return () => unsubscribe();
-  }, [canReadEntries, profile?.companyId, profile?.role, profile?.uid]);
+  }, [canReadEntries, profile?.companyId, profile?.uid]);
 
   const employeeOptions = useMemo(() => {
     const map = new Map<string, string>();

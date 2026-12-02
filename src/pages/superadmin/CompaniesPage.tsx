@@ -2,34 +2,84 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Building2,
+  Check,
+  CheckCircle2,
+  Copy,
+  Eye,
+  EyeOff,
   Fingerprint,
   ImagePlus,
+  KeyRound,
   LayoutDashboard,
   Loader2,
   Plus,
   Search,
   Settings2,
+  SlidersHorizontal,
   Trash2,
+  UserCheck,
+  UserPlus,
+  Users,
+  UserX,
   X,
 } from 'lucide-react';
 import { collection, doc, getDocs, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { AdminModulePermissions, countEnabledAdminModules } from '../../../shared/modules';
+import { AdminAccessBlocksSelector } from '../../components/admin/AdminAccessBlocksSelector';
 import { PageHeader } from '../../components/common/PageHeader';
 import { SidebarAvatar } from '../../components/common/SidebarAvatar';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { recordAuditEntry } from '../../services/audit';
+import {
+  checkAdminUsernameAvailable,
+  createCompanyAdminAccount,
+  isValidAdminUsernameFormat,
+  listCompanyAdmins,
+  normalizeAdminUsername,
+  toggleCompanyAdminStatus,
+  updateCompanyAdminPermissions,
+} from '../../services/companyAdmins';
 import { assertActiveDeviceSession } from '../../services/sessionGuard';
-import { CompanyRecord, CompanyStatus, OperationType, PlanRecord } from '../../types/domain';
-import { formatCurrencyEUR } from '../../utils/formatters';
+import {
+  CompanyRecord,
+  CompanyStatus,
+  OperationType,
+  PlanRecord,
+  UserProfileRecord,
+} from '../../types/domain';
+import { formatCurrencyEUR, formatDateTimePT } from '../../utils/formatters';
 import {
   isValidCompanyLogoInput,
   resizeImageFileToLogoDataUrl,
   sanitizeCompanyLogoUrl,
 } from '../../utils/imageUpload';
 
+function generateStrongAdminPassword(length = 10): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#';
+  const values = new Uint32Array(length);
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(values);
+  } else {
+    for (let i = 0; i < length; i += 1) {
+      values[i] = Math.floor(Math.random() * chars.length);
+    }
+  }
+  return Array.from(values, (v) => chars[v % chars.length]).join('');
+}
+
+interface CreatedAdminCredentialBanner {
+  companyName: string;
+  fullName: string;
+  username: string;
+  password: string;
+  accessSummary: string;
+}
+
 export function CompaniesPage() {
-  const { profile, selectCompany, startCompanyAdminAccess, reloadCompanies } = useAuth();
+  const { profile, modulePermissions, selectCompany, startCompanyAdminAccess, reloadCompanies } =
+    useAuth();
   const { language, tx } = useLanguage();
   const navigate = useNavigate();
   const [companies, setCompanies] = useState<CompanyRecord[]>([]);
@@ -40,6 +90,9 @@ export function CompaniesPage() {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const createLogoInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [createdBanner, setCreatedBanner] = useState<CreatedAdminCredentialBanner | null>(null);
+  const [copiedBanner, setCopiedBanner] = useState(false);
 
   const [editingCompany, setEditingCompany] = useState<CompanyRecord | null>(null);
   const [editSubmitting, setEditSubmitting] = useState(false);
@@ -59,6 +112,8 @@ export function CompaniesPage() {
     logoUrl: '',
   });
 
+  const [showCreateAdminPassword, setShowCreateAdminPassword] = useState(false);
+  const [createAdminModules, setCreateAdminModules] = useState<AdminModulePermissions | null>(null);
   const [form, setForm] = useState({
     name: '',
     nif: '',
@@ -72,8 +127,36 @@ export function CompaniesPage() {
     overtimeHourlyRateEur: '12.75',
     logoUrl: '',
     adminName: '',
-    adminEmail: '',
+    adminUsername: '',
+    adminPassword: '',
+    adminJobTitle: '',
+    adminPhone: '',
   });
+
+  // Modal de gestão direta de administradores e acessos de uma empresa
+  const [managingCompany, setManagingCompany] = useState<CompanyRecord | null>(null);
+  const [managedAdmins, setManagedAdmins] = useState<UserProfileRecord[]>([]);
+  const [loadingAdmins, setLoadingAdmins] = useState(false);
+  const [adminsModalError, setAdminsModalError] = useState<string | null>(null);
+  const [adminsModalSuccess, setAdminsModalSuccess] = useState<string | null>(null);
+
+  const [newAdminName, setNewAdminName] = useState('');
+  const [newAdminUsername, setNewAdminUsername] = useState('');
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [showNewAdminPassword, setShowNewAdminPassword] = useState(false);
+  const [newAdminJobTitle, setNewAdminJobTitle] = useState('');
+  const [newAdminPhone, setNewAdminPhone] = useState('');
+  const [newAdminModules, setNewAdminModules] = useState<AdminModulePermissions | null>(null);
+  const [creatingCompanyAdmin, setCreatingCompanyAdmin] = useState(false);
+
+  const [togglingAdminUid, setTogglingAdminUid] = useState<string | null>(null);
+  const [editingPermissionsAdmin, setEditingPermissionsAdmin] = useState<UserProfileRecord | null>(
+    null
+  );
+  const [editingPermissionsMap, setEditingPermissionsMap] = useState<AdminModulePermissions | null>(
+    null
+  );
+  const [savingAdminPermissions, setSavingAdminPermissions] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -87,6 +170,10 @@ export function CompaniesPage() {
         .sort((a, b) => a.name.localeCompare(b.name, 'pt-PT'));
       setCompanies(loadedCompanies);
 
+      setManagingCompany((prev) =>
+        prev ? (loadedCompanies.find((c) => c.id === prev.id) ?? prev) : null
+      );
+
       const loadedPlans = plansSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as PlanRecord);
       setPlans(loadedPlans);
       if (loadedPlans.length > 0) {
@@ -95,8 +182,10 @@ export function CompaniesPage() {
           planId: loadedPlans.some((p) => p.id === prev.planId) ? prev.planId : loadedPlans[0].id,
         }));
       }
+      return loadedCompanies;
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'companies');
+      return [];
     } finally {
       setLoading(false);
     }
@@ -105,6 +194,47 @@ export function CompaniesPage() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const loadManagedAdmins = useCallback(
+    async (targetCompany: CompanyRecord) => {
+      if (!profile) return;
+      setLoadingAdmins(true);
+      try {
+        const list = await listCompanyAdmins({
+          companyId: targetCompany.id,
+          companyAdminUids: targetCompany.adminUids ?? [],
+          callerUid: profile.uid,
+        });
+        setManagedAdmins(list);
+      } catch (err) {
+        setAdminsModalError(
+          err instanceof Error
+            ? err.message
+            : tx('Erro ao carregar administradores.', 'Error loading administrators.')
+        );
+      } finally {
+        setLoadingAdmins(false);
+      }
+    },
+    [profile, tx]
+  );
+
+  const openManageAdminsModal = (
+    targetCompany: CompanyRecord,
+    initialError: string | null = null
+  ) => {
+    setManagingCompany(targetCompany);
+    setAdminsModalError(initialError);
+    setAdminsModalSuccess(null);
+    setEditingPermissionsAdmin(null);
+    setNewAdminName('');
+    setNewAdminUsername('');
+    setNewAdminPassword('');
+    setNewAdminJobTitle('');
+    setNewAdminPhone('');
+    setNewAdminModules(null);
+    void loadManagedAdmins(targetCompany);
+  };
 
   const handleUploadLogoFile = async (
     file: File | undefined,
@@ -194,15 +324,56 @@ export function CompaniesPage() {
       return;
     }
 
+    const normalizedAdminUsername = normalizeAdminUsername(form.adminUsername);
+    if (form.adminName.trim().length < 2) {
+      setFormError(
+        tx(
+          'Indique o nome completo do administrador inicial da empresa.',
+          'Provide the full name of the initial company administrator.'
+        )
+      );
+      return;
+    }
+    if (!isValidAdminUsernameFormat(normalizedAdminUsername)) {
+      setFormError(
+        tx(
+          'O nome de utilizador do administrador deve ter entre 3 e 40 carateres (minúsculas, números, ".", "_" ou "-").',
+          'Administrator username must be 3 to 40 characters (lowercase letters, numbers, ".", "_", or "-").'
+        )
+      );
+      return;
+    }
+    if (form.adminPassword.length < 6) {
+      setFormError(
+        tx(
+          'A palavra-passe inicial do administrador deve ter pelo menos 6 carateres.',
+          'Initial administrator password must be at least 6 characters.'
+        )
+      );
+      return;
+    }
+
     const sanitizedLogo = sanitizeCompanyLogoUrl(form.logoUrl) ?? '';
 
     setSubmitting(true);
+    let createdCompanyRecord: CompanyRecord | null = null;
     try {
       await assertActiveDeviceSession(profile.uid);
-      const companyRef = doc(collection(db, 'companies'));
-      const adminEmailLower = form.adminEmail.trim().toLowerCase();
 
-      await setDoc(companyRef, {
+      const usernameAvailable = await checkAdminUsernameAvailable(normalizedAdminUsername);
+      if (!usernameAvailable) {
+        setFormError(
+          tx(
+            'Este nome de utilizador já está registado noutra conta. Escolha outro identificador.',
+            'This username is already registered. Choose another identifier.'
+          )
+        );
+        setSubmitting(false);
+        return;
+      }
+
+      const companyRef = doc(collection(db, 'companies'));
+      const companyPayload = {
         name: form.name.trim(),
         nif: form.nif.trim(),
         email: form.email.trim().toLowerCase(),
@@ -211,10 +382,10 @@ export function CompaniesPage() {
         postalCode: form.postalCode.trim(),
         city: form.city.trim(),
         logoUrl: sanitizedLogo,
-        timezone: 'Europe/Lisbon',
-        currency: 'EUR',
+        timezone: 'Europe/Lisbon' as const,
+        currency: 'EUR' as const,
         planId: form.planId,
-        status: 'ATIVA',
+        status: 'ATIVA' as const,
         requireGpsOnClock: true,
         maxGpsAccuracyMeters: 30,
         pushRemindersEnabled: true,
@@ -222,39 +393,89 @@ export function CompaniesPage() {
         toleranceMinutes: 10,
         normalHourlyRateEur: Math.round(parsedNormalRate * 100) / 100,
         overtimeHourlyRateEur: Math.round(parsedOvertimeRate * 100) / 100,
+        workplaceIds: [] as string[],
+        adminUids: [] as string[],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      await setDoc(companyRef, companyPayload);
+
+      createdCompanyRecord = {
+        id: companyRef.id,
+        name: companyPayload.name,
+        nif: companyPayload.nif,
+        email: companyPayload.email,
+        phone: companyPayload.phone,
+        address: companyPayload.address,
+        postalCode: companyPayload.postalCode,
+        city: companyPayload.city,
+        logoUrl: companyPayload.logoUrl,
+        timezone: companyPayload.timezone,
+        currency: companyPayload.currency,
+        planId: companyPayload.planId,
+        status: companyPayload.status,
+        requireGpsOnClock: companyPayload.requireGpsOnClock,
+        maxGpsAccuracyMeters: companyPayload.maxGpsAccuracyMeters,
+        pushRemindersEnabled: companyPayload.pushRemindersEnabled,
+        reminderGraceMinutes: companyPayload.reminderGraceMinutes,
+        toleranceMinutes: companyPayload.toleranceMinutes,
+        normalHourlyRateEur: companyPayload.normalHourlyRateEur,
+        overtimeHourlyRateEur: companyPayload.overtimeHourlyRateEur,
         workplaceIds: [],
         adminUids: [],
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      // Cria convite verificado para o administrador inicial da empresa
-      await setDoc(doc(db, 'invitations', adminEmailLower), {
-        email: adminEmailLower,
-        fullName: form.adminName.trim(),
-        role: 'ADMINISTRADOR',
-        companyId: companyRef.id,
-        jobTitle: 'Administrador da Empresa',
-        status: 'PENDENTE',
-        adminUids: [],
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      };
 
       await recordAuditEntry({
         companyId: companyRef.id,
         actorUid: profile.uid,
         actorRole: profile.role,
+        actorName: profile.fullName,
+        actorUsername: profile.username,
         action: 'EMPRESA_CRIADA',
         targetCollection: 'companies',
         targetId: companyRef.id,
-        summary: `Empresa ${form.name.trim()} (NIF ${form.nif.trim()}) registada com convite para ${adminEmailLower}.`,
+        summary: `Empresa ${companyPayload.name} (NIF ${companyPayload.nif}) registada com administrador inicial @${normalizedAdminUsername}.`,
       });
+
+      const createdAdmin = await createCompanyAdminAccount({
+        companyId: companyRef.id,
+        companyName: companyPayload.name,
+        currentAdminUids: [],
+        fullName: form.adminName.trim(),
+        username: normalizedAdminUsername,
+        password: form.adminPassword,
+        phone: form.adminPhone,
+        jobTitle: form.adminJobTitle,
+        adminModules: createAdminModules,
+        actor: {
+          uid: profile.uid,
+          role: profile.role,
+          fullName: profile.fullName,
+          username: profile.username,
+        },
+      });
+
+      const { enabled, total } = countEnabledAdminModules(modulePermissions, createAdminModules);
+      setCreatedBanner({
+        companyName: companyPayload.name,
+        fullName: form.adminName.trim(),
+        username: createdAdmin.username,
+        password: form.adminPassword,
+        accessSummary:
+          createAdminModules === null
+            ? tx(`Acesso completo (${enabled}/${total})`, `Full access (${enabled}/${total})`)
+            : tx(`Personalizado (${enabled}/${total})`, `Custom (${enabled}/${total})`),
+      });
+      setCopiedBanner(false);
 
       selectCompany(companyRef.id);
       await reloadCompanies();
+      await loadData();
 
       setModalOpen(false);
+      setCreateAdminModules(null);
+      setShowCreateAdminPassword(false);
       setForm({
         name: '',
         nif: '',
@@ -268,17 +489,204 @@ export function CompaniesPage() {
         overtimeHourlyRateEur: '12.75',
         logoUrl: '',
         adminName: '',
-        adminEmail: '',
+        adminUsername: '',
+        adminPassword: '',
+        adminJobTitle: '',
+        adminPhone: '',
       });
-      await loadData();
     } catch (err) {
-      setFormError(
+      const message =
         err instanceof Error
           ? err.message
-          : tx('Erro ao registar empresa.', 'Error registering company.')
-      );
+          : tx('Erro ao registar empresa.', 'Error registering company.');
+      if (createdCompanyRecord) {
+        // Evita empresas duplicadas: seleciona a empresa criada e abre logo o gestor de administradores
+        selectCompany(createdCompanyRecord.id);
+        await reloadCompanies().catch(() => undefined);
+        await loadData().catch(() => undefined);
+        setModalOpen(false);
+        openManageAdminsModal(
+          createdCompanyRecord,
+          tx(
+            `Empresa registada, mas ocorreu um erro ao criar o administrador inicial: ${message}`,
+            `Company created, but initial administrator creation failed: ${message}`
+          )
+        );
+      } else {
+        setFormError(message);
+      }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleCopyCredentialsBanner = async () => {
+    if (!createdBanner) return;
+    const text = `Empresa: ${createdBanner.companyName}\nAdministrador: ${createdBanner.fullName}\nUtilizador: ${createdBanner.username}\nPalavra-passe: ${createdBanner.password}\nAcessos: ${createdBanner.accessSummary}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedBanner(true);
+      window.setTimeout(() => setCopiedBanner(false), 2500);
+    } catch {
+      // Silencioso caso clipboard esteja bloqueado no iframe
+    }
+  };
+
+  const handleCreateAdminForCompany = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !managingCompany) return;
+    setAdminsModalError(null);
+    setAdminsModalSuccess(null);
+    setCreatingCompanyAdmin(true);
+
+    try {
+      const res = await createCompanyAdminAccount({
+        companyId: managingCompany.id,
+        companyName: managingCompany.name,
+        currentAdminUids: managingCompany.adminUids ?? [],
+        fullName: newAdminName,
+        username: newAdminUsername,
+        password: newAdminPassword,
+        phone: newAdminPhone,
+        jobTitle: newAdminJobTitle,
+        adminModules: newAdminModules,
+        actor: {
+          uid: profile.uid,
+          role: profile.role,
+          fullName: profile.fullName,
+          username: profile.username,
+        },
+      });
+
+      const { enabled, total } = countEnabledAdminModules(modulePermissions, newAdminModules);
+      setCreatedBanner({
+        companyName: managingCompany.name,
+        fullName: newAdminName.trim(),
+        username: res.username,
+        password: newAdminPassword,
+        accessSummary:
+          newAdminModules === null
+            ? tx(`Acesso completo (${enabled}/${total})`, `Full access (${enabled}/${total})`)
+            : tx(`Personalizado (${enabled}/${total})`, `Custom (${enabled}/${total})`),
+      });
+
+      setAdminsModalSuccess(
+        tx(
+          `Administrador "${newAdminName.trim()}" (@${res.username}) criado e vinculado imediatamente à empresa.`,
+          `Administrator "${newAdminName.trim()}" (@${res.username}) created and linked immediately to the company.`
+        )
+      );
+      setNewAdminName('');
+      setNewAdminUsername('');
+      setNewAdminPassword('');
+      setNewAdminJobTitle('');
+      setNewAdminPhone('');
+      setNewAdminModules(null);
+
+      await reloadCompanies();
+      const updatedCompanies = await loadData();
+      const refreshedTarget = updatedCompanies.find((c) => c.id === managingCompany.id) ?? {
+        ...managingCompany,
+        adminUids: res.nextAdminUids,
+      };
+      setManagingCompany(refreshedTarget);
+      await loadManagedAdmins(refreshedTarget);
+    } catch (err) {
+      setAdminsModalError(
+        err instanceof Error
+          ? err.message
+          : tx('Erro ao criar administrador.', 'Failed to create administrator.')
+      );
+    } finally {
+      setCreatingCompanyAdmin(false);
+    }
+  };
+
+  const handleToggleCompanyAdminStatus = async (targetAdmin: UserProfileRecord) => {
+    if (!profile || !managingCompany) return;
+    setAdminsModalError(null);
+    setAdminsModalSuccess(null);
+    setTogglingAdminUid(targetAdmin.uid);
+    try {
+      const nextActive = !targetAdmin.active;
+      const nextAdminUids = await toggleCompanyAdminStatus({
+        companyId: managingCompany.id,
+        currentAdminUids: managingCompany.adminUids ?? [],
+        targetProfile: targetAdmin,
+        nextActive,
+        actor: {
+          uid: profile.uid,
+          role: profile.role,
+          fullName: profile.fullName,
+          username: profile.username,
+        },
+      });
+
+      setAdminsModalSuccess(
+        nextActive
+          ? tx(
+              `Administrador "${targetAdmin.fullName}" ativado com sucesso.`,
+              `Administrator "${targetAdmin.fullName}" activated.`
+            )
+          : tx(
+              `Administrador "${targetAdmin.fullName}" desativado com sucesso.`,
+              `Administrator "${targetAdmin.fullName}" deactivated.`
+            )
+      );
+      await reloadCompanies();
+      const updatedCompanies = await loadData();
+      const refreshedTarget = updatedCompanies.find((c) => c.id === managingCompany.id) ?? {
+        ...managingCompany,
+        adminUids: nextAdminUids,
+      };
+      setManagingCompany(refreshedTarget);
+      await loadManagedAdmins(refreshedTarget);
+    } catch (err) {
+      setAdminsModalError(
+        err instanceof Error
+          ? err.message
+          : tx('Erro ao alterar estado do administrador.', 'Error updating administrator status.')
+      );
+    } finally {
+      setTogglingAdminUid(null);
+    }
+  };
+
+  const handleSaveAdminPermissions = async () => {
+    if (!profile || !managingCompany || !editingPermissionsAdmin) return;
+    setAdminsModalError(null);
+    setAdminsModalSuccess(null);
+    setSavingAdminPermissions(true);
+    try {
+      await updateCompanyAdminPermissions({
+        companyId: managingCompany.id,
+        companyName: managingCompany.name,
+        companyAdminUids: managingCompany.adminUids ?? [],
+        targetProfile: editingPermissionsAdmin,
+        adminModules: editingPermissionsMap,
+        actor: {
+          uid: profile.uid,
+          role: profile.role,
+          fullName: profile.fullName,
+          username: profile.username,
+        },
+      });
+      setAdminsModalSuccess(
+        tx(
+          `Blocos de acesso de "${editingPermissionsAdmin.fullName}" atualizados.`,
+          `Access blocks updated for "${editingPermissionsAdmin.fullName}".`
+        )
+      );
+      setEditingPermissionsAdmin(null);
+      await loadManagedAdmins(managingCompany);
+    } catch (err) {
+      setAdminsModalError(
+        err instanceof Error
+          ? err.message
+          : tx('Erro ao guardar blocos de acesso.', 'Error saving access blocks.')
+      );
+    } finally {
+      setSavingAdminPermissions(false);
     }
   };
 
@@ -455,13 +863,16 @@ export function CompaniesPage() {
       <PageHeader
         title={tx('Empresas', 'Companies')}
         subtitle={tx(
-          'Cadastro de clientes SaaS com logótipo, ambiente isolado por companyId, acesso ao painel e teste de ponto.',
-          'SaaS client directory with logo, isolated companyId environment, panel access, and clock-in testing.'
+          'Cadastro de clientes SaaS com criação direta do administrador inicial, blocos de acesso e ambiente isolado por companyId.',
+          'SaaS client directory with direct initial administrator provisioning, access blocks, and isolated companyId environment.'
         )}
         actions={
           <button
             type="button"
-            onClick={() => setModalOpen(true)}
+            onClick={() => {
+              setFormError(null);
+              setModalOpen(true);
+            }}
             className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700"
           >
             <Plus className="h-4 w-4" />
@@ -469,6 +880,61 @@ export function CompaniesPage() {
           </button>
         }
       />
+
+      {createdBanner && (
+        <div className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50/90 p-4 text-xs text-emerald-950">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+              <div>
+                <p className="font-bold">
+                  {tx(
+                    `Credenciais de administrador criadas para "${createdBanner.companyName}"`,
+                    `Administrator credentials created for "${createdBanner.companyName}"`
+                  )}
+                </p>
+                <p className="mt-1 text-emerald-900">
+                  {tx('Administrador:', 'Administrator:')}{' '}
+                  <span className="font-semibold">{createdBanner.fullName}</span> ·{' '}
+                  {tx('Utilizador:', 'Username:')}{' '}
+                  <span className="rounded bg-white px-1.5 py-0.5 font-mono font-bold text-slate-900">
+                    {createdBanner.username}
+                  </span>{' '}
+                  · {tx('Palavra-passe:', 'Password:')}{' '}
+                  <span className="rounded bg-white px-1.5 py-0.5 font-mono font-bold text-slate-900">
+                    {createdBanner.password}
+                  </span>{' '}
+                  · {tx('Blocos:', 'Blocks:')}{' '}
+                  <span className="font-semibold">{createdBanner.accessSummary}</span>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyCredentialsBanner()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-100"
+              >
+                {copiedBanner ? (
+                  <Check className="h-3.5 w-3.5" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                <span>{copiedBanner ? tx('Copiado', 'Copied') : tx('Copiar acessos', 'Copy')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreatedBanner(null)}
+                aria-label={tx('Fechar aviso', 'Dismiss notice')}
+                className="rounded-lg p-1 text-emerald-700 hover:bg-emerald-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="mb-4 flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 sm:max-w-sm">
         <Search className="h-4 w-4 text-slate-400" />
@@ -508,6 +974,7 @@ export function CompaniesPage() {
                   <th className="px-5 py-3">{tx('Empresa', 'Company')}</th>
                   <th className="px-5 py-3">{tx('NIF', 'Tax ID')}</th>
                   <th className="px-5 py-3">{tx('Localidade', 'City')}</th>
+                  <th className="px-5 py-3">{tx('Admins', 'Admins')}</th>
                   <th className="px-5 py-3">{tx('Plano', 'Plan')}</th>
                   <th className="px-5 py-3">{tx('Estado', 'Status')}</th>
                   <th className="px-5 py-3 text-right">{tx('Ações', 'Actions')}</th>
@@ -516,6 +983,7 @@ export function CompaniesPage() {
               <tbody className="divide-y divide-slate-100">
                 {filtered.map((c) => {
                   const plan = planMap.get(c.planId);
+                  const adminCount = (c.adminUids ?? []).length;
                   return (
                     <tr key={c.id} className="hover:bg-slate-50/60">
                       <td className="px-5 py-3.5">
@@ -539,6 +1007,12 @@ export function CompaniesPage() {
                       <td className="px-5 py-3.5 text-slate-600">
                         {c.postalCode} · {c.city}
                       </td>
+                      <td className="px-5 py-3.5 text-xs">
+                        <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
+                          <Users className="h-3 w-3 text-indigo-600" />
+                          <span>{adminCount}</span>
+                        </span>
+                      </td>
                       <td className="px-5 py-3.5 text-xs text-slate-700">
                         {plan
                           ? `${plan.name} · ${formatCurrencyEUR(plan.monthlyPriceEur, language)}/${tx('mês', 'mo')}`
@@ -553,6 +1027,14 @@ export function CompaniesPage() {
                       </td>
                       <td className="px-5 py-3.5 text-right">
                         <div className="inline-flex flex-wrap justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openManageAdminsModal(c)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-50"
+                          >
+                            <KeyRound className="h-3.5 w-3.5" />
+                            <span>{tx('Admins / Acessos', 'Admins / Access')}</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => openEditModal(c)}
@@ -599,11 +1081,22 @@ export function CompaniesPage() {
 
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-0 backdrop-blur-xs sm:items-center sm:p-4">
-          <div className="max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-5 pb-safe-modal shadow-xl sm:rounded-2xl sm:p-6">
+          <div className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-5 pb-safe-modal shadow-xl sm:rounded-2xl sm:p-6">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-              <h2 className="text-lg font-bold text-slate-900">
-                {tx('Registar nova empresa', 'Register new company')}
-              </h2>
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  {tx(
+                    'Registar nova empresa e administrador',
+                    'Register new company & administrator'
+                  )}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {tx(
+                    'A empresa e a conta inicial de administrador ficam imediatamente vinculadas e prontas para login.',
+                    'The company and initial administrator account are linked and ready to sign in immediately.'
+                  )}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
@@ -835,21 +1328,31 @@ export function CompaniesPage() {
                 />
               </div>
 
-              <div className="mt-2 border-t border-slate-100 pt-3 sm:col-span-2">
-                <p className="text-xs font-bold text-slate-700">
+              <div className="mt-2 border-t border-slate-200 pt-4 sm:col-span-2">
+                <div className="flex items-center gap-2">
+                  <UserPlus className="h-4 w-4 text-indigo-600" />
+                  <p className="text-sm font-bold text-slate-900">
+                    {tx(
+                      'Administrador Inicial da Empresa e Nível de Acesso',
+                      'Initial Company Administrator & Access Level'
+                    )}
+                  </p>
+                </div>
+                <p className="mt-0.5 text-xs text-slate-500">
                   {tx(
-                    'Convite ao Administrador Inicial da Empresa',
-                    'Initial Company Administrator Invitation'
+                    'Crie já o utilizador que irá gerir a empresa e defina quais os blocos do painel administrativo a que terá acesso.',
+                    'Provision the initial company administrator right away and define which administrative panel blocks they can access.'
                   )}
                 </p>
               </div>
 
               <div>
                 <label className="text-xs font-semibold text-slate-700">
-                  {tx('Nome completo', 'Full name')}
+                  {tx('Nome completo do administrador', 'Administrator full name')}
                 </label>
                 <input
                   required
+                  minLength={2}
                   value={form.adminName}
                   onChange={(e) => setForm({ ...form, adminName: e.target.value })}
                   placeholder="Maria Silva"
@@ -859,15 +1362,103 @@ export function CompaniesPage() {
 
               <div>
                 <label className="text-xs font-semibold text-slate-700">
-                  {tx('E-mail de acesso', 'Access email')}
+                  {tx('Utilizador de acesso (login)', 'Access username (login)')}
                 </label>
                 <input
                   required
-                  type="email"
-                  value={form.adminEmail}
-                  onChange={(e) => setForm({ ...form, adminEmail: e.target.value })}
-                  placeholder="admin@empresa.pt"
+                  minLength={3}
+                  maxLength={40}
+                  value={form.adminUsername}
+                  onChange={(e) =>
+                    setForm({ ...form, adminUsername: e.target.value.toLowerCase() })
+                  }
+                  placeholder="maria.silva"
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm outline-none focus:border-indigo-500"
+                />
+                <p className="mt-1 text-[11px] text-slate-400">
+                  {tx(
+                    'Minúsculas, números, ".", "_" ou "-".',
+                    'Lowercase letters, numbers, ".", "_", or "-".'
+                  )}
+                </p>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-slate-700">
+                    {tx('Palavra-passe inicial', 'Initial password')}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForm({ ...form, adminPassword: generateStrongAdminPassword() });
+                      setShowCreateAdminPassword(true);
+                    }}
+                    className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800"
+                  >
+                    {tx('Gerar automática', 'Generate')}
+                  </button>
+                </div>
+                <div className="relative mt-1">
+                  <input
+                    required
+                    minLength={6}
+                    type={showCreateAdminPassword ? 'text' : 'password'}
+                    value={form.adminPassword}
+                    onChange={(e) => setForm({ ...form, adminPassword: e.target.value })}
+                    placeholder={tx('Mínimo 6 carateres', 'Minimum 6 characters')}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 pr-10 text-sm outline-none focus:border-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateAdminPassword((prev) => !prev)}
+                    aria-label={tx('Mostrar ou ocultar palavra-passe', 'Show or hide password')}
+                    className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700"
+                  >
+                    {showCreateAdminPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Cargo / Função', 'Role / Job title')}{' '}
+                  <span className="font-normal text-slate-400">
+                    {tx('(opcional)', '(optional)')}
+                  </span>
+                </label>
+                <input
+                  value={form.adminJobTitle}
+                  onChange={(e) => setForm({ ...form, adminJobTitle: e.target.value })}
+                  placeholder={tx('Diretora de Operações', 'Operations Manager')}
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="text-xs font-semibold text-slate-700">
+                  {tx('Telemóvel do administrador', 'Administrator mobile')}{' '}
+                  <span className="font-normal text-slate-400">
+                    {tx('(opcional)', '(optional)')}
+                  </span>
+                </label>
+                <input
+                  value={form.adminPhone}
+                  onChange={(e) => setForm({ ...form, adminPhone: e.target.value })}
+                  placeholder="910000000"
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500 sm:max-w-xs"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <AdminAccessBlocksSelector
+                  value={createAdminModules}
+                  onChange={setCreateAdminModules}
+                  globalPermissions={modulePermissions}
                 />
               </div>
 
@@ -887,8 +1478,345 @@ export function CompaniesPage() {
                   {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
                   <span>
                     {submitting
-                      ? tx('A criar...', 'Creating...')
-                      : tx('Criar empresa e convidar', 'Create company & invite')}
+                      ? tx('A criar empresa e admin...', 'Creating company & admin...')
+                      : tx('Criar empresa e administrador', 'Create company & admin')}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {managingCompany && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-0 backdrop-blur-xs sm:items-center sm:p-4">
+          <div className="max-h-[92dvh] w-full max-w-3xl overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-5 pb-safe-modal shadow-xl sm:rounded-2xl sm:p-6">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  {tx(
+                    `Administradores e Acessos — ${managingCompany.name}`,
+                    `Administrators & Access — ${managingCompany.name}`
+                  )}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {tx(
+                    'Crie logins administrativos, defina blocos de acesso por módulo e gerencie contas ativas desta empresa.',
+                    'Create admin logins, assign per-module access blocks, and manage active accounts for this company.'
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setManagingCompany(null);
+                  setEditingPermissionsAdmin(null);
+                }}
+                aria-label={tx('Fechar', 'Close')}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {adminsModalError && (
+              <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+                {adminsModalError}
+              </div>
+            )}
+
+            {adminsModalSuccess && (
+              <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+                {adminsModalSuccess}
+              </div>
+            )}
+
+            {editingPermissionsAdmin && (
+              <div className="mt-4 space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-bold text-slate-900">
+                      {tx(
+                        `Editar blocos de acesso: ${editingPermissionsAdmin.fullName}`,
+                        `Edit access blocks: ${editingPermissionsAdmin.fullName}`
+                      )}
+                    </p>
+                    <p className="font-mono text-xs text-slate-600">
+                      {editingPermissionsAdmin.username
+                        ? `@${editingPermissionsAdmin.username}`
+                        : editingPermissionsAdmin.email}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingPermissionsAdmin(null)}
+                    className="rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 hover:bg-white"
+                  >
+                    {tx('Cancelar', 'Cancel')}
+                  </button>
+                </div>
+
+                <AdminAccessBlocksSelector
+                  value={editingPermissionsMap}
+                  onChange={setEditingPermissionsMap}
+                  globalPermissions={modulePermissions}
+                />
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingPermissionsAdmin(null)}
+                    className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    {tx('Fechar', 'Close')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingAdminPermissions}
+                    onClick={() => void handleSaveAdminPermissions()}
+                    className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                  >
+                    {savingAdminPermissions && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>{tx('Guardar blocos de acesso', 'Save access blocks')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="mt-4 rounded-2xl border border-slate-200 bg-white">
+              <div className="border-b border-slate-100 px-4 py-3">
+                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                  {tx(
+                    `Administradores da empresa (${managedAdmins.length})`,
+                    `Company administrators (${managedAdmins.length})`
+                  )}
+                </h3>
+              </div>
+
+              {loadingAdmins ? (
+                <div className="flex items-center gap-2 p-5 text-xs text-slate-500">
+                  <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+                  <span>{tx('A carregar administradores...', 'Loading administrators...')}</span>
+                </div>
+              ) : managedAdmins.length === 0 ? (
+                <p className="p-5 text-xs text-slate-500">
+                  {tx(
+                    'Ainda não existe nenhum administrador registado para esta empresa. Utilize o formulário abaixo para criar o primeiro acesso.',
+                    'No administrators registered for this company yet. Use the form below to create the first login.'
+                  )}
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {managedAdmins.map((admin) => {
+                    const { enabled, total } = countEnabledAdminModules(
+                      modulePermissions,
+                      admin.adminModules
+                    );
+                    const isCustom = Boolean(admin.adminModules);
+                    const busy = togglingAdminUid === admin.uid;
+                    return (
+                      <div
+                        key={admin.uid}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-semibold text-slate-900">{admin.fullName}</p>
+                            <span className="font-mono text-[11px] text-slate-600">
+                              {admin.username ? `@${admin.username}` : admin.email}
+                            </span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                admin.active
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-slate-100 text-slate-500'
+                              }`}
+                            >
+                              {admin.active ? tx('Ativo', 'Active') : tx('Desativado', 'Disabled')}
+                            </span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                isCustom
+                                  ? 'bg-amber-50 text-amber-800'
+                                  : 'bg-indigo-50 text-indigo-700'
+                              }`}
+                            >
+                              {isCustom
+                                ? tx(
+                                    `Personalizado (${enabled}/${total})`,
+                                    `Custom (${enabled}/${total})`
+                                  )
+                                : tx(
+                                    `Completo (${enabled}/${total})`,
+                                    `Full (${enabled}/${total})`
+                                  )}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            {admin.jobTitle || tx('Administrador', 'Administrator')} ·{' '}
+                            {admin.lastLoginAtIso
+                              ? tx('Último login:', 'Last sign-in:') +
+                                ' ' +
+                                formatDateTimePT(admin.lastLoginAtIso, language)
+                              : tx('Ainda sem login', 'No sign-in yet')}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingPermissionsAdmin(admin);
+                              setEditingPermissionsMap(admin.adminModules ?? null);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-50"
+                          >
+                            <SlidersHorizontal className="h-3.5 w-3.5" />
+                            <span>{tx('Editar blocos', 'Edit blocks')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleToggleCompanyAdminStatus(admin)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            {busy ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : admin.active ? (
+                              <UserX className="h-3.5 w-3.5 text-rose-600" />
+                            ) : (
+                              <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
+                            )}
+                            <span>
+                              {admin.active
+                                ? tx('Desativar', 'Deactivate')
+                                : tx('Ativar', 'Activate')}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <form
+              onSubmit={handleCreateAdminForCompany}
+              className="mt-4 space-y-3.5 rounded-2xl border border-slate-200 bg-slate-50/50 p-4"
+            >
+              <div className="flex items-center gap-2">
+                <UserPlus className="h-4 w-4 text-indigo-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  {tx('Novo administrador para esta empresa', 'New administrator for this company')}
+                </h3>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="text-xs font-semibold text-slate-700">
+                    {tx('Nome completo', 'Full name')}
+                  </label>
+                  <input
+                    required
+                    minLength={2}
+                    value={newAdminName}
+                    onChange={(e) => setNewAdminName(e.target.value)}
+                    placeholder="João Costa"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-700">
+                    {tx('Utilizador de acesso', 'Username')}
+                  </label>
+                  <input
+                    required
+                    minLength={3}
+                    maxLength={40}
+                    value={newAdminUsername}
+                    onChange={(e) => setNewAdminUsername(e.target.value.toLowerCase())}
+                    placeholder="joao.costa"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-sm outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-slate-700">
+                      {tx('Palavra-passe inicial', 'Initial password')}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewAdminPassword(generateStrongAdminPassword());
+                        setShowNewAdminPassword(true);
+                      }}
+                      className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800"
+                    >
+                      {tx('Gerar automática', 'Generate')}
+                    </button>
+                  </div>
+                  <div className="relative mt-1">
+                    <input
+                      required
+                      minLength={6}
+                      type={showNewAdminPassword ? 'text' : 'password'}
+                      value={newAdminPassword}
+                      onChange={(e) => setNewAdminPassword(e.target.value)}
+                      placeholder={tx('Mínimo 6 carateres', 'Minimum 6 characters')}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 pr-10 text-sm outline-none focus:border-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewAdminPassword((prev) => !prev)}
+                      aria-label={tx('Mostrar ou ocultar palavra-passe', 'Show or hide password')}
+                      className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700"
+                    >
+                      {showNewAdminPassword ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-700">
+                    {tx('Cargo / Função', 'Role / Job title')}{' '}
+                    <span className="font-normal text-slate-400">
+                      {tx('(opcional)', '(optional)')}
+                    </span>
+                  </label>
+                  <input
+                    value={newAdminJobTitle}
+                    onChange={(e) => setNewAdminJobTitle(e.target.value)}
+                    placeholder={tx('Gestor de Obras', 'Site Manager')}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <AdminAccessBlocksSelector
+                value={newAdminModules}
+                onChange={setNewAdminModules}
+                globalPermissions={modulePermissions}
+              />
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={creatingCompanyAdmin}
+                  className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                >
+                  {creatingCompanyAdmin ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {creatingCompanyAdmin
+                      ? tx('A criar administrador...', 'Creating administrator...')
+                      : tx('Criar e vincular administrador', 'Create & link administrator')}
                   </span>
                 </button>
               </div>
