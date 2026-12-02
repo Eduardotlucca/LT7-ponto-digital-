@@ -4,13 +4,26 @@ import { AlertCircle, Eye, EyeOff, Loader2, Lock, Mail } from 'lucide-react';
 import { BrandHeroLockup, Logo } from '../../components/common/Logo';
 import { UserLanguageCorner } from '../../components/common/UserLanguageCorner';
 import { PWAInstallButton } from '../../components/pwa/PWAInstallButton';
-import { getHomePathForRole } from '../../components/routing/ProtectedRoute';
+import {
+  EmployeeMobileOnlyGate,
+  useIsEmployeeDesktopBlocked,
+} from '../../components/routing/EmployeeMobileOnlyGate';
+import { getAuthorizedHomePath } from '../../components/routing/ProtectedRoute';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { mapFirebaseAuthError } from '../../utils/firebaseAuthErrors';
 
 export function LoginPage() {
-  const { profile, loading, authError, loginWithGoogle, loginWithIdentifier } = useAuth();
+  const {
+    profile,
+    company,
+    isImpersonating,
+    modulePermissions,
+    loading,
+    authError,
+    loginWithGoogle,
+    loginWithIdentifier,
+  } = useAuth();
   const { language, t, tx } = useLanguage();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -18,9 +31,24 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const blockedOnDesktopPc = useIsEmployeeDesktopBlocked(profile?.role, isImpersonating);
 
   if (!loading && profile) {
-    return <Navigate to={getHomePathForRole(profile.role)} replace />;
+    if (blockedOnDesktopPc) {
+      return <EmployeeMobileOnlyGate />;
+    }
+    return (
+      <Navigate
+        to={getAuthorizedHomePath(
+          profile.role,
+          modulePermissions,
+          profile.adminModules,
+          company?.enabledModules ?? null,
+          profile.employeeModules ?? null
+        )}
+        replace
+      />
+    );
   }
 
   const handleGoogleLogin = async () => {

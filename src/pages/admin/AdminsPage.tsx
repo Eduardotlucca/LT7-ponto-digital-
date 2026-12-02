@@ -122,7 +122,11 @@ export function AdminsPage() {
         },
       });
 
-      const { enabled, total } = countEnabledAdminModules(modulePermissions, newAdminModules);
+      const { enabled, total } = countEnabledAdminModules(
+        modulePermissions,
+        newAdminModules,
+        company.enabledModules ?? null
+      );
       setSuccessMsg(
         tx(
           `Administrador criado com sucesso (@${result.username} · ${enabled}/${total} blocos ativos). Já pode iniciar sessão com nome de utilizador e palavra-passe.`,
@@ -431,6 +435,7 @@ export function AdminsPage() {
             value={newAdminModules}
             onChange={setNewAdminModules}
             globalPermissions={modulePermissions}
+            companyPermissions={company?.enabledModules ?? null}
           />
 
           <button
@@ -546,7 +551,8 @@ export function AdminsPage() {
                   const canEditBlocks = profile?.role === 'SUPERADMIN' || !isSelf;
                   const { enabled, total } = countEnabledAdminModules(
                     modulePermissions,
-                    admin.adminModules
+                    admin.adminModules,
+                    company?.enabledModules ?? null
                   );
                   const isCustom = Boolean(admin.adminModules);
                   return (
@@ -669,6 +675,7 @@ export function AdminsPage() {
                 value={editingAccessMap}
                 onChange={setEditingAccessMap}
                 globalPermissions={modulePermissions}
+                companyPermissions={company?.enabledModules ?? null}
               />
 
               <div className="flex justify-end gap-2.5">

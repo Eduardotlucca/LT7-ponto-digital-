@@ -28,7 +28,9 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { EmployeeModulePermissions, countEnabledEmployeeModules } from '../../../shared/modules';
 import { getCurrentLisbonDateKey } from '../../../shared/workdayEngine';
+import { EmployeeAccessBlocksSelector } from '../../components/admin/EmployeeAccessBlocksSelector';
 import { EmployeeAccessModal } from '../../components/admin/EmployeeAccessModal';
 import { PageHeader } from '../../components/common/PageHeader';
 import { db, handleFirestoreError } from '../../config/firebase';
@@ -77,6 +79,7 @@ interface EmployeeFormState {
   confirmPassword: string;
   accessActive: boolean;
   forcePasswordChange: boolean;
+  employeeModules: EmployeeModulePermissions | null;
 }
 
 function buildEmptyEmployeeForm(): EmployeeFormState {
@@ -99,11 +102,12 @@ function buildEmptyEmployeeForm(): EmployeeFormState {
     confirmPassword: '',
     accessActive: true,
     forcePasswordChange: true,
+    employeeModules: null,
   };
 }
 
 export function EmployeesPage() {
-  const { profile, company, isModuleEnabled } = useAuth();
+  const { profile, company, modulePermissions, isModuleEnabled } = useAuth();
   const { language, tx } = useLanguage();
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
@@ -243,6 +247,7 @@ export function EmployeesPage() {
       confirmPassword: '',
       accessActive: emp.accessActive ?? true,
       forcePasswordChange: emp.forcePasswordChange ?? true,
+      employeeModules: emp.employeeModules ?? null,
     });
     setFormError(null);
     setShowPassword(false);
@@ -512,6 +517,7 @@ export function EmployeesPage() {
                 confirmPassword: form.confirmPassword,
                 accessActive: form.accessActive,
                 forcePasswordChange: form.forcePasswordChange,
+                employeeModules: form.employeeModules,
               }
             : undefined,
           actor: {
@@ -997,6 +1003,29 @@ export function EmployeesPage() {
                                   {tx('Troca passe', 'Pwd change')}
                                 </span>
                               )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-600">
+                              <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-semibold text-indigo-700">
+                                {(() => {
+                                  const { enabled, total } = countEnabledEmployeeModules(
+                                    modulePermissions,
+                                    emp.employeeModules,
+                                    company?.enabledModules ?? null
+                                  );
+                                  return emp.employeeModules
+                                    ? tx(
+                                        `Personalizado (${enabled}/${total})`,
+                                        `Custom (${enabled}/${total})`
+                                      )
+                                    : tx(
+                                        `Mobile (${enabled}/${total})`,
+                                        `Mobile (${enabled}/${total})`
+                                      );
+                                })()}
+                              </span>
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-600">
+                                {tx('Só telemóvel', 'Mobile only')}
+                              </span>
                             </div>
                             <p className="text-[11px] text-slate-500 tabular-nums">
                               {emp.lastLoginAtIso
@@ -1706,6 +1735,17 @@ export function EmployeesPage() {
                               )}
                             </span>
                           </label>
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <EmployeeAccessBlocksSelector
+                            value={form.employeeModules}
+                            onChange={(nextModules) =>
+                              setForm((prev) => ({ ...prev, employeeModules: nextModules }))
+                            }
+                            globalPermissions={modulePermissions}
+                            companyPermissions={company?.enabledModules ?? null}
+                          />
                         </div>
                       </div>
                     )}

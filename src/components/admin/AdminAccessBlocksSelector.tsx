@@ -3,6 +3,7 @@ import {
   ADMIN_MODULE_KEYS,
   AdminModuleKey,
   AdminModulePermissions,
+  CompanyModulePermissionsInput,
   ModulePermissionsState,
   createFullAdminModulePermissions,
   getModulesForRole,
@@ -22,6 +23,7 @@ interface AdminAccessBlocksSelectorProps {
   value: AdminModulePermissions | null;
   onChange: (nextValue: AdminModulePermissions | null) => void;
   globalPermissions?: ModulePermissionsState | null;
+  companyPermissions?: CompanyModulePermissionsInput;
   disabled?: boolean;
   disabledKeys?: readonly AdminModuleKey[];
 }
@@ -30,6 +32,7 @@ export function AdminAccessBlocksSelector({
   value,
   onChange,
   globalPermissions,
+  companyPermissions,
   disabled = false,
   disabledKeys = [],
 }: AdminAccessBlocksSelectorProps) {
@@ -38,10 +41,20 @@ export function AdminAccessBlocksSelector({
   const isCustom = value !== null;
   const disabledKeySet = new Set<AdminModuleKey>(disabledKeys);
 
+  const getBlockedReason = (key: AdminModuleKey): 'global' | 'company' | null => {
+    if (globalPermissions && globalPermissions.administrador[key] === false) {
+      return 'global';
+    }
+    if (companyPermissions?.administrador && companyPermissions.administrador[key] === false) {
+      return 'company';
+    }
+    return null;
+  };
+
   const buildGlobalAwareFullMap = (): AdminModulePermissions => {
     const base = createFullAdminModulePermissions();
     for (const key of ADMIN_MODULE_KEYS) {
-      if (globalPermissions && globalPermissions.administrador[key] === false) {
+      if (getBlockedReason(key) !== null) {
         base[key] = false;
       }
     }
@@ -60,7 +73,7 @@ export function AdminAccessBlocksSelector({
   const handleToggleModule = (key: AdminModuleKey) => {
     if (disabled || !value) return;
     if (disabledKeySet.has(key)) return;
-    if (globalPermissions && globalPermissions.administrador[key] === false) return;
+    if (getBlockedReason(key) !== null) return;
     onChange({
       ...value,
       [key]: !value[key],
@@ -71,8 +84,8 @@ export function AdminAccessBlocksSelector({
     if (disabled) return;
     const next = createFullAdminModulePermissions();
     for (const key of ADMIN_MODULE_KEYS) {
-      const globallyBlocked = globalPermissions?.administrador[key] === false;
-      if (globallyBlocked) {
+      const blockedReason = getBlockedReason(key);
+      if (blockedReason !== null) {
         next[key] = false;
       } else if (preset === 'all') {
         next[key] = true;
@@ -86,8 +99,7 @@ export function AdminAccessBlocksSelector({
   };
 
   const effectiveEnabledCount = ADMIN_MODULE_KEYS.filter((key) => {
-    const globallyEnabled = !globalPermissions || globalPermissions.administrador[key] === true;
-    if (!globallyEnabled) return false;
+    if (getBlockedReason(key) !== null) return false;
     return value ? value[key] === true : true;
   }).length;
 
@@ -142,8 +154,8 @@ export function AdminAccessBlocksSelector({
           <Shield className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600" />
           <span>
             {tx(
-              'Este administrador terá acesso a todos os módulos permitidos ao nível Administrador na matriz global de módulos.',
-              'This administrator will have access to all modules allowed for the Administrator tier in the global module matrix.'
+              'Este administrador terá acesso a todos os módulos permitidos para esta empresa e para o nível Administrador.',
+              'This administrator will have access to all modules allowed for this company and the Administrator tier.'
             )}
           </span>
         </div>
@@ -187,16 +199,17 @@ export function AdminAccessBlocksSelector({
           <div className="grid gap-2 sm:grid-cols-2">
             {adminModules.map((mod) => {
               const key = mod.key as AdminModuleKey;
-              const globallyBlocked = globalPermissions?.administrador[key] === false;
+              const blockedReason = getBlockedReason(key);
+              const blockedByHierarchy = blockedReason !== null;
               const lockedKey = disabledKeySet.has(key);
-              const checked = !globallyBlocked && value[key] === true;
+              const checked = !blockedByHierarchy && value[key] === true;
               const label = language === 'en' ? mod.labelEn : mod.labelPt;
 
               return (
                 <label
                   key={mod.key}
                   className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition ${
-                    globallyBlocked || lockedKey || disabled
+                    blockedByHierarchy || lockedKey || disabled
                       ? 'cursor-not-allowed border-slate-200 bg-slate-100/80 opacity-65'
                       : checked
                         ? 'border-indigo-300 bg-white shadow-2xs'
@@ -205,17 +218,23 @@ export function AdminAccessBlocksSelector({
                 >
                   <div className="min-w-0">
                     <p className="truncate font-semibold text-slate-800">{label}</p>
-                    {globallyBlocked && (
+                    {blockedReason === 'global' && (
                       <p className="flex items-center gap-1 text-[10px] text-amber-700">
                         <Lock className="h-2.5 w-2.5 shrink-0" />
                         <span>{tx('Desativado globalmente', 'Disabled globally')}</span>
+                      </p>
+                    )}
+                    {blockedReason === 'company' && (
+                      <p className="flex items-center gap-1 text-[10px] text-amber-700">
+                        <Lock className="h-2.5 w-2.5 shrink-0" />
+                        <span>{tx('Desativado para a empresa', 'Disabled for company')}</span>
                       </p>
                     )}
                   </div>
                   <input
                     type="checkbox"
                     checked={checked}
-                    disabled={disabled || globallyBlocked || lockedKey}
+                    disabled={disabled || blockedByHierarchy || lockedKey}
                     onChange={() => handleToggleModule(key)}
                     className="h-4 w-4 shrink-0 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                   />

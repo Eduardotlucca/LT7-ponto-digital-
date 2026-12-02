@@ -6,6 +6,7 @@ import {
   SESSION_REQUIRED_MESSAGE_PT,
 } from '../../shared/sessionControl';
 import { auth } from '../config/firebase';
+import { DEVICE_PLATFORM_HEADER_NAME, resolveClientDeviceType } from '../utils/experienceMode';
 import { loadStoredImpersonationSession } from './impersonation';
 import { getStoredDeviceSessionId } from './session';
 
@@ -303,6 +304,9 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   }
   if (activeSessionId) {
     headers.set(SESSION_HEADER_NAME, activeSessionId);
+  }
+  if (typeof window !== 'undefined' && typeof navigator !== 'undefined') {
+    headers.set(DEVICE_PLATFORM_HEADER_NAME, resolveClientDeviceType());
   }
   if (activeImpersonation) {
     headers.set('x-lt7-impersonation', 'true');

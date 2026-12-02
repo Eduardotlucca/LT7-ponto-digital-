@@ -167,11 +167,17 @@ export function EmployeeLayout() {
   const displayName = effectiveEmployeeName || profile?.fullName || t('employee.defaultName');
 
   return (
-    <div className="relative isolate flex min-h-dvh flex-col bg-slate-50 pb-safe-screen lg:flex-row lg:pb-12">
-      {/* Fundo discreto exclusivo da interface mobile do funcionário (< 1024px) */}
+    <div
+      className={`relative isolate flex min-h-dvh flex-col bg-slate-50 pb-safe-screen ${
+        isSuperadmin ? 'lg:flex-row lg:pb-12' : ''
+      }`}
+    >
+      {/* Fundo discreto exclusivo da interface mobile do funcionário */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-0 z-0 overflow-hidden lg:hidden"
+        className={`pointer-events-none fixed inset-0 z-0 overflow-hidden ${
+          isSuperadmin ? 'lg:hidden' : ''
+        }`}
       >
         <img
           src="/assets/aistudio/image_50f47864.png"
@@ -182,122 +188,129 @@ export function EmployeeLayout() {
         <div className="absolute inset-0 bg-gradient-to-b from-slate-50/75 via-slate-50/45 to-slate-50/20" />
       </div>
 
-      {/* Barra lateral desktop / tablet landscape */}
-      <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-200 bg-white lg:sticky lg:top-0 lg:flex lg:h-dvh lg:overflow-y-auto">
-        <div className="flex h-16 shrink-0 items-center border-b border-slate-100 px-5">
-          <Logo />
-        </div>
-
-        <div className="border-b border-slate-100 px-5 py-3.5">
-          <p className="text-xs font-medium text-slate-500">
-            {isSuperadmin ? tx('Empresa visualizada', 'Viewed company') : t('profile.company')}
-          </p>
-          {isSuperadmin ? (
-            <select
-              aria-label={tx('Selecionar empresa para visualização', 'Select company to view')}
-              value={selectedCompanyId ?? ''}
-              onChange={(e) => void handleQuickSwitchCompany(e.target.value)}
-              disabled={availableCompanies.length === 0}
-              className="mt-1.5 min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500 disabled:opacity-50"
-            >
-              {availableCompanies.length === 0 ? (
-                <option value="">{tx('Sem empresas registadas', 'No companies registered')}</option>
-              ) : (
-                availableCompanies.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))
-              )}
-            </select>
-          ) : (
-            <p className="mt-0.5 truncate text-sm font-semibold text-slate-900">
-              {company?.name ?? tx('Portal do Funcionário', 'Employee Portal')}
-            </p>
-          )}
-        </div>
-
-        {isSuperadmin && (
-          <div className="space-y-2 border-b border-slate-100 bg-amber-50/70 p-3">
-            <p className="px-1 text-[10px] font-bold uppercase tracking-wider text-amber-900">
-              {tx('Controlo Superadmin', 'Superadmin Control')}
-            </p>
-            {companyEmployees.length > 0 && (
-              <select
-                aria-label={tx('Selecionar funcionário para visualizar', 'Select employee to view')}
-                value={impersonationSession?.employeeId ?? ''}
-                onChange={(e) => void handleQuickSwitchEmployee(e.target.value)}
-                className="min-h-[36px] w-full rounded-lg border border-amber-200 bg-white px-2 py-1 text-xs font-semibold text-slate-900 outline-none focus:border-amber-500"
-              >
-                <option value="" disabled>
-                  {tx('Selecionar funcionário...', 'Select employee...')}
-                </option>
-                {companyEmployees.map((emp) => (
-                  <option key={emp.id} value={emp.id}>
-                    {emp.fullName}
-                  </option>
-                ))}
-              </select>
-            )}
-            <div className="grid grid-cols-2 gap-1.5">
-              <Link
-                to="/admin"
-                className="flex min-h-[34px] items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <Building2 className="h-3.5 w-3.5 text-indigo-600" />
-                <span>{t('nav.superadmin.modeCompany')}</span>
-              </Link>
-              <button
-                type="button"
-                disabled={exitingPreview}
-                onClick={() => void handleExitEnvironment()}
-                className="flex min-h-[34px] items-center justify-center gap-1 rounded-lg bg-slate-900 px-2 text-xs font-semibold text-white hover:bg-slate-800"
-              >
-                <Shield className="h-3.5 w-3.5 text-amber-300" />
-                <span>Superadmin</span>
-              </button>
-            </div>
+      {/* Barra lateral desktop exclusiva para inspeção pelo Superadministrador */}
+      {isSuperadmin && (
+        <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-200 bg-white lg:sticky lg:top-0 lg:flex lg:h-dvh lg:overflow-y-auto">
+          <div className="flex h-16 shrink-0 items-center border-b border-slate-100 px-5">
+            <Logo />
           </div>
-        )}
 
-        <nav className="flex-1 space-y-1 p-3">
-          {employeeNav.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.end}
-                className={({ isActive }) =>
-                  `flex min-h-[42px] items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
-                    isActive
-                      ? 'bg-indigo-50 text-indigo-700'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                  }`
-                }
+          <div className="border-b border-slate-100 px-5 py-3.5">
+            <p className="text-xs font-medium text-slate-500">
+              {isSuperadmin ? tx('Empresa visualizada', 'Viewed company') : t('profile.company')}
+            </p>
+            {isSuperadmin ? (
+              <select
+                aria-label={tx('Selecionar empresa para visualização', 'Select company to view')}
+                value={selectedCompanyId ?? ''}
+                onChange={(e) => void handleQuickSwitchCompany(e.target.value)}
+                disabled={availableCompanies.length === 0}
+                className="mt-1.5 min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-indigo-500 disabled:opacity-50"
               >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </NavLink>
-            );
-          })}
-        </nav>
+                {availableCompanies.length === 0 ? (
+                  <option value="">
+                    {tx('Sem empresas registadas', 'No companies registered')}
+                  </option>
+                ) : (
+                  availableCompanies.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))
+                )}
+              </select>
+            ) : (
+              <p className="mt-0.5 truncate text-sm font-semibold text-slate-900">
+                {company?.name ?? tx('Portal do Funcionário', 'Employee Portal')}
+              </p>
+            )}
+          </div>
 
-        <div className="border-t border-slate-100 p-3">
-          <button
-            type="button"
-            onClick={() => void handleLogout()}
-            className="flex min-h-[42px] w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-rose-600 transition hover:bg-rose-50"
-          >
-            <LogOut className="h-4 w-4 shrink-0" />
-            <span>{t('app.logout')}</span>
-          </button>
-        </div>
-      </aside>
+          {isSuperadmin && (
+            <div className="space-y-2 border-b border-slate-100 bg-amber-50/70 p-3">
+              <p className="px-1 text-[10px] font-bold uppercase tracking-wider text-amber-900">
+                {tx('Controlo Superadmin', 'Superadmin Control')}
+              </p>
+              {companyEmployees.length > 0 && (
+                <select
+                  aria-label={tx(
+                    'Selecionar funcionário para visualizar',
+                    'Select employee to view'
+                  )}
+                  value={impersonationSession?.employeeId ?? ''}
+                  onChange={(e) => void handleQuickSwitchEmployee(e.target.value)}
+                  className="min-h-[36px] w-full rounded-lg border border-amber-200 bg-white px-2 py-1 text-xs font-semibold text-slate-900 outline-none focus:border-amber-500"
+                >
+                  <option value="" disabled>
+                    {tx('Selecionar funcionário...', 'Select employee...')}
+                  </option>
+                  {companyEmployees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.fullName}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <div className="grid grid-cols-2 gap-1.5">
+                <Link
+                  to="/admin"
+                  className="flex min-h-[34px] items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Building2 className="h-3.5 w-3.5 text-indigo-600" />
+                  <span>{t('nav.superadmin.modeCompany')}</span>
+                </Link>
+                <button
+                  type="button"
+                  disabled={exitingPreview}
+                  onClick={() => void handleExitEnvironment()}
+                  className="flex min-h-[34px] items-center justify-center gap-1 rounded-lg bg-slate-900 px-2 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  <Shield className="h-3.5 w-3.5 text-amber-300" />
+                  <span>Superadmin</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          <nav className="flex-1 space-y-1 p-3">
+            {employeeNav.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  className={({ isActive }) =>
+                    `flex min-h-[42px] items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                      isActive
+                        ? 'bg-indigo-50 text-indigo-700'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`
+                  }
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </NavLink>
+              );
+            })}
+          </nav>
+
+          <div className="border-t border-slate-100 p-3">
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="flex min-h-[42px] w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-rose-600 transition hover:bg-rose-50"
+            >
+              <LogOut className="h-4 w-4 shrink-0" />
+              <span>{t('app.logout')}</span>
+            </button>
+          </div>
+        </aside>
+      )}
 
       {/* Menu lateral exclusivo no mobile */}
       {drawerOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end lg:hidden">
+        <div className={`fixed inset-0 z-50 flex justify-end ${isSuperadmin ? 'lg:hidden' : ''}`}>
           <div
             className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
             onClick={() => setDrawerOpen(false)}
@@ -526,8 +539,14 @@ export function EmployeeLayout() {
           >
             <div className="flex h-14 items-center justify-between gap-3 px-safe sm:h-16 sm:px-8">
               <div className="flex min-w-0 items-center gap-2.5">
-                <BrandSymbolSvg className="h-8 w-8 shrink-0 rounded-lg shadow-xs lg:hidden" />
-                <span className="truncate text-sm font-bold text-slate-900 lg:hidden">
+                <BrandSymbolSvg
+                  className={`h-8 w-8 shrink-0 rounded-lg shadow-xs ${isSuperadmin ? 'lg:hidden' : ''}`}
+                />
+                <span
+                  className={`truncate text-sm font-bold text-slate-900 ${
+                    isSuperadmin ? 'lg:hidden' : ''
+                  }`}
+                >
                   <span className="font-extrabold italic text-[#041845]">
                     LT<span className="text-sky-600">7</span>
                   </span>
@@ -536,9 +555,11 @@ export function EmployeeLayout() {
                     {tx('Ponto Digital', 'Digital Timeclock')}
                   </span>
                 </span>
-                <span className="hidden truncate text-sm font-medium text-slate-600 lg:inline">
-                  {displayName}
-                </span>
+                {isSuperadmin && (
+                  <span className="hidden truncate text-sm font-medium text-slate-600 lg:inline">
+                    {displayName}
+                  </span>
+                )}
               </div>
 
               <div className="flex shrink-0 items-center gap-2 sm:gap-3">
@@ -548,7 +569,9 @@ export function EmployeeLayout() {
                   type="button"
                   onClick={() => setDrawerOpen(true)}
                   aria-label={t('employee.nav.openMenu')}
-                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 lg:hidden"
+                  className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 ${
+                    isSuperadmin ? 'lg:hidden' : ''
+                  }`}
                 >
                   <Menu className="h-5 w-5" />
                 </button>

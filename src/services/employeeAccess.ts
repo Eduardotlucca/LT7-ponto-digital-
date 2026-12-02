@@ -8,6 +8,11 @@ import {
   updatePassword,
 } from 'firebase/auth';
 import { collection, doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import {
+  EmployeeModulePermissions,
+  normalizeEmployeeModuleOverrides,
+  validateEmployeeModuleOverridesPayload,
+} from '../../shared/modules';
 import { auth, db, getProvisioningAuth } from '../config/firebase';
 import { SupportedLanguage } from '../i18n/translations';
 import { EmployeeRecord, UserRole } from '../types/domain';
@@ -219,6 +224,7 @@ export interface CreateEmployeeWithOptionalAccessParams {
     confirmPassword: string;
     accessActive: boolean;
     forcePasswordChange: boolean;
+    employeeModules?: EmployeeModulePermissions | null;
   };
   actor: EmployeeActorContext;
   language?: SupportedLanguage;
@@ -250,8 +256,17 @@ export async function createEmployeeWithOptionalAccess(
     let authEmail = '';
     let accessActive = false;
     let forcePasswordChange = false;
+    let normalizedEmployeeModules: EmployeeModulePermissions | null = null;
 
     if (accessConfig && provisioningAuth) {
+      if (accessConfig.employeeModules !== null && accessConfig.employeeModules !== undefined) {
+        const modValidation = validateEmployeeModuleOverridesPayload(accessConfig.employeeModules);
+        if (!modValidation.valid) {
+          throw new Error(modValidation.error);
+        }
+        normalizedEmployeeModules = modValidation.normalized;
+      }
+
       const validation = validateEmployeeAccessInput({
         createAccess: true,
         username: accessConfig.username,
@@ -315,6 +330,8 @@ export async function createEmployeeWithOptionalAccess(
             accessCreatedAtIso: nowIso,
             accessSuspendedAtIso: accessActive ? null : nowIso,
             accessRevokedAtIso: null,
+            employeeModules: normalizedEmployeeModules,
+            mobileOnly: true,
           }
         : {
             temporaryPassword: null,
@@ -322,6 +339,8 @@ export async function createEmployeeWithOptionalAccess(
             forcePasswordChange: false,
             accessCreatedAtIso: null,
             accessSuspendedAtIso: null,
+            employeeModules: normalizedEmployeeModules,
+            mobileOnly: true,
           }),
       status: 'ATIVO' as const,
       adminUids: normalizedAdmins,
@@ -343,6 +362,8 @@ export async function createEmployeeWithOptionalAccess(
         role: 'FUNCIONARIO',
         companyId,
         ...(employeeData.jobTitle ? { jobTitle: employeeData.jobTitle.slice(0, 100) } : {}),
+        employeeModules: normalizedEmployeeModules,
+        mobileOnly: true,
         active: accessActive,
         forcePasswordChange,
         createdByUid: actor.uid,
@@ -489,6 +510,7 @@ export async function provisionAccessForExistingEmployee(params: {
   confirmPassword: string;
   accessActive: boolean;
   forcePasswordChange: boolean;
+  employeeModules?: EmployeeModulePermissions | null;
   actor: EmployeeActorContext;
   language?: SupportedLanguage;
 }): Promise<{
@@ -496,6 +518,7 @@ export async function provisionAccessForExistingEmployee(params: {
   username: string;
   accessCreatedAtIso: string;
   temporaryPassword: string;
+  employeeModules: EmployeeModulePermissions | null;
 }> {
   const {
     companyId,
@@ -506,6 +529,7 @@ export async function provisionAccessForExistingEmployee(params: {
     confirmPassword,
     accessActive,
     forcePasswordChange,
+    employeeModules,
     actor,
   } = params;
   const lang = params.language ?? 'pt';
@@ -536,6 +560,18 @@ export async function provisionAccessForExistingEmployee(params: {
   });
   if (!validation.ok) {
     throw new Error(validation.error);
+  }
+
+  let normalizedEmployeeModules: EmployeeModulePermissions | null =
+    normalizeEmployeeModuleOverrides(
+      employeeModules !== undefined ? employeeModules : employee.employeeModules
+    );
+  if (employeeModules !== null && employeeModules !== undefined) {
+    const modValidation = validateEmployeeModuleOverridesPayload(employeeModules);
+    if (!modValidation.valid) {
+      throw new Error(modValidation.error);
+    }
+    normalizedEmployeeModules = modValidation.normalized;
   }
 
   await assertActiveDeviceSession(actor.uid);
@@ -574,6 +610,8 @@ export async function provisionAccessForExistingEmployee(params: {
       role: 'FUNCIONARIO',
       companyId,
       ...(employee.jobTitle ? { jobTitle: employee.jobTitle.slice(0, 100) } : {}),
+      employeeModules: normalizedEmployeeModules,
+      mobileOnly: true,
       active: accessActive,
       forcePasswordChange,
       accessDeleted: false,
@@ -606,6 +644,8 @@ export async function provisionAccessForExistingEmployee(params: {
       accessCreatedAtIso,
       accessSuspendedAtIso: accessActive ? null : accessCreatedAtIso,
       accessRevokedAtIso: null,
+      employeeModules: normalizedEmployeeModules,
+      mobileOnly: true,
       updatedAt: serverTimestamp(),
     });
 
@@ -621,7 +661,7 @@ export async function provisionAccessForExistingEmployee(params: {
       targetCollection: 'users',
       targetId: newUid,
       summary:
-        `Acesso ao aplicativo criado para ${employee.fullName} (@${normalizedUsername}, papel FUNCIONARIO).`.slice(
+        `Acesso ao aplicativo criado para ${employee.fullName} (@${normalizedUsername}, papel FUNCIONARIO, exclusivo mobile).`.slice(
           0,
           290
         ),
@@ -633,6 +673,7 @@ export async function provisionAccessForExistingEmployee(params: {
       username: normalizedUsername,
       accessCreatedAtIso,
       temporaryPassword: password,
+      employeeModules: normalizedEmployeeModules,
     };
   } catch (err) {
     if (provisionedAuthUser) {
@@ -1245,6 +1286,8 @@ export async function reissueEmployeeCredentials(params: {
       }
     }
 
+    const preservedEmployeeModules = normalizeEmployeeModuleOverrides(employee.employeeModules);
+
     batch.set(doc(db, 'users', newUid), {
       uid: newUid,
       fullName: employee.fullName.slice(0, 140),
@@ -1256,6 +1299,8 @@ export async function reissueEmployeeCredentials(params: {
       role: 'FUNCIONARIO',
       companyId,
       ...(employee.jobTitle ? { jobTitle: employee.jobTitle.slice(0, 100) } : {}),
+      employeeModules: preservedEmployeeModules,
+      mobileOnly: true,
       active: true,
       forcePasswordChange,
       accessDeleted: false,
@@ -1302,6 +1347,7 @@ export async function reissueEmployeeCredentials(params: {
       accessCreatedAtIso: nowIso,
       accessSuspendedAtIso: null,
       accessRevokedAtIso: null,
+      mobileOnly: true,
       previousUids,
       updatedAt: serverTimestamp(),
     });
@@ -1345,4 +1391,77 @@ export async function reissueEmployeeCredentials(params: {
   } finally {
     await signOut(provisioningAuth).catch(() => undefined);
   }
+}
+
+export async function updateEmployeeModulePermissions(params: {
+  companyId: string;
+  adminUids: string[];
+  employee: EmployeeRecord;
+  employeeModules: EmployeeModulePermissions | null;
+  actor: EmployeeActorContext;
+  language?: SupportedLanguage;
+}): Promise<EmployeeModulePermissions | null> {
+  const { companyId, adminUids, employee, employeeModules, actor } = params;
+  const en = params.language === 'en';
+
+  if (employee.companyId !== companyId) {
+    throw new Error(
+      en
+        ? 'Employee does not belong to the selected company.'
+        : 'Funcionário não pertence à empresa selecionada.'
+    );
+  }
+
+  let normalizedModules: EmployeeModulePermissions | null = null;
+  if (employeeModules !== null) {
+    const validation = validateEmployeeModuleOverridesPayload(employeeModules);
+    if (!validation.valid) {
+      throw new Error(validation.error);
+    }
+    normalizedModules = validation.normalized;
+  }
+
+  await assertActiveDeviceSession(actor.uid);
+
+  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+  const batch = writeBatch(db);
+
+  batch.update(doc(db, 'employees', employee.id), {
+    employeeModules: normalizedModules,
+    mobileOnly: true,
+    updatedAt: serverTimestamp(),
+  });
+
+  if (employee.uid && !employee.uid.startsWith('pendente-')) {
+    const userRef = doc(db, 'users', employee.uid);
+    const userSnap = await getDoc(userRef);
+    if (userSnap.exists()) {
+      batch.update(userRef, {
+        employeeModules: normalizedModules,
+        mobileOnly: true,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  await batch.commit();
+
+  await recordAuditEntry({
+    companyId,
+    actorUid: actor.uid,
+    actorRole: actor.role,
+    actorName: actor.fullName,
+    actorUsername: actor.username,
+    action: 'FUNCIONARIO_MODULOS_ATUALIZADOS',
+    targetCollection: 'employees',
+    targetId: employee.id,
+    summary:
+      `Módulos mobile de "${employee.fullName}"${employee.username ? ` (@${employee.username})` : ''} atualizados na empresa.`.slice(
+        0,
+        290
+      ),
+    adminUids: normalizedAdmins,
+  });
+
+  return normalizedModules;
 }

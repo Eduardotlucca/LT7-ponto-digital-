@@ -5,6 +5,10 @@ import { RouteLoadingFallback } from './components/common/RouteLoadingFallback';
 import { SplashScreen } from './components/common/SplashScreen';
 import { AdminWebAccessGate } from './components/routing/AdminWebAccessGate';
 import {
+  EmployeeMobileOnlyGate,
+  useIsEmployeeDesktopBlocked,
+} from './components/routing/EmployeeMobileOnlyGate';
+import {
   ModuleGuard,
   ProtectedRoute,
   getAuthorizedHomePath,
@@ -113,8 +117,9 @@ const MyProfilePage = lazy(() =>
 );
 
 function HomeRedirect() {
-  const { firebaseUser, profile, modulePermissions, loading } = useAuth();
+  const { firebaseUser, profile, company, isImpersonating, modulePermissions, loading } = useAuth();
   const { t } = useLanguage();
+  const blockedOnDesktopPc = useIsEmployeeDesktopBlocked(profile?.role, isImpersonating);
 
   if (loading) {
     return <SplashScreen message={t('app.loading')} />;
@@ -124,9 +129,19 @@ function HomeRedirect() {
     return <Navigate to="/login" replace />;
   }
 
+  if (blockedOnDesktopPc) {
+    return <EmployeeMobileOnlyGate />;
+  }
+
   return (
     <Navigate
-      to={getAuthorizedHomePath(profile.role, modulePermissions, profile.adminModules)}
+      to={getAuthorizedHomePath(
+        profile.role,
+        modulePermissions,
+        profile.adminModules,
+        company?.enabledModules ?? null,
+        profile.employeeModules ?? null
+      )}
       replace
     />
   );

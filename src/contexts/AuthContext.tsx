@@ -80,6 +80,7 @@ import {
   UserSessionRecord,
 } from '../types/domain';
 import { extractFirebaseAuthErrorCode } from '../utils/firebaseAuthErrors';
+import { isEmployeeMobileDeviceAllowed } from '../utils/experienceMode';
 
 const SUPERADMIN_EMAIL = 'lucas.torres9158@gmail.com';
 const SUPERADMIN_COMPANY_STORAGE_KEY = 'pd_superadmin_company_id';
@@ -708,7 +709,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               }
             }
 
-            if (loadedProfile.role === 'FUNCIONARIO') {
+            if (
+              loadedProfile.role === 'FUNCIONARIO' &&
+              isEmployeeMobileDeviceAllowed({ role: loadedProfile.role })
+            ) {
               const empAccessKey = `lt7_emp_access_${user.uid}`;
               let alreadyLoggedEmp = false;
               try {
@@ -1049,6 +1053,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (!prev) return data;
           const prevModulesJson = JSON.stringify(prev.adminModules ?? null);
           const nextModulesJson = JSON.stringify(data.adminModules ?? null);
+          const prevEmpModulesJson = JSON.stringify(prev.employeeModules ?? null);
+          const nextEmpModulesJson = JSON.stringify(data.employeeModules ?? null);
           if (
             prev.preferredLanguage === data.preferredLanguage &&
             prev.forcePasswordChange === data.forcePasswordChange &&
@@ -1056,7 +1062,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             prev.jobTitle === data.jobTitle &&
             prev.phone === data.phone &&
             prev.revokedAtIso === data.revokedAtIso &&
-            prevModulesJson === nextModulesJson
+            prev.mobileOnly === data.mobileOnly &&
+            prevModulesJson === nextModulesJson &&
+            prevEmpModulesJson === nextEmpModulesJson
           ) {
             return prev;
           }
@@ -1285,9 +1293,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         modulePermissions,
         rawProfile?.role,
         moduleKey,
-        rawProfile?.adminModules
+        rawProfile?.adminModules,
+        company?.enabledModules ?? null,
+        rawProfile?.employeeModules ?? null
       ),
-    [modulePermissions, rawProfile?.adminModules, rawProfile?.role]
+    [
+      company?.enabledModules,
+      modulePermissions,
+      rawProfile?.adminModules,
+      rawProfile?.employeeModules,
+      rawProfile?.role,
+    ]
   );
 
   const updateModulePermissions = useCallback(

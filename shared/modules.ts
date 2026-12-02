@@ -552,9 +552,29 @@ export function validateStrictModulePermissionsPayload(
 }
 
 export type AdminModuleOverrides = Partial<Record<AdminModuleKey, boolean>> | null | undefined;
+export type EmployeeModuleOverrides =
+  Partial<Record<EmployeeModuleKey, boolean>> | null | undefined;
+
+export interface CompanyModulePermissions {
+  administrador: AdminModulePermissions;
+  funcionario: EmployeeModulePermissions;
+}
+
+export type CompanyModulePermissionsInput = CompanyModulePermissions | null | undefined;
 
 export function createFullAdminModulePermissions(): AdminModulePermissions {
   return { ...DEFAULT_MODULE_PERMISSIONS.administrador };
+}
+
+export function createFullEmployeeModulePermissions(): EmployeeModulePermissions {
+  return { ...DEFAULT_MODULE_PERMISSIONS.funcionario };
+}
+
+export function createFullCompanyModulePermissions(): CompanyModulePermissions {
+  return {
+    administrador: createFullAdminModulePermissions(),
+    funcionario: createFullEmployeeModulePermissions(),
+  };
 }
 
 export function normalizeAdminModuleOverrides(raw: unknown): AdminModulePermissions | null {
@@ -585,13 +605,110 @@ export function validateAdminModuleOverridesPayload(
   };
 }
 
+export function normalizeEmployeeModuleOverrides(raw: unknown): EmployeeModulePermissions | null {
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+  const hasAnyBoolean = EMPLOYEE_MODULE_KEYS.some((key) => typeof raw[key] === 'boolean');
+  if (!hasAnyBoolean) {
+    return null;
+  }
+  const result = {} as EmployeeModulePermissions;
+  for (const key of EMPLOYEE_MODULE_KEYS) {
+    result[key] = raw[key] === true;
+  }
+  return result;
+}
+
+export function validateEmployeeModuleOverridesPayload(
+  raw: unknown
+): { valid: true; normalized: EmployeeModulePermissions } | { valid: false; error: string } {
+  const parsed = readStrictRoleMap(EMPLOYEE_MODULE_KEYS, raw, 'funcionario');
+  if (!parsed.valid) {
+    return parsed;
+  }
+  return {
+    valid: true,
+    normalized: parsed.value,
+  };
+}
+
+export function normalizeCompanyModulePermissions(raw: unknown): CompanyModulePermissions | null {
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+  const hasAdminSection = isPlainRecord(raw.administrador);
+  const hasEmployeeSection = isPlainRecord(raw.funcionario);
+  if (!hasAdminSection && !hasEmployeeSection) {
+    return null;
+  }
+  const adminNormalized = hasAdminSection ? normalizeAdminModuleOverrides(raw.administrador) : null;
+  const empNormalized = hasEmployeeSection
+    ? normalizeEmployeeModuleOverrides(raw.funcionario)
+    : null;
+  if (!adminNormalized && !empNormalized) {
+    return null;
+  }
+  return {
+    administrador: adminNormalized ?? createFullAdminModulePermissions(),
+    funcionario: empNormalized ?? createFullEmployeeModulePermissions(),
+  };
+}
+
+export function validateStrictCompanyModulePermissionsPayload(
+  raw: unknown
+): { valid: true; normalized: CompanyModulePermissions } | { valid: false; error: string } {
+  if (!isPlainRecord(raw)) {
+    return { valid: false, error: 'Configuração de módulos da empresa inválida.' };
+  }
+  const administradorParsed = readStrictRoleMap(
+    ADMIN_MODULE_KEYS,
+    raw.administrador,
+    'administrador'
+  );
+  if (!administradorParsed.valid) {
+    return administradorParsed;
+  }
+  const funcionarioParsed = readStrictRoleMap(EMPLOYEE_MODULE_KEYS, raw.funcionario, 'funcionario');
+  if (!funcionarioParsed.valid) {
+    return funcionarioParsed;
+  }
+  return {
+    valid: true,
+    normalized: {
+      administrador: administradorParsed.value,
+      funcionario: funcionarioParsed.value,
+    },
+  };
+}
+
 export function countEnabledAdminModules(
   permissions: ModulePermissionsState | null | undefined,
-  userAdminModules?: AdminModuleOverrides
+  userAdminModules?: AdminModuleOverrides,
+  companyModules?: CompanyModulePermissionsInput
 ): { enabled: number; total: number } {
   const total = ADMIN_MODULE_KEYS.length;
   const enabled = ADMIN_MODULE_KEYS.filter((key) =>
-    isModuleEnabledForRole(permissions, 'ADMINISTRADOR', key, userAdminModules)
+    isModuleEnabledForRole(permissions, 'ADMINISTRADOR', key, userAdminModules, companyModules)
+  ).length;
+  return { enabled, total };
+}
+
+export function countEnabledEmployeeModules(
+  permissions: ModulePermissionsState | null | undefined,
+  userEmployeeModules?: EmployeeModuleOverrides,
+  companyModules?: CompanyModulePermissionsInput
+): { enabled: number; total: number } {
+  const total = EMPLOYEE_MODULE_KEYS.length;
+  const enabled = EMPLOYEE_MODULE_KEYS.filter((key) =>
+    isModuleEnabledForRole(
+      permissions,
+      'FUNCIONARIO',
+      key,
+      undefined,
+      companyModules,
+      userEmployeeModules
+    )
   ).length;
   return { enabled, total };
 }
@@ -600,7 +717,9 @@ export function isModuleEnabledForRole(
   permissions: ModulePermissionsState | null | undefined,
   callerRole: AppHierarchyRole | null | undefined,
   moduleKey: AppModuleKey,
-  userAdminModules?: AdminModuleOverrides
+  userAdminModules?: AdminModuleOverrides,
+  companyModules?: CompanyModulePermissionsInput,
+  userEmployeeModules?: EmployeeModuleOverrides
 ): boolean {
   if (!callerRole) return false;
   const def = getModuleDefinition(moduleKey);
@@ -625,6 +744,12 @@ export function isModuleEnabledForRole(
     if (def.role !== 'ADMINISTRADOR') return false;
     const globalEnabled = permissions.administrador[moduleKey as AdminModuleKey] === true;
     if (!globalEnabled) return false;
+    if (
+      companyModules?.administrador &&
+      companyModules.administrador[moduleKey as AdminModuleKey] !== true
+    ) {
+      return false;
+    }
     if (userAdminModules && typeof userAdminModules === 'object') {
       return userAdminModules[moduleKey as AdminModuleKey] === true;
     }
@@ -633,7 +758,18 @@ export function isModuleEnabledForRole(
 
   if (callerRole === 'FUNCIONARIO') {
     if (def.role !== 'FUNCIONARIO') return false;
-    return permissions.funcionario[moduleKey as EmployeeModuleKey] === true;
+    const globalEnabled = permissions.funcionario[moduleKey as EmployeeModuleKey] === true;
+    if (!globalEnabled) return false;
+    if (
+      companyModules?.funcionario &&
+      companyModules.funcionario[moduleKey as EmployeeModuleKey] !== true
+    ) {
+      return false;
+    }
+    if (userEmployeeModules && typeof userEmployeeModules === 'object') {
+      return userEmployeeModules[moduleKey as EmployeeModuleKey] === true;
+    }
+    return true;
   }
 
   return false;
@@ -642,11 +778,20 @@ export function isModuleEnabledForRole(
 export function resolveFirstAuthorizedRoute(
   permissions: ModulePermissionsState | null | undefined,
   role: AppHierarchyRole,
-  userAdminModules?: AdminModuleOverrides
+  userAdminModules?: AdminModuleOverrides,
+  companyModules?: CompanyModulePermissionsInput,
+  userEmployeeModules?: EmployeeModuleOverrides
 ): string | null {
   const candidates = getModulesForRole(role);
   const firstEnabled = candidates.find((mod) =>
-    isModuleEnabledForRole(permissions, role, mod.key, userAdminModules)
+    isModuleEnabledForRole(
+      permissions,
+      role,
+      mod.key,
+      userAdminModules,
+      companyModules,
+      userEmployeeModules
+    )
   );
   return firstEnabled?.route ?? null;
 }
@@ -706,11 +851,20 @@ export function isAnyRequiredModuleEnabled(
   permissions: ModulePermissionsState | null | undefined,
   callerRole: AppHierarchyRole,
   requirement: ApiModuleRequirement | null,
-  userAdminModules?: AdminModuleOverrides
+  userAdminModules?: AdminModuleOverrides,
+  companyModules?: CompanyModulePermissionsInput,
+  userEmployeeModules?: EmployeeModuleOverrides
 ): boolean {
   if (!requirement) return true;
   return requirement.anyOf.some((key) =>
-    isModuleEnabledForRole(permissions, callerRole, key, userAdminModules)
+    isModuleEnabledForRole(
+      permissions,
+      callerRole,
+      key,
+      userAdminModules,
+      companyModules,
+      userEmployeeModules
+    )
   );
 }
 

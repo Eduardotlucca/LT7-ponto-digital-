@@ -24,10 +24,16 @@ import {
   X,
 } from 'lucide-react';
 import { collection, doc, getDocs, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { AdminModulePermissions, countEnabledAdminModules } from '../../../shared/modules';
+import {
+  AdminModulePermissions,
+  CompanyModulePermissions,
+  countEnabledAdminModules,
+  normalizeCompanyModulePermissions,
+} from '../../../shared/modules';
 import { AdminAccessBlocksSelector } from '../../components/admin/AdminAccessBlocksSelector';
 import { PageHeader } from '../../components/common/PageHeader';
 import { SidebarAvatar } from '../../components/common/SidebarAvatar';
+import { CompanyModulesSelector } from '../../components/superadmin/CompanyModulesSelector';
 import { db, handleFirestoreError } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
@@ -112,7 +118,14 @@ export function CompaniesPage() {
     logoUrl: '',
   });
 
+  const [editCompanyModules, setEditCompanyModules] = useState<CompanyModulePermissions | null>(
+    null
+  );
+
   const [showCreateAdminPassword, setShowCreateAdminPassword] = useState(false);
+  const [createCompanyModules, setCreateCompanyModules] = useState<CompanyModulePermissions | null>(
+    null
+  );
   const [createAdminModules, setCreateAdminModules] = useState<AdminModulePermissions | null>(null);
   const [form, setForm] = useState({
     name: '',
@@ -395,6 +408,7 @@ export function CompaniesPage() {
         overtimeHourlyRateEur: Math.round(parsedOvertimeRate * 100) / 100,
         workplaceIds: [] as string[],
         adminUids: [] as string[],
+        enabledModules: createCompanyModules,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -424,6 +438,7 @@ export function CompaniesPage() {
         overtimeHourlyRateEur: companyPayload.overtimeHourlyRateEur,
         workplaceIds: [],
         adminUids: [],
+        enabledModules: createCompanyModules,
       };
 
       await recordAuditEntry({
@@ -456,7 +471,11 @@ export function CompaniesPage() {
         },
       });
 
-      const { enabled, total } = countEnabledAdminModules(modulePermissions, createAdminModules);
+      const { enabled, total } = countEnabledAdminModules(
+        modulePermissions,
+        createAdminModules,
+        createCompanyModules
+      );
       setCreatedBanner({
         companyName: companyPayload.name,
         fullName: form.adminName.trim(),
@@ -474,6 +493,7 @@ export function CompaniesPage() {
       await loadData();
 
       setModalOpen(false);
+      setCreateCompanyModules(null);
       setCreateAdminModules(null);
       setShowCreateAdminPassword(false);
       setForm({
@@ -558,7 +578,11 @@ export function CompaniesPage() {
         },
       });
 
-      const { enabled, total } = countEnabledAdminModules(modulePermissions, newAdminModules);
+      const { enabled, total } = countEnabledAdminModules(
+        modulePermissions,
+        newAdminModules,
+        managingCompany.enabledModules ?? null
+      );
       setCreatedBanner({
         companyName: managingCompany.name,
         fullName: newAdminName.trim(),
@@ -712,6 +736,7 @@ export function CompaniesPage() {
       ).toFixed(2),
       logoUrl: targetCompany.logoUrl ?? '',
     });
+    setEditCompanyModules(normalizeCompanyModulePermissions(targetCompany.enabledModules));
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
@@ -780,6 +805,7 @@ export function CompaniesPage() {
         normalHourlyRateEur: Math.round(parsedNormalRate * 100) / 100,
         overtimeHourlyRateEur: Math.round(parsedOvertimeRate * 100) / 100,
         logoUrl: sanitizedLogo,
+        enabledModules: editCompanyModules,
         updatedAt: serverTimestamp(),
       });
 
@@ -1328,6 +1354,15 @@ export function CompaniesPage() {
                 />
               </div>
 
+              <div className="sm:col-span-2">
+                <CompanyModulesSelector
+                  value={createCompanyModules}
+                  onChange={setCreateCompanyModules}
+                  globalPermissions={modulePermissions}
+                  companyName={form.name.trim() || undefined}
+                />
+              </div>
+
               <div className="mt-2 border-t border-slate-200 pt-4 sm:col-span-2">
                 <div className="flex items-center gap-2">
                   <UserPlus className="h-4 w-4 text-indigo-600" />
@@ -1459,6 +1494,7 @@ export function CompaniesPage() {
                   value={createAdminModules}
                   onChange={setCreateAdminModules}
                   globalPermissions={modulePermissions}
+                  companyPermissions={createCompanyModules}
                 />
               </div>
 
@@ -1560,6 +1596,7 @@ export function CompaniesPage() {
                   value={editingPermissionsMap}
                   onChange={setEditingPermissionsMap}
                   globalPermissions={modulePermissions}
+                  companyPermissions={managingCompany.enabledModules ?? null}
                 />
 
                 <div className="flex justify-end gap-2">
@@ -1610,7 +1647,8 @@ export function CompaniesPage() {
                   {managedAdmins.map((admin) => {
                     const { enabled, total } = countEnabledAdminModules(
                       modulePermissions,
-                      admin.adminModules
+                      admin.adminModules,
+                      managingCompany.enabledModules ?? null
                     );
                     const isCustom = Boolean(admin.adminModules);
                     const busy = togglingAdminUid === admin.uid;
@@ -1800,6 +1838,7 @@ export function CompaniesPage() {
                 value={newAdminModules}
                 onChange={setNewAdminModules}
                 globalPermissions={modulePermissions}
+                companyPermissions={managingCompany.enabledModules ?? null}
               />
 
               <div className="flex justify-end">
@@ -2062,6 +2101,15 @@ export function CompaniesPage() {
                     setEditForm({ ...editForm, overtimeHourlyRateEur: e.target.value })
                   }
                   className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <CompanyModulesSelector
+                  value={editCompanyModules}
+                  onChange={setEditCompanyModules}
+                  globalPermissions={modulePermissions}
+                  companyName={editForm.name || editingCompany.name}
                 />
               </div>
 

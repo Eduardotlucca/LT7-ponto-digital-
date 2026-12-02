@@ -3,15 +3,22 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   countEnabledAdminModules,
+  countEnabledEmployeeModules,
   createDefaultModulePermissions,
   createFullAdminModulePermissions,
+  createFullCompanyModulePermissions,
+  createFullEmployeeModulePermissions,
   isAnyRequiredModuleEnabled,
   isModuleEnabledForRole,
   normalizeAdminModuleOverrides,
+  normalizeCompanyModulePermissions,
+  normalizeEmployeeModuleOverrides,
   normalizeModulePermissions,
   resolveFirstAuthorizedRoute,
   resolveRequiredModulesForApiRoute,
   validateAdminModuleOverridesPayload,
+  validateEmployeeModuleOverridesPayload,
+  validateStrictCompanyModulePermissionsPayload,
   validateStrictModulePermissionsPayload,
 } from '../shared/modules';
 
@@ -131,7 +138,9 @@ describe('Arquitetura modular e controlo hierárquico de permissões', () => {
 
     const rulesCode = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8');
     expect(rulesCode).toContain('function isRoleModuleEnabled(');
-    expect(rulesCode).toContain("isRoleModuleEnabled('funcionario', 'employee_clock_in')");
+    expect(rulesCode).toContain('function isCompanyModuleAllowed(');
+    expect(rulesCode).toContain('function isEmployeeModuleAllowed(');
+    expect(rulesCode).toContain("isEmployeeModuleAllowed('employee_clock_in')");
     expect(rulesCode).toContain('function isAdminModuleAllowed(');
     expect(rulesCode).toContain('function isAdminOfCompany(');
   });
@@ -220,5 +229,173 @@ describe('Arquitetura modular e controlo hierárquico de permissões', () => {
     );
     expect(schedulesPage).toContain("where('companyId', '==', profile.companyId)");
     expect(schedulesPage).not.toContain('array-contains');
+  });
+
+  it('impõe a hierarquia de 3 camadas (global && empresa && utilizador) para administradores e funcionários', () => {
+    const globalPerms = createDefaultModulePermissions();
+
+    const companyModules = createFullCompanyModulePermissions();
+    companyModules.administrador.admin_reports = false;
+    companyModules.administrador.admin_compensation = false;
+    companyModules.funcionario.employee_justifications = false;
+
+    const companyStrict = validateStrictCompanyModulePermissionsPayload(companyModules);
+    expect(companyStrict.valid).toBe(true);
+    expect(normalizeCompanyModulePermissions(null)).toBeNull();
+
+    // Mesmo que o admin tenha override = true, o teto da empresa bloqueia admin_reports e admin_compensation
+    const adminOverride = createFullAdminModulePermissions();
+    adminOverride.admin_reports = true;
+    adminOverride.admin_employees = false;
+
+    expect(
+      isModuleEnabledForRole(
+        globalPerms,
+        'ADMINISTRADOR',
+        'admin_reports',
+        adminOverride,
+        companyModules
+      )
+    ).toBe(false);
+    expect(
+      isModuleEnabledForRole(
+        globalPerms,
+        'ADMINISTRADOR',
+        'admin_compensation',
+        adminOverride,
+        companyModules
+      )
+    ).toBe(false);
+    expect(
+      isModuleEnabledForRole(
+        globalPerms,
+        'ADMINISTRADOR',
+        'admin_employees',
+        adminOverride,
+        companyModules
+      )
+    ).toBe(false);
+    expect(
+      isModuleEnabledForRole(
+        globalPerms,
+        'ADMINISTRADOR',
+        'admin_dashboard',
+        adminOverride,
+        companyModules
+      )
+    ).toBe(true);
+
+    expect(countEnabledAdminModules(globalPerms, adminOverride, companyModules)).toEqual({
+      enabled: 9,
+      total: 12,
+    });
+
+    // Funcionário: empresa bloqueou justificações; utilizador individual bloqueou clock_in e history
+    const empOverride = createFullEmployeeModulePermissions();
+    empOverride.employee_clock_in = false;
+    empOverride.employee_history = false;
+    empOverride.employee_justifications = true; // Bloqueado na empresa -> deve continuar false
+
+    expect(validateEmployeeModuleOverridesPayload(empOverride).valid).toBe(true);
+    expect(normalizeEmployeeModuleOverrides(null)).toBeNull();
+
+    expect(
+      isModuleEnabledForRole(
+        globalPerms,
+        'FUNCIONARIO',
+        'employee_justifications',
+        undefined,
+        companyModules,
+        empOverride
+      )
+    ).toBe(false);
+    expect(
+      isModuleEnabledForRole(
+        globalPerms,
+        'FUNCIONARIO',
+        'employee_clock_in',
+        undefined,
+        companyModules,
+        empOverride
+      )
+    ).toBe(false);
+    expect(
+      isModuleEnabledForRole(
+        globalPerms,
+        'FUNCIONARIO',
+        'employee_timesheet',
+        undefined,
+        companyModules,
+        empOverride
+      )
+    ).toBe(true);
+
+    expect(countEnabledEmployeeModules(globalPerms, empOverride, companyModules)).toEqual({
+      enabled: 2,
+      total: 5,
+    });
+
+    expect(
+      resolveFirstAuthorizedRoute(
+        globalPerms,
+        'FUNCIONARIO',
+        undefined,
+        companyModules,
+        empOverride
+      )
+    ).toBe('/app/espelho');
+
+    const punchReq = resolveRequiredModulesForApiRoute('/api/time-entries/prepare', 'FUNCIONARIO');
+    expect(
+      isAnyRequiredModuleEnabled(
+        globalPerms,
+        'FUNCIONARIO',
+        punchReq,
+        undefined,
+        companyModules,
+        empOverride
+      )
+    ).toBe(false);
+
+    const hoursReq = resolveRequiredModulesForApiRoute('/api/workday/calculate', 'FUNCIONARIO');
+    expect(
+      isAnyRequiredModuleEnabled(
+        globalPerms,
+        'FUNCIONARIO',
+        hoursReq,
+        undefined,
+        companyModules,
+        empOverride
+      )
+    ).toBe(true);
+  });
+
+  it('integra seletores de módulos por empresa e por funcionário na interface administrativa', () => {
+    const companiesPage = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/superadmin/CompaniesPage.tsx'),
+      'utf-8'
+    );
+    expect(companiesPage).toContain('CompanyModulesSelector');
+    expect(companiesPage).toContain('enabledModules');
+
+    const modulesPage = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/superadmin/ModulesPage.tsx'),
+      'utf-8'
+    );
+    expect(modulesPage).toContain('CompanyModulesSelector');
+    expect(modulesPage).toContain('enabledModules');
+
+    const employeesPage = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/admin/EmployeesPage.tsx'),
+      'utf-8'
+    );
+    expect(employeesPage).toContain('EmployeeAccessBlocksSelector');
+
+    const employeeAccessModal = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/admin/EmployeeAccessModal.tsx'),
+      'utf-8'
+    );
+    expect(employeeAccessModal).toContain('EmployeeAccessBlocksSelector');
+    expect(employeeAccessModal).toContain('updateEmployeeModulePermissions');
   });
 });

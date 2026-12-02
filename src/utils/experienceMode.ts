@@ -3,12 +3,90 @@ import { UserRole } from '../types/domain';
 export const MOBILE_VIEWPORT_BREAKPOINT_PX = 768;
 export const HANDHELD_VIEWPORT_MAX_PX = 900;
 export const WEB_OVERRIDE_STORAGE_KEY = 'lt7_force_web_experience_v1';
+export const DEVICE_PLATFORM_HEADER_NAME = 'x-lt7-device-type';
 
 export function isHandheldPhoneUserAgent(userAgent?: string): boolean {
   if (!userAgent) return false;
   return /Android.*Mobile|iPhone|iPod|Windows Phone|BlackBerry|Opera Mini|IEMobile/i.test(
     userAgent
   );
+}
+
+export function isMobileOrTabletUserAgent(userAgent?: string, maxTouchPoints = 0): boolean {
+  if (!userAgent) return false;
+  if (
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Windows Phone|Mobile|Tablet|Silk|Kindle/i.test(
+      userAgent
+    )
+  ) {
+    return true;
+  }
+  // iPadOS Safari desktop-mode identifies as Macintosh with touch points > 1
+  return maxTouchPoints > 1 && /Macintosh|Mac OS X/i.test(userAgent);
+}
+
+export function isDesktopPcUserAgent(userAgent?: string, maxTouchPoints = 0): boolean {
+  if (!userAgent) return false;
+  if (isMobileOrTabletUserAgent(userAgent, maxTouchPoints)) {
+    return false;
+  }
+  return /Windows NT|Win32|Win64|WOW64|Macintosh|Mac OS X|X11|Linux x86_64|Linux i686|CrOS/i.test(
+    userAgent
+  );
+}
+
+export function isEmployeeMobileDeviceAllowed(params: {
+  role: UserRole | null | undefined;
+  isImpersonating?: boolean;
+  widthPx?: number;
+  userAgent?: string;
+  maxTouchPoints?: number;
+}): boolean {
+  if (params.role !== 'FUNCIONARIO' || params.isImpersonating) {
+    return true;
+  }
+
+  const effectiveUa =
+    params.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : undefined);
+  const effectiveTouchPoints =
+    typeof params.maxTouchPoints === 'number'
+      ? params.maxTouchPoints
+      : typeof navigator !== 'undefined' && typeof navigator.maxTouchPoints === 'number'
+        ? navigator.maxTouchPoints
+        : 0;
+  const effectiveWidth =
+    typeof params.widthPx === 'number' && Number.isFinite(params.widthPx)
+      ? params.widthPx
+      : typeof window !== 'undefined'
+        ? window.innerWidth
+        : 1280;
+
+  if (effectiveUa) {
+    if (isDesktopPcUserAgent(effectiveUa, effectiveTouchPoints)) {
+      return false;
+    }
+    if (isMobileOrTabletUserAgent(effectiveUa, effectiveTouchPoints)) {
+      return true;
+    }
+  }
+
+  return effectiveWidth < 1024;
+}
+
+export function resolveClientDeviceType(): 'mobile' | 'desktop' {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : undefined;
+  const touchPoints =
+    typeof navigator !== 'undefined' && typeof navigator.maxTouchPoints === 'number'
+      ? navigator.maxTouchPoints
+      : 0;
+  if (isDesktopPcUserAgent(ua, touchPoints)) {
+    return 'desktop';
+  }
+  if (isMobileOrTabletUserAgent(ua, touchPoints)) {
+    return 'mobile';
+  }
+  const width = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  return width < 1024 ? 'mobile' : 'desktop';
 }
 
 export function isMobileExperienceDevice(widthPx?: number, userAgent?: string): boolean {

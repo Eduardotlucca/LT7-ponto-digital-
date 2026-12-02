@@ -72,6 +72,7 @@
         "overtimeHourlyRateEur": { "type": "number" },
         "workplaceIds": { "type": "array" },
         "adminUids": { "type": "array" },
+        "enabledModules": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -100,6 +101,8 @@
         "revokedAtIso": { "type": "string", "maxLength": 40 },
         "preferredLanguage": { "type": "string", "enum": ["pt", "en"], "maxLength": 5 },
         "adminModules": { "type": "object" },
+        "employeeModules": { "type": "object" },
+        "mobileOnly": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -169,6 +172,8 @@
         "accessRevokedAtIso": { "type": "string", "maxLength": 40 },
         "previousUids": { "type": "array" },
         "lastLoginAtIso": { "type": "string", "maxLength": 40 },
+        "employeeModules": { "type": "object" },
+        "mobileOnly": { "type": "boolean" },
         "status": { "type": "string", "enum": ["ATIVO", "INATIVO"], "maxLength": 20 },
         "adminUids": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },

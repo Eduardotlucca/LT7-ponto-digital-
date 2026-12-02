@@ -1,4 +1,8 @@
-import type { AdminModulePermissions } from '../../shared/modules';
+import type {
+  AdminModulePermissions,
+  CompanyModulePermissions,
+  EmployeeModulePermissions,
+} from '../../shared/modules';
 
 export type UserRole = 'SUPERADMIN' | 'ADMINISTRADOR' | 'FUNCIONARIO';
 
@@ -86,6 +90,7 @@ export interface CompanyRecord {
   overtimeHourlyRateEur?: number;
   workplaceIds?: string[];
   adminUids: string[];
+  enabledModules?: CompanyModulePermissions | null;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -109,6 +114,8 @@ export interface UserProfileRecord {
   revokedAtIso?: string | null;
   preferredLanguage?: 'pt' | 'en';
   adminModules?: AdminModulePermissions | null;
+  employeeModules?: EmployeeModulePermissions | null;
+  mobileOnly?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -177,6 +184,8 @@ export interface EmployeeRecord {
   accessRevokedAtIso?: string | null;
   previousUids?: string[];
   lastLoginAtIso?: string | null;
+  employeeModules?: EmployeeModulePermissions | null;
+  mobileOnly?: boolean;
   status: 'ATIVO' | 'INATIVO';
   adminUids: string[];
 }

@@ -3,6 +3,8 @@ import { Lock, LogOut } from 'lucide-react';
 import {
   AdminModuleOverrides,
   AppModuleKey,
+  CompanyModulePermissionsInput,
+  EmployeeModuleOverrides,
   ModulePermissionsState,
   resolveFirstAuthorizedRoute,
 } from '../../../shared/modules';
@@ -13,6 +15,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { isSyntheticAuthEmail } from '../../services/employeeAccess';
 import { UserRole } from '../../types/domain';
+import { EmployeeMobileOnlyGate, useIsEmployeeDesktopBlocked } from './EmployeeMobileOnlyGate';
 
 export function getHomePathForRole(role: UserRole): string {
   switch (role) {
@@ -28,20 +31,37 @@ export function getHomePathForRole(role: UserRole): string {
 export function getAuthorizedHomePath(
   role: UserRole,
   modulePermissions?: ModulePermissionsState | null,
-  userAdminModules?: AdminModuleOverrides
+  userAdminModules?: AdminModuleOverrides,
+  companyModules?: CompanyModulePermissionsInput,
+  userEmployeeModules?: EmployeeModuleOverrides
 ): string {
   if (!modulePermissions) {
     return getHomePathForRole(role);
   }
   return (
-    resolveFirstAuthorizedRoute(modulePermissions, role, userAdminModules) ??
-    getHomePathForRole(role)
+    resolveFirstAuthorizedRoute(
+      modulePermissions,
+      role,
+      userAdminModules,
+      companyModules,
+      userEmployeeModules
+    ) ?? getHomePathForRole(role)
   );
 }
 
 export function ProtectedRoute({ allowedRoles }: { allowedRoles: UserRole[] }) {
-  const { firebaseUser, profile, modulePermissions, loading, authError, logout } = useAuth();
+  const {
+    firebaseUser,
+    profile,
+    company,
+    isImpersonating,
+    modulePermissions,
+    loading,
+    authError,
+    logout,
+  } = useAuth();
   const { t, tx } = useLanguage();
+  const blockedOnDesktopPc = useIsEmployeeDesktopBlocked(profile?.role, isImpersonating);
 
   if (loading) {
     return <SplashScreen message={tx('A validar sessão...', 'Validating session...')} />;
@@ -82,10 +102,20 @@ export function ProtectedRoute({ allowedRoles }: { allowedRoles: UserRole[] }) {
     );
   }
 
+  if (blockedOnDesktopPc) {
+    return <EmployeeMobileOnlyGate />;
+  }
+
   if (!allowedRoles.includes(profile.role)) {
     return (
       <Navigate
-        to={getAuthorizedHomePath(profile.role, modulePermissions, profile.adminModules)}
+        to={getAuthorizedHomePath(
+          profile.role,
+          modulePermissions,
+          profile.adminModules,
+          company?.enabledModules ?? null,
+          profile.employeeModules ?? null
+        )}
         replace
       />
     );
@@ -99,7 +129,7 @@ export function ProtectedRoute({ allowedRoles }: { allowedRoles: UserRole[] }) {
 }
 
 export function ModuleGuard({ moduleKey }: { moduleKey: AppModuleKey }) {
-  const { profile, isModuleEnabled, modulePermissions, logout } = useAuth();
+  const { profile, company, isModuleEnabled, modulePermissions, logout } = useAuth();
   const { t } = useLanguage();
 
   if (!profile) {
@@ -113,7 +143,9 @@ export function ModuleGuard({ moduleKey }: { moduleKey: AppModuleKey }) {
   const authorizedRoute = resolveFirstAuthorizedRoute(
     modulePermissions,
     profile.role,
-    profile.adminModules
+    profile.adminModules,
+    company?.enabledModules ?? null,
+    profile.employeeModules ?? null
   );
 
   return (

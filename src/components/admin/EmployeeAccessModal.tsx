@@ -11,12 +11,18 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Trash2,
   UserCheck,
   UserX,
   Wand2,
   X,
 } from 'lucide-react';
+import {
+  EmployeeModulePermissions,
+  normalizeEmployeeModuleOverrides,
+} from '../../../shared/modules';
+import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import {
   EmployeeActorContext,
@@ -31,10 +37,12 @@ import {
   reissueEmployeeCredentials,
   resetEmployeePassword,
   toggleEmployeeAppAccess,
+  updateEmployeeModulePermissions,
 } from '../../services/employeeAccess';
 import { EmployeeRecord } from '../../types/domain';
 import { mapFirebaseAuthError } from '../../utils/firebaseAuthErrors';
 import { formatDateTimePT } from '../../utils/formatters';
+import { EmployeeAccessBlocksSelector } from './EmployeeAccessBlocksSelector';
 
 interface EmployeeAccessModalProps {
   employee: EmployeeRecord | null;
@@ -56,8 +64,10 @@ export function EmployeeAccessModal({
   onClose,
   onEmployeeUpdated,
 }: EmployeeAccessModalProps) {
+  const { modulePermissions, company } = useAuth();
   const { language, tx } = useLanguage();
   const [submitting, setSubmitting] = useState(false);
+  const [savingModules, setSavingModules] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [localFeedback, setLocalFeedback] = useState<string | null>(null);
 
@@ -90,6 +100,13 @@ export function EmployeeAccessModal({
   // Fluxo Excluir acesso
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
+  // Módulos mobile do funcionário
+  const [createEmployeeModules, setCreateEmployeeModules] =
+    useState<EmployeeModulePermissions | null>(null);
+  const [editEmployeeModules, setEditEmployeeModules] = useState<EmployeeModulePermissions | null>(
+    null
+  );
+
   useEffect(() => {
     setError(null);
     setLocalFeedback(null);
@@ -111,6 +128,9 @@ export function EmployeeAccessModal({
     setShowRecoveryPassword(false);
     setResetForceChange(true);
     setConfirmDeleteOpen(false);
+    const initialModules = normalizeEmployeeModuleOverrides(employee?.employeeModules);
+    setCreateEmployeeModules(initialModules);
+    setEditEmployeeModules(initialModules);
   }, [employee?.id]);
 
   if (!employee) return null;
@@ -183,6 +203,7 @@ export function EmployeeAccessModal({
         confirmPassword,
         accessActive: true,
         forcePasswordChange: forceChangeOnFirstLogin,
+        employeeModules: createEmployeeModules,
         actor,
         language,
       });
@@ -197,7 +218,10 @@ export function EmployeeAccessModal({
         accessCreatedAtIso: result.accessCreatedAtIso,
         accessSuspendedAtIso: null,
         accessRevokedAtIso: null,
+        employeeModules: result.employeeModules,
+        mobileOnly: true,
       };
+      setEditEmployeeModules(result.employeeModules);
       const msg = tx(
         'Acesso criado para {{name}} (@{{username}}).',
         'Access created for {{name}} (@{{username}}).',
@@ -216,6 +240,43 @@ export function EmployeeAccessModal({
       setError(mapFirebaseAuthError(err, 'PROVISION', language));
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleSaveEmployeeModules = async () => {
+    setError(null);
+    setLocalFeedback(null);
+    setSavingModules(true);
+    try {
+      const normalized = await updateEmployeeModulePermissions({
+        companyId,
+        adminUids,
+        employee,
+        employeeModules: editEmployeeModules,
+        actor,
+        language,
+      });
+
+      const updated: EmployeeRecord = {
+        ...employee,
+        employeeModules: normalized,
+        mobileOnly: true,
+      };
+      const msg = tx(
+        'Módulos mobile atualizados para {{name}}.',
+        'Mobile modules updated for {{name}}.',
+        { name: employee.fullName }
+      );
+      setLocalFeedback(msg);
+      onEmployeeUpdated(updated, msg);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : tx('Erro ao atualizar módulos do funcionário.', 'Error updating employee modules.')
+      );
+    } finally {
+      setSavingModules(false);
     }
   };
 
@@ -470,10 +531,18 @@ export function EmployeeAccessModal({
             <h2 id="access-modal-title" className="mt-0.5 text-lg font-bold text-slate-900">
               {employee.fullName}
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              {tx('Perfil:', 'Role:')}{' '}
-              <span className="font-semibold text-slate-700">{tx('FUNCIONÁRIO', 'EMPLOYEE')}</span>
-              {employee.jobTitle ? ` · ${employee.jobTitle}` : ''}
+            <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+              <span>
+                {tx('Perfil:', 'Role:')}{' '}
+                <span className="font-semibold text-slate-700">
+                  {tx('FUNCIONÁRIO', 'EMPLOYEE')}
+                </span>
+                {employee.jobTitle ? ` · ${employee.jobTitle}` : ''}
+              </span>
+              <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                <Smartphone className="h-3 w-3" />
+                <span>{tx('Exclusivo mobile', 'Mobile only')}</span>
+              </span>
             </p>
           </div>
           <button
@@ -701,6 +770,13 @@ export function EmployeeAccessModal({
                     )}
                   </span>
                 </label>
+
+                <EmployeeAccessBlocksSelector
+                  value={createEmployeeModules}
+                  onChange={setCreateEmployeeModules}
+                  globalPermissions={modulePermissions}
+                  companyPermissions={company?.enabledModules ?? null}
+                />
 
                 <div className="flex justify-end gap-2 pt-2">
                   <button
@@ -961,6 +1037,32 @@ export function EmployeeAccessModal({
                 </button>
               </div>
             )}
+
+            {/* Controlo granular de módulos mobile deste funcionário */}
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5">
+              <EmployeeAccessBlocksSelector
+                value={editEmployeeModules}
+                onChange={setEditEmployeeModules}
+                globalPermissions={modulePermissions}
+                companyPermissions={company?.enabledModules ?? null}
+                disabled={savingModules}
+              />
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={savingModules}
+                  onClick={() => void handleSaveEmployeeModules()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {savingModules && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>
+                    {savingModules
+                      ? tx('A guardar módulos...', 'Saving modules...')
+                      : tx('Guardar módulos mobile', 'Save mobile modules')}
+                  </span>
+                </button>
+              </div>
+            </div>
 
             {/* Recuperação de palavra-passe e nome de utilizador */}
             <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4">

@@ -8,8 +8,11 @@ import {
   clearWebExperienceOverride,
   enableWebExperienceOverride,
   hasWebExperienceOverride,
+  isDesktopPcUserAgent,
+  isEmployeeMobileDeviceAllowed,
   isHandheldPhoneUserAgent,
   isMobileExperienceDevice,
+  isMobileOrTabletUserAgent,
   shouldShowAdminMobileNotice,
 } from '../src/utils/experienceMode';
 
@@ -203,5 +206,106 @@ describe('Separação de experiências Web (Gestão) e Mobile (Funcionários)', 
     expect(blueprintIdx).toBeGreaterThan(-1);
     const blueprintSnippet = serverCode.slice(blueprintIdx, blueprintIdx + 1200);
     expect(blueprintSnippet).toContain("requirement: 'ADMIN_OR_SUPERADMIN'");
+  });
+
+  it('bloqueia acesso de funcionários em computadores (PC) e permite apenas em dispositivos móveis', () => {
+    const windowsUa =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36';
+    const macDesktopUa =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 Version/17.5 Safari/605.1.15';
+    const linuxDesktopUa = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0.0.0';
+    const iphoneUa =
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1';
+    const androidPhoneUa =
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36';
+    const ipadSafariDesktopModeUa =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.5 Safari/605.1.15';
+
+    expect(isDesktopPcUserAgent(windowsUa, 0)).toBe(true);
+    expect(isDesktopPcUserAgent(macDesktopUa, 0)).toBe(true);
+    expect(isDesktopPcUserAgent(linuxDesktopUa, 0)).toBe(true);
+    expect(isDesktopPcUserAgent(iphoneUa, 5)).toBe(false);
+    expect(isDesktopPcUserAgent(androidPhoneUa, 5)).toBe(false);
+    // iPadOS em modo desktop envia Macintosh + maxTouchPoints > 1
+    expect(isMobileOrTabletUserAgent(ipadSafariDesktopModeUa, 5)).toBe(true);
+    expect(isDesktopPcUserAgent(ipadSafariDesktopModeUa, 5)).toBe(false);
+
+    // Funcionário no PC deve ser sempre bloqueado (independentemente da largura da janela)
+    expect(
+      isEmployeeMobileDeviceAllowed({
+        role: 'FUNCIONARIO',
+        userAgent: windowsUa,
+        maxTouchPoints: 0,
+      })
+    ).toBe(false);
+    expect(
+      isEmployeeMobileDeviceAllowed({
+        role: 'FUNCIONARIO',
+        userAgent: macDesktopUa,
+        maxTouchPoints: 0,
+      })
+    ).toBe(false);
+
+    // Funcionário em telemóvel ou tablet é permitido
+    expect(
+      isEmployeeMobileDeviceAllowed({ role: 'FUNCIONARIO', userAgent: iphoneUa, maxTouchPoints: 5 })
+    ).toBe(true);
+    expect(
+      isEmployeeMobileDeviceAllowed({
+        role: 'FUNCIONARIO',
+        userAgent: androidPhoneUa,
+        maxTouchPoints: 5,
+      })
+    ).toBe(true);
+    expect(
+      isEmployeeMobileDeviceAllowed({
+        role: 'FUNCIONARIO',
+        userAgent: ipadSafariDesktopModeUa,
+        maxTouchPoints: 5,
+      })
+    ).toBe(true);
+
+    // Superadmin em modo de inspeção PWA no computador continua autorizado
+    expect(
+      isEmployeeMobileDeviceAllowed({
+        role: 'FUNCIONARIO',
+        isImpersonating: true,
+        userAgent: windowsUa,
+        maxTouchPoints: 0,
+      })
+    ).toBe(true);
+
+    // Administradores e Superadmin não são bloqueados no computador
+    expect(
+      isEmployeeMobileDeviceAllowed({
+        role: 'ADMINISTRADOR',
+        userAgent: windowsUa,
+        maxTouchPoints: 0,
+      })
+    ).toBe(true);
+
+    // Verifica que o componente EmployeeMobileOnlyGate utiliza a imagem oficial e está ativo nas rotas/login/server
+    const mobileGateCode = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/routing/EmployeeMobileOnlyGate.tsx'),
+      'utf-8'
+    );
+    expect(mobileGateCode).toContain('/assets/aistudio/image_efca72b3.png');
+    expect(mobileGateCode).toContain('logout');
+
+    const loginPageCode = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/public/LoginPage.tsx'),
+      'utf-8'
+    );
+    expect(loginPageCode).toContain('EmployeeMobileOnlyGate');
+
+    const protectedRouteCode = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/routing/ProtectedRoute.tsx'),
+      'utf-8'
+    );
+    expect(protectedRouteCode).toContain('EmployeeMobileOnlyGate');
+
+    const serverCode = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+    expect(serverCode).toContain('MOBILE_DEVICE_REQUIRED');
+    expect(serverCode).toContain('isDesktopPcHttpRequest');
   });
 });

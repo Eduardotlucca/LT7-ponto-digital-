@@ -40,11 +40,15 @@ import {
   createDefaultModulePermissions,
   isAnyRequiredModuleEnabled,
   normalizeAdminModuleOverrides,
+  normalizeCompanyModulePermissions,
+  normalizeEmployeeModuleOverrides,
   parsePersistedModulePermissions,
   resolveRequiredModulesForApiRoute,
   validateStrictModulePermissionsPayload,
   type AdminModulePermissions,
   type AppHierarchyRole,
+  type CompanyModulePermissions,
+  type EmployeeModulePermissions,
   type ModulePermissionsFetchResult,
   type ModulePermissionsState,
 } from './shared/modules.ts';
@@ -165,6 +169,8 @@ interface CallerUserProfile {
   authMode: string | null;
   revokedAtIso: string | null;
   adminModules?: AdminModulePermissions | null;
+  employeeModules?: EmployeeModulePermissions | null;
+  mobileOnly?: boolean;
 }
 
 interface AuthenticatedRequest extends Request {
@@ -265,7 +271,13 @@ const corsMiddleware = cors((req, callback) => {
       origin: true,
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'x-lt7-impersonation', SESSION_HEADER_NAME],
+      allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'x-lt7-impersonation',
+        'x-lt7-device-type',
+        SESSION_HEADER_NAME,
+      ],
       exposedHeaders: ['Date', 'X-Server-Time-Ms'],
     });
     return;
@@ -543,6 +555,27 @@ async function verifyIdTokenWithRevocationFallback(token: string): Promise<Decod
   }
 }
 
+function isDesktopPcHttpRequest(req: Request): boolean {
+  const deviceTypeHeader = readCorsHeader(req.headers['x-lt7-device-type']).trim().toLowerCase();
+  if (deviceTypeHeader === 'desktop') {
+    return true;
+  }
+  const ua = readCorsHeader(req.headers['user-agent']);
+  if (!ua) {
+    return false;
+  }
+  const isMobileOrTabletUa =
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Windows Phone|Mobile|Tablet|Silk|Kindle/i.test(
+      ua
+    );
+  if (isMobileOrTabletUa) {
+    return false;
+  }
+  return /Windows NT|Win32|Win64|WOW64|Macintosh|Mac OS X|X11|Linux x86_64|Linux i686|CrOS/i.test(
+    ua
+  );
+}
+
 function createRequireFirebaseAuth(runtime: ServerRuntimeContext) {
   return async function requireFirebaseAuth(
     req: AuthenticatedRequest,
@@ -746,6 +779,30 @@ function createRequireFirebaseAuth(runtime: ServerRuntimeContext) {
     }
 
     const callerRole = existingProfile.role as AppHierarchyRole;
+    const isOperationalEmployeeRoute =
+      req.path !== '/api/auth/verify-session' &&
+      req.path !== '/api/modules/permissions' &&
+      req.path !== '/api/health';
+
+    if (callerRole === 'FUNCIONARIO' && isOperationalEmployeeRoute && isDesktopPcHttpRequest(req)) {
+      recordServerSecurityEvent(
+        {
+          eventType: 'ACESSO_CONTA_DESATIVADA',
+          identifierHash: hashAuditIdentifier(decoded.email || decoded.uid),
+          uid: decoded.uid,
+          companyId: existingProfile.companyId ?? null,
+          ip: getClientIpAddress(req),
+          reason: 'MOBILE_DEVICE_REQUIRED',
+        },
+        runtime.auditEvents
+      );
+      res.status(403).json({
+        error: 'Acesso disponível apenas pelo dispositivo móvel.',
+        code: 'MOBILE_DEVICE_REQUIRED',
+      });
+      return;
+    }
+
     if (callerRole === 'ADMINISTRADOR' || callerRole === 'FUNCIONARIO') {
       const requirement = resolveRequiredModulesForApiRoute(req.path, callerRole);
       if (requirement) {
@@ -762,7 +819,9 @@ function createRequireFirebaseAuth(runtime: ServerRuntimeContext) {
             modulesRes.permissions,
             callerRole,
             requirement,
-            existingProfile.adminModules
+            existingProfile.adminModules,
+            cachedCompany?.enabledModules ?? null,
+            existingProfile.employeeModules ?? null
           )
         ) {
           recordServerSecurityEvent(
@@ -778,7 +837,7 @@ function createRequireFirebaseAuth(runtime: ServerRuntimeContext) {
           );
           res.status(403).json({
             error:
-              'Este módulo encontra-se desativado para o seu nível hierárquico pelo Superadministrador.',
+              'Este módulo encontra-se desativado para a sua conta ou empresa pelo administrador.',
             code: 'MODULE_ACCESS_DENIED',
             requiredModules: requirement.anyOf,
           });
@@ -1254,6 +1313,7 @@ interface StoredCompanyDoc {
   requireGpsOnClock: boolean;
   maxGpsAccuracyMeters: number;
   workplaceIds: string[];
+  enabledModules?: CompanyModulePermissions | null;
 }
 
 interface StoredEmployeeContext {
@@ -1359,6 +1419,7 @@ async function fetchCompanyForGeofenceResult(
         requireGpsOnClock?: { booleanValue?: boolean };
         maxGpsAccuracyMeters?: { integerValue?: string; doubleValue?: number };
         workplaceIds?: { arrayValue?: { values?: { stringValue?: string }[] } };
+        enabledModules?: FirestoreFieldMap[string];
       };
     };
 
@@ -1373,6 +1434,14 @@ async function fetchCompanyForGeofenceResult(
       .map((v) => v.stringValue)
       .filter((v): v is string => typeof v === 'string' && /^[a-zA-Z0-9_\-]+$/.test(v));
 
+    const enabledModulesFields = fields.enabledModules?.mapValue?.fields;
+    const enabledModules = enabledModulesFields
+      ? normalizeCompanyModulePermissions({
+          administrador: extractBooleanMapFromFirestoreField(enabledModulesFields.administrador),
+          funcionario: extractBooleanMapFromFirestoreField(enabledModulesFields.funcionario),
+        })
+      : null;
+
     return {
       status: 'OK',
       data: {
@@ -1380,6 +1449,7 @@ async function fetchCompanyForGeofenceResult(
         requireGpsOnClock: Boolean(fields.requireGpsOnClock?.booleanValue ?? true),
         maxGpsAccuracyMeters: Math.min(2000, Math.max(5, maxAcc)),
         workplaceIds,
+        enabledModules,
       },
     };
   } catch (err) {
@@ -2829,6 +2899,13 @@ async function fetchUserProfileRest(
         )
       : null;
 
+    const rawEmployeeModulesMap = fields.employeeModules?.mapValue?.fields;
+    const parsedEmployeeModulesInput: Record<string, unknown> | null = rawEmployeeModulesMap
+      ? Object.fromEntries(
+          Object.entries(rawEmployeeModulesMap).map(([key, val]) => [key, val?.booleanValue])
+        )
+      : null;
+
     return {
       status: 'OK',
       data: {
@@ -2839,6 +2916,11 @@ async function fetchUserProfileRest(
         authMode: fields.authMode?.stringValue ?? null,
         revokedAtIso: fields.revokedAtIso?.stringValue ?? null,
         adminModules: normalizeAdminModuleOverrides(parsedAdminModulesInput),
+        employeeModules: normalizeEmployeeModuleOverrides(parsedEmployeeModulesInput),
+        mobileOnly:
+          fields.mobileOnly?.booleanValue === undefined
+            ? true
+            : Boolean(fields.mobileOnly.booleanValue),
       },
     };
   } catch (err) {
