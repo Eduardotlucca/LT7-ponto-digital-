@@ -453,11 +453,7 @@ export function parsePersistedModulePermissions(raw: unknown): ModulePermissions
   }
 
   return {
-    superadmin: parsePersistedRoleMap(
-      SUPERADMIN_MODULE_KEYS,
-      raw.superadmin,
-      'superadmin_modules'
-    ),
+    superadmin: parsePersistedRoleMap(SUPERADMIN_MODULE_KEYS, raw.superadmin, 'superadmin_modules'),
     administrador: parsePersistedRoleMap(ADMIN_MODULE_KEYS, raw.administrador),
     funcionario: parsePersistedRoleMap(EMPLOYEE_MODULE_KEYS, raw.funcionario),
   };
@@ -519,11 +515,7 @@ export function validateStrictModulePermissionsPayload(
     return { valid: false, error: 'Configuração de módulos inválida.' };
   }
 
-  const superadminParsed = readStrictRoleMap(
-    SUPERADMIN_MODULE_KEYS,
-    raw.superadmin,
-    'superadmin'
-  );
+  const superadminParsed = readStrictRoleMap(SUPERADMIN_MODULE_KEYS, raw.superadmin, 'superadmin');
   if (!superadminParsed.valid) {
     return superadminParsed;
   }
@@ -537,11 +529,7 @@ export function validateStrictModulePermissionsPayload(
     return administradorParsed;
   }
 
-  const funcionarioParsed = readStrictRoleMap(
-    EMPLOYEE_MODULE_KEYS,
-    raw.funcionario,
-    'funcionario'
-  );
+  const funcionarioParsed = readStrictRoleMap(EMPLOYEE_MODULE_KEYS, raw.funcionario, 'funcionario');
   if (!funcionarioParsed.valid) {
     return funcionarioParsed;
   }
@@ -575,7 +563,9 @@ export function isModuleEnabledForRole(
   if (callerRole === 'SUPERADMIN') {
     if (moduleKey === 'superadmin_modules') return true;
     if (def.role === 'SUPERADMIN') {
-      return permissions ? permissions.superadmin[moduleKey as SuperadminModuleKey] === true : false;
+      return permissions
+        ? permissions.superadmin[moduleKey as SuperadminModuleKey] === true
+        : false;
     }
     // O Superadministrador mantém acesso transversal ao inspecionar empresas ou testar o PWA
     return true;

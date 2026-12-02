@@ -72,7 +72,8 @@ interface PreparedTimesheetSnapshot {
 export function TimesheetsPage() {
   const { profile, company, isModuleEnabled } = useAuth();
   const { language, tx } = useLanguage();
-  const canReadEmployees = isModuleEnabled('admin_employees') || isModuleEnabled('admin_timesheets');
+  const canReadEmployees =
+    isModuleEnabled('admin_employees') || isModuleEnabled('admin_timesheets');
   const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentLisbonMonthInputValue);
   const [timesheets, setTimesheets] = useState<TimesheetRecord[]>([]);
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);

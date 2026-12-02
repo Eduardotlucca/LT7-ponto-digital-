@@ -50,8 +50,10 @@ const EMPTY_FORM: WorkplaceFormState = {
 export function WorkplacesPage() {
   const { profile, company, refreshSession, isModuleEnabled } = useAuth();
   const { tx } = useLanguage();
-  const canReadEmployees = isModuleEnabled('admin_employees') || isModuleEnabled('admin_workplaces');
-  const canSyncWorkplaces = isModuleEnabled('admin_workplaces') || isModuleEnabled('admin_settings');
+  const canReadEmployees =
+    isModuleEnabled('admin_employees') || isModuleEnabled('admin_workplaces');
+  const canSyncWorkplaces =
+    isModuleEnabled('admin_workplaces') || isModuleEnabled('admin_settings');
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [loading, setLoading] = useState(true);
