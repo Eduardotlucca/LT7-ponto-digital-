@@ -103,7 +103,7 @@ function buildEmptyEmployeeForm(): EmployeeFormState {
 }
 
 export function EmployeesPage() {
-  const { profile, company } = useAuth();
+  const { profile, company, isModuleEnabled } = useAuth();
   const { language, tx } = useLanguage();
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);

@@ -96,7 +96,6 @@ describe('Controlo centralizado de sessões simultâneas', () => {
     const missingHeaderProtected = evaluateSingleSessionAccess({
       sessionHeaderId: undefined,
       storedSession: null,
-      allowMissingRecord: false,
     });
     expect(missingHeaderProtected.allowed).toBe(false);
     expect(missingHeaderProtected.code).toBe(SESSION_REQUIRED_CODE);
@@ -104,9 +103,9 @@ describe('Controlo centralizado de sessões simultâneas', () => {
     const bootstrapVerifySession = evaluateSingleSessionAccess({
       sessionHeaderId: undefined,
       storedSession: null,
-      allowMissingRecord: true,
     });
-    expect(bootstrapVerifySession).toEqual({ allowed: true });
+    expect(bootstrapVerifySession.allowed).toBe(false);
+    expect(bootstrapVerifySession.code).toBe(SESSION_REQUIRED_CODE);
   });
 
   it('isola o identificador local da sessão por utilizador e gera tokens válidos', () => {
