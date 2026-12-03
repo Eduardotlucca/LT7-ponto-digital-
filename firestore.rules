@@ -44,59 +44,103 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.token.email == 'lucas.torres9158@gmail.com';
     }
 
-    function userDocExists() {
-      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    function userResource() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
-    function userDoc() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    function companyResource(companyId) {
+      return get(/databases/$(database)/documents/companies/$(companyId));
+    }
+
+    function moduleConfigResource() {
+      return get(/databases/$(database)/documents/modulePermissions/default);
+    }
+
+    function resourceHasMapData(res) {
+      return res != null && res.data is map;
+    }
+
+    function isProvisionedUsernameUserDoc(u) {
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && u is map
+        && u.uid == request.auth.uid
+        && u.role in ['ADMINISTRADOR', 'FUNCIONARIO']
+        && u.active == true
+        && u.authMode == 'USERNAME_PASSWORD';
     }
 
     function isProvisionedUsernameUser() {
       return isSignedIn()
         && request.auth.token.firebase.sign_in_provider == 'password'
-        && userDocExists()
-        && userDoc().uid == request.auth.uid
-        && userDoc().role in ['ADMINISTRADOR', 'FUNCIONARIO']
-        && userDoc().active == true
-        && userDoc().authMode == 'USERNAME_PASSWORD';
+        && isProvisionedUsernameUserFromRes(userResource());
+    }
+
+    function isProvisionedUsernameUserFromRes(uRes) {
+      return resourceHasMapData(uRes) && isProvisionedUsernameUserDoc(uRes.data);
+    }
+
+    function isAuthorizedPrincipalDoc(u) {
+      return isVerifiedUser() || isProvisionedUsernameUserDoc(u);
     }
 
     function isAuthorizedPrincipal() {
       return isVerifiedUser() || isProvisionedUsernameUser();
     }
 
-    function hasPendingInvite() {
-      return isVerifiedUser()
-        && request.auth.token.email is string
-        && exists(/databases/$(database)/documents/invitations/$(request.auth.token.email))
-        && get(/databases/$(database)/documents/invitations/$(request.auth.token.email)).data.status == 'PENDENTE';
+    function pendingInviteResource() {
+      return get(/databases/$(database)/documents/invitations/$(request.auth.token.email));
     }
 
-    function pendingInvite() {
-      return get(/databases/$(database)/documents/invitations/$(request.auth.token.email)).data;
+    function isPendingInviteRes(invRes) {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && resourceHasMapData(invRes)
+        && invRes.data.status == 'PENDENTE';
+    }
+
+    function isSuperAdminUserDoc(u) {
+      return u is map && u.role == 'SUPERADMIN' && u.active == true;
+    }
+
+    function isSuperAdminRes(uRes) {
+      return isVerifiedUser() && resourceHasMapData(uRes) && isSuperAdminUserDoc(uRes.data);
     }
 
     function isSuperAdmin() {
       return isSuperAdminEmail()
-        || (isVerifiedUser() && userDocExists() && userDoc().role == 'SUPERADMIN' && userDoc().active == true);
+        || (isVerifiedUser() && isSuperAdminRes(userResource()));
+    }
+
+    function isCompanyAdminDoc(u, companyId) {
+      return isAuthorizedPrincipalDoc(u)
+        && isValidId(companyId)
+        && u is map
+        && u.role == 'ADMINISTRADOR'
+        && u.active == true
+        && u.companyId == companyId;
+    }
+
+    function isCompanyAdminFromRes(uRes, companyId) {
+      return resourceHasMapData(uRes) && isCompanyAdminDoc(uRes.data, companyId);
     }
 
     function isCompanyAdmin(companyId) {
-      return isAuthorizedPrincipal()
+      return isSignedIn()
         && isValidId(companyId)
-        && userDocExists()
-        && userDoc().role == 'ADMINISTRADOR'
-        && userDoc().active == true
-        && userDoc().companyId == companyId;
+        && isCompanyAdminFromRes(userResource(), companyId);
     }
 
-    function isCompanyMember(companyId) {
-      return isAuthorizedPrincipal()
+    function isCompanyMemberDoc(u, companyId) {
+      return isAuthorizedPrincipalDoc(u)
         && isValidId(companyId)
-        && userDocExists()
-        && userDoc().active == true
-        && userDoc().companyId == companyId;
+        && u is map
+        && u.active == true
+        && u.companyId == companyId;
+    }
+
+    function isCompanyMemberFromRes(uRes, companyId) {
+      return resourceHasMapData(uRes) && isCompanyMemberDoc(uRes.data, companyId);
     }
 
     function isValidAdminUids(listData) {
@@ -105,52 +149,183 @@ service cloud.firestore {
         && (listData.size() == 0 || (listData[0] is string && listData[0].size() <= 128));
     }
 
-    function moduleConfigExists() {
-      return exists(/databases/$(database)/documents/modulePermissions/default);
-    }
-
     function isAdminOfCompany(companyId) {
-      return isAuthorizedPrincipal()
-        && companyId is string
-        && userDocExists()
-        && userDoc().role == 'ADMINISTRADOR'
-        && userDoc().active == true
-        && userDoc().companyId == companyId;
-    }
-
-    function companyDocExists(companyId) {
       return companyId is string
-        && isValidId(companyId)
-        && exists(/databases/$(database)/documents/companies/$(companyId));
+        && isCompanyAdmin(companyId);
     }
 
-    function companyDoc(companyId) {
-      return get(/databases/$(database)/documents/companies/$(companyId)).data;
+    function isRoleModuleEnabledFromData(permsData, roleField, moduleKey) {
+      return !(permsData is map)
+        || !(roleField in permsData)
+        || !(permsData[roleField] is map)
+        || !(moduleKey in permsData[roleField])
+        || permsData[roleField][moduleKey] == true;
+    }
+
+    function isRoleModuleEnabledFromRes(mRes, roleField, moduleKey) {
+      return !resourceHasMapData(mRes)
+        || isRoleModuleEnabledFromData(mRes.data, roleField, moduleKey);
     }
 
     function isRoleModuleEnabled(roleField, moduleKey) {
-      return !moduleConfigExists()
-        || get(/databases/$(database)/documents/modulePermissions/default).data[roleField][moduleKey] == true;
+      return isRoleModuleEnabledFromRes(moduleConfigResource(), roleField, moduleKey);
+    }
+
+    function isCompanyModuleAllowedFromData(compData, roleField, moduleKey) {
+      return !(compData is map)
+        || !('enabledModules' in compData)
+        || compData.enabledModules == null
+        || (
+          compData.enabledModules is map
+          && (
+            !(roleField in compData.enabledModules)
+            || (
+              compData.enabledModules[roleField] is map
+              && (
+                !(moduleKey in compData.enabledModules[roleField])
+                || compData.enabledModules[roleField][moduleKey] == true
+              )
+            )
+          )
+        );
+    }
+
+    function isCompanyModuleAllowedFromRes(cRes, roleField, moduleKey) {
+      return !resourceHasMapData(cRes)
+        || isCompanyModuleAllowedFromData(cRes.data, roleField, moduleKey);
     }
 
     function isCompanyModuleAllowed(companyId, roleField, moduleKey) {
-      return !companyDocExists(companyId)
-        || !('enabledModules' in companyDoc(companyId))
-        || companyDoc(companyId).enabledModules == null
-        || companyDoc(companyId).enabledModules[roleField][moduleKey] == true;
+      return !(companyId is string)
+        || !isValidId(companyId)
+        || isCompanyModuleAllowedFromRes(companyResource(companyId), roleField, moduleKey);
+    }
+
+    function isUserOverrideAllowed(u, overrideField, moduleKey) {
+      return u is map
+        && (
+          !(overrideField in u)
+          || u[overrideField] == null
+          || (
+            u[overrideField] is map
+            && (!(moduleKey in u[overrideField]) || u[overrideField][moduleKey] == true)
+          )
+        );
+    }
+
+    function isAdminModuleAllowedWithResources(u, cRes, mRes, moduleKey) {
+      return isRoleModuleEnabledFromRes(mRes, 'administrador', moduleKey)
+        && isCompanyModuleAllowedFromRes(cRes, 'administrador', moduleKey)
+        && isUserOverrideAllowed(u, 'adminModules', moduleKey);
+    }
+
+    function hasAnyAdminModuleWithResources(u, cRes, mRes, keys) {
+      return (('admin_dashboard' in keys) && isAdminModuleAllowedWithResources(u, cRes, mRes, 'admin_dashboard'))
+        || (('admin_employees' in keys) && isAdminModuleAllowedWithResources(u, cRes, mRes, 'admin_employees'))
+        || (('admin_compensation' in keys) && isAdminModuleAllowedWithResources(u, cRes, mRes, 'admin_compensation'))
+        || (('admin_schedules' in keys) && isAdminModuleAllowedWithResources(u, cRes, mRes, 'admin_schedules'))
+        || (('admin_workplaces' in keys) && isAdminModuleAllowedWithResources(u, cRes, mRes, 'admin_workplaces'))
+        || (('admin_entries' in keys) && isAdminModuleAllowedWithResources(u, cRes, mRes, 'admin_entries'))
+        || (('admin_occurrences' in keys) && isAdminModuleAllowedWithResources(u, cRes, mRes, 'admin_occurrences'))
+        || (('admin_timesheets' in keys) && isAdminModuleAllowedWithResources(u, cRes, mRes, 'admin_timesheets'))
+        || (('admin_signatures' in keys) && isAdminModuleAllowedWithResources(u, cRes, mRes, 'admin_signatures'))
+        || (('admin_reports' in keys) && isAdminModuleAllowedWithResources(u, cRes, mRes, 'admin_reports'))
+        || (('admin_admins' in keys) && isAdminModuleAllowedWithResources(u, cRes, mRes, 'admin_admins'))
+        || (('admin_settings' in keys) && isAdminModuleAllowedWithResources(u, cRes, mRes, 'admin_settings'));
+    }
+
+    function isAdminModuleAllowedWithUserRes(uRes, moduleKey) {
+      return resourceHasMapData(uRes)
+        && ('companyId' in uRes.data)
+        && uRes.data.companyId is string
+        && isValidId(uRes.data.companyId)
+        && isAdminModuleAllowedWithResources(
+          uRes.data,
+          companyResource(uRes.data.companyId),
+          moduleConfigResource(),
+          moduleKey
+        );
     }
 
     function isAdminModuleAllowed(moduleKey) {
-      return isRoleModuleEnabled('administrador', moduleKey)
-        && isCompanyModuleAllowed(userDoc().companyId, 'administrador', moduleKey)
-        && (!('adminModules' in userDoc()) || userDoc().adminModules == null || userDoc().adminModules[moduleKey] == true);
+      return isSignedIn() && isAdminModuleAllowedWithUserRes(userResource(), moduleKey);
+    }
+
+    function isEmployeeModuleAllowedWithResources(u, cRes, mRes, moduleKey) {
+      return isRoleModuleEnabledFromRes(mRes, 'funcionario', moduleKey)
+        && isCompanyModuleAllowedFromRes(cRes, 'funcionario', moduleKey)
+        && isUserOverrideAllowed(u, 'employeeModules', moduleKey);
+    }
+
+    function hasAnyEmployeeModuleWithResources(u, cRes, mRes, keys) {
+      return (('employee_clock_in' in keys) && isEmployeeModuleAllowedWithResources(u, cRes, mRes, 'employee_clock_in'))
+        || (('employee_history' in keys) && isEmployeeModuleAllowedWithResources(u, cRes, mRes, 'employee_history'))
+        || (('employee_timesheet' in keys) && isEmployeeModuleAllowedWithResources(u, cRes, mRes, 'employee_timesheet'))
+        || (('employee_justifications' in keys) && isEmployeeModuleAllowedWithResources(u, cRes, mRes, 'employee_justifications'))
+        || (('employee_profile' in keys) && isEmployeeModuleAllowedWithResources(u, cRes, mRes, 'employee_profile'));
+    }
+
+    function isEmployeeModuleAllowedWithUserRes(uRes, moduleKey) {
+      return resourceHasMapData(uRes)
+        && ('companyId' in uRes.data)
+        && uRes.data.companyId is string
+        && isValidId(uRes.data.companyId)
+        && isEmployeeModuleAllowedWithResources(
+          uRes.data,
+          companyResource(uRes.data.companyId),
+          moduleConfigResource(),
+          moduleKey
+        );
     }
 
     function isEmployeeModuleAllowed(moduleKey) {
-      return userDocExists()
-        && isRoleModuleEnabled('funcionario', moduleKey)
-        && isCompanyModuleAllowed(userDoc().companyId, 'funcionario', moduleKey)
-        && (!('employeeModules' in userDoc()) || userDoc().employeeModules == null || userDoc().employeeModules[moduleKey] == true);
+      return isSignedIn() && isEmployeeModuleAllowedWithUserRes(userResource(), moduleKey);
+    }
+
+    function canSuperOrAdminAccessAnyModuleWithRes(uRes, companyId, adminKeys) {
+      return isSuperAdminRes(uRes)
+        || (
+          companyId is string
+          && isCompanyAdminFromRes(uRes, companyId)
+          && hasAnyAdminModuleWithResources(
+            uRes.data,
+            companyResource(uRes.data.companyId),
+            moduleConfigResource(),
+            adminKeys
+          )
+        );
+    }
+
+    function canSuperOrAdminCreateInCompany(uRes, cRes, companyId, moduleKey) {
+      return isValidId(companyId)
+        && resourceHasMapData(cRes)
+        && (
+          isSuperAdminRes(uRes)
+          || (
+            isCompanyAdminFromRes(uRes, companyId)
+            && isAdminModuleAllowedWithResources(uRes.data, cRes, moduleConfigResource(), moduleKey)
+          )
+        );
+    }
+
+    function isAuthorizedForCompanyClockInRes(uRes, cRes, companyId) {
+      return isValidId(companyId)
+        && resourceHasMapData(cRes)
+        && (
+          isSuperAdminRes(uRes)
+          || (
+            isCompanyMemberFromRes(uRes, companyId)
+            && (
+              uRes.data.role != 'FUNCIONARIO'
+              || isEmployeeModuleAllowedWithResources(
+                uRes.data,
+                cRes,
+                moduleConfigResource(),
+                'employee_clock_in'
+              )
+            )
+          )
+        );
     }
 
     function isValidSuperadminModuleMap(mapData) {
@@ -513,6 +688,11 @@ service cloud.firestore {
         && (wp.longitude - data.longitude) <= ((wp.radiusMeters / 50000.0) + 0.001);
     }
 
+    function isWithinWorkplaceResourceBounds(data, wpRes) {
+      return resourceHasMapData(wpRes)
+        && isWithinWorkplaceBounds(data, wpRes.data);
+    }
+
     function isCompanyAcceptingTimeEntry(data, comp) {
       return comp.status != 'SUSPENSA'
         && (
@@ -523,10 +703,15 @@ service cloud.firestore {
             && ('latitude' in data && data.latitude is number)
             && ('longitude' in data && data.longitude is number)
             && ('workplaceId' in data && data.workplaceId is string && isValidId(data.workplaceId))
-            && exists(/databases/$(database)/documents/workplaces/$(data.workplaceId))
-            && isWithinWorkplaceBounds(data, get(/databases/$(database)/documents/workplaces/$(data.workplaceId)).data)
+            && isWithinWorkplaceResourceBounds(data, get(/databases/$(database)/documents/workplaces/$(data.workplaceId)))
           )
         );
+    }
+
+    function isTimeEntryCreateAuthorized(data, cRes) {
+      return resourceHasMapData(cRes)
+        && (isSuperAdminEmail() || (isSignedIn() && isAuthorizedForCompanyClockInRes(userResource(), cRes, data.companyId)))
+        && isCompanyAcceptingTimeEntry(data, cRes.data);
     }
 
     function isValidBiometricCredential(data) {
@@ -692,6 +877,241 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
+    // Helpers especializados de leitura e escrita com orçamento mínimo de get()
+    function canReadCompanyMemberOrAdmin(uRes, companyId, adminKeys, employeeKeys) {
+      return canSuperOrAdminAccessAnyModuleWithRes(uRes, companyId, adminKeys)
+        || (
+          isCompanyMemberFromRes(uRes, companyId)
+          && uRes.data.role == 'FUNCIONARIO'
+          && hasAnyEmployeeModuleWithResources(
+            uRes.data,
+            companyResource(uRes.data.companyId),
+            moduleConfigResource(),
+            employeeKeys
+          )
+        );
+    }
+
+    function canReadOwnEmployeeRecord(uRes, companyId, ownerUid, employeeKeys) {
+      return ownerUid == request.auth.uid
+        && isCompanyMemberFromRes(uRes, companyId)
+        && uRes.data.role == 'FUNCIONARIO'
+        && hasAnyEmployeeModuleWithResources(
+          uRes.data,
+          companyResource(uRes.data.companyId),
+          moduleConfigResource(),
+          employeeKeys
+        );
+    }
+
+    function canUpdateCompanyWithRes(uRes, companyId, existingData, incomingData) {
+      return isSuperAdminRes(uRes)
+        || (
+          isCompanyAdminFromRes(uRes, companyId)
+          && incomingData.planId == existingData.planId
+          && incomingData.status == existingData.status
+          && request.auth.uid in incomingData.adminUids
+          && (
+            (incomingData.diff(existingData).affectedKeys().hasOnly(['adminUids', 'updatedAt']) && isAdminModuleAllowedWithResources(uRes.data, companyResource(companyId), moduleConfigResource(), 'admin_admins'))
+            || (incomingData.diff(existingData).affectedKeys().hasOnly(['workplaceIds', 'updatedAt']) && isAdminModuleAllowedWithResources(uRes.data, companyResource(companyId), moduleConfigResource(), 'admin_workplaces'))
+            || (incomingData.diff(existingData).affectedKeys().hasOnly(['phone', 'address', 'postalCode', 'city', 'requireGpsOnClock', 'maxGpsAccuracyMeters', 'pushRemindersEnabled', 'reminderGraceMinutes', 'toleranceMinutes', 'normalHourlyRateEur', 'overtimeHourlyRateEur', 'workplaceIds', 'adminUids', 'updatedAt']) && isAdminModuleAllowedWithResources(uRes.data, companyResource(companyId), moduleConfigResource(), 'admin_settings'))
+          )
+        );
+    }
+
+    function canAcceptAdminInviteOnCompany(invRes, companyId, existingData, incomingData) {
+      return isPendingInviteRes(invRes)
+        && invRes.data.role == 'ADMINISTRADOR'
+        && invRes.data.companyId == companyId
+        && request.auth.uid in incomingData.adminUids
+        && incomingData.adminUids.hasAll(existingData.adminUids)
+        && incomingData.adminUids.size() == existingData.adminUids.size() + 1
+        && incomingData.diff(existingData).affectedKeys().hasOnly(['adminUids', 'updatedAt']);
+    }
+
+    function canCreateUserFromInvite(invRes, uid, incomingData) {
+      return request.auth.uid == uid
+        && isPendingInviteRes(invRes)
+        && incomingData.role == invRes.data.role
+        && incomingData.companyId == invRes.data.companyId
+        && incomingData.active == true
+        && (!('adminModules' in incomingData) || incomingData.adminModules == null)
+        && (!('employeeModules' in incomingData) || incomingData.employeeModules == null);
+    }
+
+    function canCreateUserWithRes(uRes, uid, incomingData) {
+      return isSuperAdminRes(uRes)
+        || (
+          isAuthorizedPrincipalDoc(uRes.data)
+          && incomingData.role == 'ADMINISTRADOR'
+          && incomingData.companyId is string
+          && isCompanyAdminFromRes(uRes, incomingData.companyId)
+          && isAdminModuleAllowedWithResources(uRes.data, companyResource(incomingData.companyId), moduleConfigResource(), 'admin_admins')
+          && (!('employeeModules' in incomingData) || incomingData.employeeModules == null)
+        )
+        || (
+          isAuthorizedPrincipalDoc(uRes.data)
+          && incomingData.role == 'FUNCIONARIO'
+          && incomingData.companyId is string
+          && isCompanyAdminFromRes(uRes, incomingData.companyId)
+          && isAdminModuleAllowedWithResources(uRes.data, companyResource(incomingData.companyId), moduleConfigResource(), 'admin_employees')
+          && (!('adminModules' in incomingData) || incomingData.adminModules == null)
+          && (!('mobileOnly' in incomingData) || incomingData.mobileOnly == true)
+        );
+    }
+
+    function canUpdateUserWithRes(uRes, uid, existingData, incomingData) {
+      return isSuperAdminRes(uRes)
+        || (
+          request.auth.uid == uid
+          && isAuthorizedPrincipalDoc(uRes.data)
+          && incomingData.role == existingData.role
+          && incomingData.companyId == existingData.companyId
+          && incomingData.active == existingData.active
+          && (!('forcePasswordChange' in incomingData) || incomingData.forcePasswordChange == false || incomingData.forcePasswordChange == existingData.get('forcePasswordChange', false))
+          && incomingData.diff(existingData).affectedKeys().hasOnly(['fullName', 'phone', 'lastLoginAtIso', 'forcePasswordChange', 'preferredLanguage', 'updatedAt'])
+        )
+        || (
+          existingData.companyId is string
+          && isCompanyAdminFromRes(uRes, existingData.companyId)
+          && existingData.role == 'ADMINISTRADOR'
+          && request.auth.uid != uid
+          && isAdminModuleAllowedWithResources(uRes.data, companyResource(existingData.companyId), moduleConfigResource(), 'admin_admins')
+          && incomingData.companyId == existingData.companyId
+          && incomingData.role == existingData.role
+          && incomingData.diff(existingData).affectedKeys().hasOnly(['fullName', 'phone', 'username', 'jobTitle', 'adminModules', 'active', 'forcePasswordChange', 'accessDeleted', 'revokedAtIso', 'preferredLanguage', 'updatedAt'])
+        )
+        || (
+          existingData.companyId is string
+          && isCompanyAdminFromRes(uRes, existingData.companyId)
+          && existingData.role == 'FUNCIONARIO'
+          && isAdminModuleAllowedWithResources(uRes.data, companyResource(existingData.companyId), moduleConfigResource(), 'admin_employees')
+          && incomingData.companyId == existingData.companyId
+          && incomingData.role == existingData.role
+          && (!('mobileOnly' in incomingData) || incomingData.mobileOnly == true)
+          && incomingData.diff(existingData).affectedKeys().hasOnly(['fullName', 'phone', 'username', 'jobTitle', 'employeeModules', 'mobileOnly', 'active', 'forcePasswordChange', 'accessDeleted', 'revokedAtIso', 'preferredLanguage', 'updatedAt'])
+        );
+    }
+
+    function canUpdateEmployeeWithRes(uRes, existingData, incomingData) {
+      return isSuperAdminRes(uRes)
+        || (
+          isCompanyAdminFromRes(uRes, existingData.companyId)
+          && (
+            (incomingData.diff(existingData).affectedKeys().hasOnly(['adminUids', 'updatedAt']) && hasAnyAdminModuleWithResources(uRes.data, companyResource(existingData.companyId), moduleConfigResource(), ['admin_admins', 'admin_employees']))
+            || (incomingData.diff(existingData).affectedKeys().hasOnly(['normalHourlyRateEur', 'overtimeHourlyRateEur', 'rateEffectiveFrom', 'updatedAt']) && hasAnyAdminModuleWithResources(uRes.data, companyResource(existingData.companyId), moduleConfigResource(), ['admin_compensation', 'admin_employees']))
+            || isAdminModuleAllowedWithResources(uRes.data, companyResource(existingData.companyId), moduleConfigResource(), 'admin_employees')
+          )
+        )
+        || (
+          isCompanyMemberFromRes(uRes, existingData.companyId)
+          && existingData.uid == request.auth.uid
+          && incomingData.uid == existingData.uid
+          && incomingData.status == existingData.status
+          && (!('forcePasswordChange' in incomingData) || incomingData.forcePasswordChange == false || incomingData.forcePasswordChange == existingData.get('forcePasswordChange', false))
+          && (!('temporaryPassword' in incomingData) || incomingData.temporaryPassword == null || incomingData.temporaryPassword == existingData.get('temporaryPassword', null))
+          && incomingData.diff(existingData).affectedKeys().hasOnly(['lastLoginAtIso', 'forcePasswordChange', 'temporaryPassword', 'updatedAt'])
+        );
+    }
+
+    function canUpdateCompanyDocAdminOrModule(uRes, companyId, existingData, incomingData, primaryModule) {
+      return isSuperAdminRes(uRes)
+        || (
+          isCompanyAdminFromRes(uRes, companyId)
+          && (
+            (incomingData.diff(existingData).affectedKeys().hasOnly(['adminUids', 'updatedAt']) && hasAnyAdminModuleWithResources(uRes.data, companyResource(companyId), moduleConfigResource(), [primaryModule, 'admin_admins']))
+            || isAdminModuleAllowedWithResources(uRes.data, companyResource(companyId), moduleConfigResource(), primaryModule)
+          )
+        );
+    }
+
+    function canCreateCompensationWithRes(uRes, cRes, empRes, incomingData) {
+      return resourceHasMapData(cRes)
+        && resourceHasMapData(empRes)
+        && empRes.data.companyId == incomingData.companyId
+        && (
+          isSuperAdminRes(uRes)
+          || (
+            isCompanyAdminFromRes(uRes, incomingData.companyId)
+            && isAdminModuleAllowedWithResources(uRes.data, cRes, moduleConfigResource(), 'admin_compensation')
+          )
+        );
+    }
+
+    function canSelfManageEmployeeFeature(uRes, ownerUid, employeeKeys) {
+      return ownerUid == request.auth.uid
+        && (
+          isSuperAdminRes(uRes)
+          || (
+            resourceHasMapData(uRes)
+            && isAuthorizedPrincipalDoc(uRes.data)
+            && (
+              uRes.data.role != 'FUNCIONARIO'
+              || (
+                'companyId' in uRes.data
+                && uRes.data.companyId is string
+                && isValidId(uRes.data.companyId)
+                && hasAnyEmployeeModuleWithResources(
+                  uRes.data,
+                  companyResource(uRes.data.companyId),
+                  moduleConfigResource(),
+                  employeeKeys
+                )
+              )
+            )
+          )
+        );
+    }
+
+    function canCreateSelfEmployeeFeature(uRes, cRes, companyId, ownerUid, employeeKeys) {
+      return ownerUid == request.auth.uid
+        && isValidId(companyId)
+        && resourceHasMapData(cRes)
+        && (
+          isSuperAdminRes(uRes)
+          || (
+            isCompanyMemberFromRes(uRes, companyId)
+            && (
+              uRes.data.role != 'FUNCIONARIO'
+              || hasAnyEmployeeModuleWithResources(uRes.data, cRes, moduleConfigResource(), employeeKeys)
+            )
+          )
+        );
+    }
+
+    function canEmployeeCreateOccurrence(uRes, cRes, incomingData) {
+      return incomingData.employeeUid == request.auth.uid
+        && incomingData.status == 'PENDENTE'
+        && isValidId(incomingData.companyId)
+        && resourceHasMapData(cRes)
+        && isCompanyMemberFromRes(uRes, incomingData.companyId)
+        && isEmployeeModuleAllowedWithResources(
+          uRes.data,
+          cRes,
+          moduleConfigResource(),
+          'employee_justifications'
+        );
+    }
+
+    function canEmployeeCreateWorkplaceTransfer(uRes, companyId) {
+      return isCompanyMemberFromRes(uRes, companyId)
+        && (uRes.data.role != 'FUNCIONARIO' || isEmployeeModuleAllowed('employee_clock_in'));
+    }
+
+    function canEmployeeCreateReport(uRes, cRes, incomingData) {
+      return incomingData.employeeUid == request.auth.uid
+        && isValidId(incomingData.companyId)
+        && resourceHasMapData(cRes)
+        && isCompanyMemberFromRes(uRes, incomingData.companyId)
+        && uRes.data.role == 'FUNCIONARIO'
+        && isEmployeeModuleAllowedWithResources(
+          uRes.data,
+          cRes,
+          moduleConfigResource(),
+          'employee_timesheet'
+        );
+    }
+
     // Planos SaaS
     match /plans/{planId} {
       allow get: if isValidId(planId) && isSignedIn();
@@ -719,7 +1139,10 @@ service cloud.firestore {
 
     // Controlo centralizado de sessão única ativa por utilizador
     match /userSessions/{uid} {
-      allow get: if isValidId(uid) && isAuthorizedPrincipal() && (request.auth.uid == uid || isSuperAdmin());
+      allow get: if isValidId(uid) && isSignedIn() && (
+        (request.auth.uid == uid && isAuthorizedPrincipal())
+        || isSuperAdmin()
+      );
       allow list: if isSuperAdminEmail();
       allow create: if isValidId(uid) && isAuthorizedPrincipal() && isValidUserSession(incoming(), uid)
         && request.auth.uid == uid
@@ -735,16 +1158,23 @@ service cloud.firestore {
 
     // Convites de acesso (vinculação segura de UID após primeiro login verificado)
     match /invitations/{inviteId} {
-      allow get: if isValidEmailId(inviteId) && (
-        isSuperAdmin()
+      allow get: if isValidEmailId(inviteId) && isSignedIn() && (
+        isSuperAdminEmail()
         || (isVerifiedUser() && existing().email == request.auth.token.email)
-        || (existing().companyId is string && isCompanyAdmin(existing().companyId) && (isAdminModuleAllowed('admin_admins') || isAdminModuleAllowed('admin_employees')))
+        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins', 'admin_employees'])
       );
-      allow list: if isSuperAdminEmail() || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_admins') || isAdminModuleAllowed('admin_employees')));
+      allow list: if isSuperAdminEmail()
+        || (isSignedIn() && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins', 'admin_employees']));
       allow create: if isValidEmailId(inviteId) && isValidInvitation(incoming(), inviteId)
-        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && (isSuperAdmin() || (isCompanyAdmin(incoming().companyId) && incoming().role == 'FUNCIONARIO' && isAdminModuleAllowed('admin_employees')));
+        && (
+          (isSuperAdminEmail() && exists(/databases/$(database)/documents/companies/$(incoming().companyId)))
+          || (
+            isSignedIn()
+            && incoming().role == 'FUNCIONARIO'
+            && canSuperOrAdminCreateInCompany(userResource(), companyResource(incoming().companyId), incoming().companyId, 'admin_employees')
+          )
+        );
       allow update: if isValidEmailId(inviteId) && isValidInvitation(incoming(), inviteId)
         && incoming().email == existing().email
         && incoming().role == existing().role
@@ -752,16 +1182,20 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isSuperAdmin()
-          || (isCompanyAdmin(existing().companyId) && (isAdminModuleAllowed('admin_admins') || isAdminModuleAllowed('admin_employees')))
+          isSuperAdminEmail()
           || (isVerifiedUser() && existing().email == request.auth.token.email && existing().status == 'PENDENTE' && incoming().status == 'ACEITE' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          || (isSignedIn() && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins', 'admin_employees']))
         );
       allow delete: if false;
     }
 
     // Empresas (isolamento multiempresa)
     match /companies/{companyId} {
-      allow get: if isValidId(companyId) && (isSuperAdmin() || isCompanyMember(companyId));
+      allow get: if isValidId(companyId) && isSignedIn() && (
+        isSuperAdminEmail()
+        || isSuperAdminRes(userResource())
+        || isCompanyMemberFromRes(userResource(), companyId)
+      );
       allow list: if isSuperAdminEmail() || (isSignedIn() && request.auth.uid in existing().adminUids);
       allow create: if isValidId(companyId) && isSuperAdmin() && isValidCompany(incoming())
         && exists(/databases/$(database)/documents/plans/$(incoming().planId))
@@ -770,19 +1204,9 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isSuperAdmin()
-          || (
-            isCompanyAdmin(companyId)
-            && incoming().planId == existing().planId
-            && incoming().status == existing().status
-            && request.auth.uid in incoming().adminUids
-            && (
-              (isAdminModuleAllowed('admin_admins') && incoming().diff(existing()).affectedKeys().hasOnly(['adminUids', 'updatedAt']))
-              || (isAdminModuleAllowed('admin_workplaces') && incoming().diff(existing()).affectedKeys().hasOnly(['workplaceIds', 'updatedAt']))
-              || (isAdminModuleAllowed('admin_settings') && incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'address', 'postalCode', 'city', 'requireGpsOnClock', 'maxGpsAccuracyMeters', 'pushRemindersEnabled', 'reminderGraceMinutes', 'toleranceMinutes', 'normalHourlyRateEur', 'overtimeHourlyRateEur', 'workplaceIds', 'adminUids', 'updatedAt']))
-            )
-          )
-          || (hasPendingInvite() && pendingInvite().role == 'ADMINISTRADOR' && pendingInvite().companyId == companyId && request.auth.uid in incoming().adminUids && incoming().adminUids.hasAll(existing().adminUids) && incoming().adminUids.size() == existing().adminUids.size() + 1 && incoming().diff(existing()).affectedKeys().hasOnly(['adminUids', 'updatedAt']))
+          isSuperAdminEmail()
+          || (isSignedIn() && canUpdateCompanyWithRes(userResource(), companyId, existing(), incoming()))
+          || canAcceptAdminInviteOnCompany(pendingInviteResource(), companyId, existing(), incoming())
         );
       allow delete: if false;
     }
@@ -791,29 +1215,27 @@ service cloud.firestore {
     match /users/{uid} {
       allow get: if isValidId(uid) && isSignedIn() && (
         request.auth.uid == uid
-        || isSuperAdmin()
-        || (existing().companyId is string && isCompanyAdmin(existing().companyId) && (isAdminModuleAllowed('admin_admins') || isAdminModuleAllowed('admin_employees')))
+        || isSuperAdminEmail()
+        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins', 'admin_employees'])
       );
-      allow list: if isSuperAdminEmail() || (isSignedIn() && (existing().uid == request.auth.uid || (isAdminOfCompany(existing().companyId) && isAdminModuleAllowed('admin_admins'))));
-      allow create: if isValidId(uid) && isAuthorizedPrincipal() && isValidUser(incoming(), uid)
+      allow list: if isSuperAdminEmail()
+        || (isSignedIn() && (existing().uid == request.auth.uid || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins'])));
+      allow create: if isValidId(uid) && isValidUser(incoming(), uid)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          isSuperAdmin()
+          isSuperAdminEmail()
           || (isSuperAdminEmail() && request.auth.uid == uid && incoming().role == 'SUPERADMIN')
-          || (isVerifiedUser() && request.auth.uid == uid && hasPendingInvite() && incoming().role == pendingInvite().role && incoming().companyId == pendingInvite().companyId && incoming().active == true && (!('adminModules' in incoming()) || incoming().adminModules == null) && (!('employeeModules' in incoming()) || incoming().employeeModules == null))
-          || (incoming().role == 'ADMINISTRADOR' && incoming().companyId is string && isCompanyAdmin(incoming().companyId) && isAdminModuleAllowed('admin_admins') && (!('employeeModules' in incoming()) || incoming().employeeModules == null))
-          || (incoming().role == 'FUNCIONARIO' && incoming().companyId is string && isCompanyAdmin(incoming().companyId) && isAdminModuleAllowed('admin_employees') && (!('adminModules' in incoming()) || incoming().adminModules == null) && (!('mobileOnly' in incoming()) || incoming().mobileOnly == true))
+          || (isVerifiedUser() && request.auth.uid == uid && canCreateUserFromInvite(pendingInviteResource(), uid, incoming()))
+          || (isSignedIn() && canCreateUserWithRes(userResource(), uid, incoming()))
         );
-      allow update: if isValidId(uid) && isAuthorizedPrincipal() && isValidUser(incoming(), uid)
+      allow update: if isValidId(uid) && isValidUser(incoming(), uid)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isSuperAdmin()
-          || (request.auth.uid == uid && incoming().role == existing().role && incoming().companyId == existing().companyId && incoming().active == existing().active && (!('forcePasswordChange' in incoming()) || incoming().forcePasswordChange == false || incoming().forcePasswordChange == existing().get('forcePasswordChange', false)) && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'lastLoginAtIso', 'forcePasswordChange', 'preferredLanguage', 'updatedAt']))
-          || (existing().companyId is string && isCompanyAdmin(existing().companyId) && existing().role == 'ADMINISTRADOR' && request.auth.uid != uid && isAdminModuleAllowed('admin_admins') && incoming().companyId == existing().companyId && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'username', 'jobTitle', 'adminModules', 'active', 'forcePasswordChange', 'accessDeleted', 'revokedAtIso', 'preferredLanguage', 'updatedAt']))
-          || (existing().companyId is string && isCompanyAdmin(existing().companyId) && existing().role == 'FUNCIONARIO' && isAdminModuleAllowed('admin_employees') && incoming().companyId == existing().companyId && incoming().role == existing().role && (!('mobileOnly' in incoming()) || incoming().mobileOnly == true) && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'username', 'jobTitle', 'employeeModules', 'mobileOnly', 'active', 'forcePasswordChange', 'accessDeleted', 'revokedAtIso', 'preferredLanguage', 'updatedAt']))
+          isSuperAdminEmail()
+          || (isSignedIn() && canUpdateUserWithRes(userResource(), uid, existing(), incoming()))
         );
       allow delete: if false;
     }
@@ -822,12 +1244,18 @@ service cloud.firestore {
     match /adminUsernames/{usernameId} {
       allow get: if isValidUsernameId(usernameId);
       allow list: if isSuperAdminEmail() || (isAdminOfCompany(existing().companyId) && isAdminModuleAllowed('admin_admins'));
-      allow create: if isValidUsernameId(usernameId) && isAuthorizedPrincipal() && isValidAdminUsername(incoming(), usernameId)
-        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+      allow create: if isValidUsernameId(usernameId) && isValidAdminUsername(incoming(), usernameId)
         && !exists(/databases/$(database)/documents/appUsernames/$(usernameId))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && (isSuperAdmin() || (isCompanyAdmin(incoming().companyId) && isAdminModuleAllowed('admin_admins') && incoming().createdByUid == request.auth.uid));
-      allow update: if isValidUsernameId(usernameId) && isAuthorizedPrincipal() && isValidAdminUsername(incoming(), usernameId)
+        && (
+          (isSuperAdminEmail() && exists(/databases/$(database)/documents/companies/$(incoming().companyId)))
+          || (
+            isSignedIn()
+            && incoming().createdByUid == request.auth.uid
+            && canSuperOrAdminCreateInCompany(userResource(), companyResource(incoming().companyId), incoming().companyId, 'admin_admins')
+          )
+        );
+      allow update: if isValidUsernameId(usernameId) && isValidAdminUsername(incoming(), usernameId)
         && incoming().uid == existing().uid
         && incoming().username == existing().username
         && incoming().companyId == existing().companyId
@@ -835,20 +1263,30 @@ service cloud.firestore {
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isSuperAdmin() || (isCompanyAdmin(existing().companyId) && isAdminModuleAllowed('admin_admins') && incoming().diff(existing()).affectedKeys().hasOnly(['active', 'adminUids', 'updatedAt'])));
+        && (
+          isSuperAdminEmail()
+          || (isSignedIn() && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins']) && incoming().diff(existing()).affectedKeys().hasOnly(['active', 'adminUids', 'updatedAt']))
+        );
       allow delete: if false;
     }
 
     // Índice global único de nomes de utilizador (funcionários e administradores)
     match /appUsernames/{usernameId} {
       allow get: if isValidUsernameId(usernameId);
-      allow list: if isSuperAdminEmail() || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_employees') || isAdminModuleAllowed('admin_admins')));
-      allow create: if isValidUsernameId(usernameId) && isAuthorizedPrincipal() && isValidAppUsername(incoming(), usernameId)
-        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+      allow list: if isSuperAdminEmail()
+        || (isSignedIn() && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_employees', 'admin_admins']));
+      allow create: if isValidUsernameId(usernameId) && isValidAppUsername(incoming(), usernameId)
         && !exists(/databases/$(database)/documents/adminUsernames/$(usernameId))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && (isSuperAdmin() || (isCompanyAdmin(incoming().companyId) && isAdminModuleAllowed('admin_employees') && incoming().createdByUid == request.auth.uid));
-      allow update: if isValidUsernameId(usernameId) && isAuthorizedPrincipal() && isValidAppUsername(incoming(), usernameId)
+        && (
+          (isSuperAdminEmail() && exists(/databases/$(database)/documents/companies/$(incoming().companyId)))
+          || (
+            isSignedIn()
+            && incoming().createdByUid == request.auth.uid
+            && canSuperOrAdminCreateInCompany(userResource(), companyResource(incoming().companyId), incoming().companyId, 'admin_employees')
+          )
+        );
+      allow update: if isValidUsernameId(usernameId) && isValidAppUsername(incoming(), usernameId)
         && incoming().username == existing().username
         && incoming().role == existing().role
         && incoming().companyId == existing().companyId
@@ -856,168 +1294,215 @@ service cloud.firestore {
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isSuperAdmin() || (isCompanyAdmin(existing().companyId) && (isAdminModuleAllowed('admin_employees') || (isAdminModuleAllowed('admin_admins') && incoming().diff(existing()).affectedKeys().hasOnly(['adminUids', 'updatedAt']))) && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'authEmail', 'active', 'adminUids', 'updatedAt'])));
-      allow delete: if isValidUsernameId(usernameId) && isAuthorizedPrincipal() && (
-        isSuperAdmin()
-        || (existing().companyId is string && isCompanyAdmin(existing().companyId) && isAdminModuleAllowed('admin_employees'))
+        && (
+          isSuperAdminEmail()
+          || (
+            isSignedIn()
+            && (
+              (incoming().diff(existing()).affectedKeys().hasOnly(['adminUids', 'updatedAt']) && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_employees', 'admin_admins']))
+              || (incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'authEmail', 'active', 'adminUids', 'updatedAt']) && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_employees']))
+            )
+          )
+        );
+      allow delete: if isValidUsernameId(usernameId) && (
+        isSuperAdminEmail()
+        || (isSignedIn() && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_employees']))
       );
     }
 
     // Funcionários (sempre associados a companyId)
     match /employees/{employeeId} {
-      allow get: if isValidId(employeeId) && (
-        isSuperAdmin()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_employees') || isAdminModuleAllowed('admin_dashboard') || isAdminModuleAllowed('admin_compensation') || isAdminModuleAllowed('admin_workplaces') || isAdminModuleAllowed('admin_timesheets') || isAdminModuleAllowed('admin_reports')))
-        || (isCompanyMember(existing().companyId) && existing().uid == request.auth.uid)
+      allow get: if isValidId(employeeId) && isSignedIn() && (
+        isSuperAdminEmail()
         || (isVerifiedUser() && existing().email == request.auth.token.email)
+        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_employees', 'admin_dashboard', 'admin_compensation', 'admin_workplaces', 'admin_timesheets', 'admin_reports'])
+        || (existing().uid == request.auth.uid && isCompanyMemberFromRes(userResource(), existing().companyId))
       );
       allow list: if isSuperAdminEmail()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_employees') || isAdminModuleAllowed('admin_dashboard') || isAdminModuleAllowed('admin_compensation') || isAdminModuleAllowed('admin_workplaces') || isAdminModuleAllowed('admin_timesheets') || isAdminModuleAllowed('admin_reports')))
-        || (isSignedIn() && (existing().uid == request.auth.uid || (isVerifiedUser() && existing().email == request.auth.token.email)));
+        || (isVerifiedUser() && existing().email == request.auth.token.email)
+        || (isSignedIn() && existing().uid == request.auth.uid)
+        || (isSignedIn() && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_employees', 'admin_dashboard', 'admin_compensation', 'admin_workplaces', 'admin_timesheets', 'admin_reports']));
       allow create: if isValidId(employeeId) && isValidEmployee(incoming())
-        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && (isSuperAdmin() || (isCompanyAdmin(incoming().companyId) && isAdminModuleAllowed('admin_employees')));
+        && (
+          (isSuperAdminEmail() && exists(/databases/$(database)/documents/companies/$(incoming().companyId)))
+          || (isSignedIn() && canSuperOrAdminCreateInCompany(userResource(), companyResource(incoming().companyId), incoming().companyId, 'admin_employees'))
+        );
       allow update: if isValidId(employeeId) && isValidEmployee(incoming())
         && incoming().companyId == existing().companyId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isSuperAdmin()
-          || (isCompanyAdmin(existing().companyId) && (
-            isAdminModuleAllowed('admin_employees')
-            || (isAdminModuleAllowed('admin_admins') && incoming().diff(existing()).affectedKeys().hasOnly(['adminUids', 'updatedAt']))
-            || (isAdminModuleAllowed('admin_compensation') && incoming().diff(existing()).affectedKeys().hasOnly(['normalHourlyRateEur', 'overtimeHourlyRateEur', 'rateEffectiveFrom', 'updatedAt']))
-          ))
-          || (isCompanyMember(existing().companyId) && existing().uid == request.auth.uid && incoming().uid == existing().uid && incoming().status == existing().status && (!('forcePasswordChange' in incoming()) || incoming().forcePasswordChange == false || incoming().forcePasswordChange == existing().get('forcePasswordChange', false)) && (!('temporaryPassword' in incoming()) || incoming().temporaryPassword == null || incoming().temporaryPassword == existing().get('temporaryPassword', null)) && incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAtIso', 'forcePasswordChange', 'temporaryPassword', 'updatedAt']))
-          || (hasPendingInvite() && pendingInvite().role == 'FUNCIONARIO' && pendingInvite().companyId == existing().companyId && existing().email == request.auth.token.email && incoming().uid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'updatedAt']))
+          isSuperAdminEmail()
+          || (isSignedIn() && canUpdateEmployeeWithRes(userResource(), existing(), incoming()))
+          || (isPendingInviteRes(pendingInviteResource()) && pendingInviteResource().data.role == 'FUNCIONARIO' && pendingInviteResource().data.companyId == existing().companyId && existing().email == request.auth.token.email && incoming().uid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'updatedAt']))
         );
       allow delete: if false;
     }
 
     // Locais de trabalho e obras (preparado para geofence GPS)
     match /workplaces/{workplaceId} {
-      allow get: if isValidId(workplaceId) && (
-        isSuperAdmin()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_workplaces') || isAdminModuleAllowed('admin_dashboard') || isAdminModuleAllowed('admin_employees') || isAdminModuleAllowed('admin_compensation') || isAdminModuleAllowed('admin_entries') || isAdminModuleAllowed('admin_reports')))
-        || (isCompanyMember(existing().companyId) && (isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_history') || isEmployeeModuleAllowed('employee_timesheet')))
+      allow get: if isValidId(workplaceId) && isSignedIn() && (
+        isSuperAdminEmail()
+        || canReadCompanyMemberOrAdmin(
+          userResource(),
+          existing().companyId,
+          ['admin_workplaces', 'admin_dashboard', 'admin_employees', 'admin_compensation', 'admin_entries', 'admin_reports'],
+          ['employee_clock_in', 'employee_history', 'employee_timesheet']
+        )
       );
       allow list: if isSuperAdminEmail()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_workplaces') || isAdminModuleAllowed('admin_dashboard') || isAdminModuleAllowed('admin_employees') || isAdminModuleAllowed('admin_compensation') || isAdminModuleAllowed('admin_entries') || isAdminModuleAllowed('admin_reports')));
+        || (isSignedIn() && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_workplaces', 'admin_dashboard', 'admin_employees', 'admin_compensation', 'admin_entries', 'admin_reports']));
       allow create: if isValidId(workplaceId) && isValidWorkplace(incoming())
-        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && (isSuperAdmin() || (isCompanyAdmin(incoming().companyId) && isAdminModuleAllowed('admin_workplaces')));
+        && (
+          (isSuperAdminEmail() && exists(/databases/$(database)/documents/companies/$(incoming().companyId)))
+          || (isSignedIn() && canSuperOrAdminCreateInCompany(userResource(), companyResource(incoming().companyId), incoming().companyId, 'admin_workplaces'))
+        );
       allow update: if isValidId(workplaceId) && isValidWorkplace(incoming())
         && incoming().companyId == existing().companyId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isSuperAdmin() || (isCompanyAdmin(existing().companyId) && (isAdminModuleAllowed('admin_workplaces') || (isAdminModuleAllowed('admin_admins') && incoming().diff(existing()).affectedKeys().hasOnly(['adminUids', 'updatedAt'])))));
+        && (
+          isSuperAdminEmail()
+          || (isSignedIn() && canUpdateCompanyDocAdminOrModule(userResource(), existing().companyId, existing(), incoming(), 'admin_workplaces'))
+        );
       allow delete: if false;
     }
 
     // Jornadas e horários
     match /schedules/{scheduleId} {
-      allow get: if isValidId(scheduleId) && (
-        isSuperAdmin()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_schedules') || isAdminModuleAllowed('admin_employees')))
-        || (isCompanyMember(existing().companyId) && (isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_timesheet')))
+      allow get: if isValidId(scheduleId) && isSignedIn() && (
+        isSuperAdminEmail()
+        || canReadCompanyMemberOrAdmin(
+          userResource(),
+          existing().companyId,
+          ['admin_schedules', 'admin_employees'],
+          ['employee_clock_in', 'employee_timesheet']
+        )
       );
       allow list: if isSuperAdminEmail()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_schedules') || isAdminModuleAllowed('admin_employees')));
+        || (isSignedIn() && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_schedules', 'admin_employees']));
       allow create: if isValidId(scheduleId) && isValidSchedule(incoming())
-        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && (isSuperAdmin() || (isCompanyAdmin(incoming().companyId) && isAdminModuleAllowed('admin_schedules')));
+        && (
+          (isSuperAdminEmail() && exists(/databases/$(database)/documents/companies/$(incoming().companyId)))
+          || (isSignedIn() && canSuperOrAdminCreateInCompany(userResource(), companyResource(incoming().companyId), incoming().companyId, 'admin_schedules'))
+        );
       allow update: if isValidId(scheduleId) && isValidSchedule(incoming())
         && incoming().companyId == existing().companyId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isSuperAdmin() || (isCompanyAdmin(existing().companyId) && (isAdminModuleAllowed('admin_schedules') || (isAdminModuleAllowed('admin_admins') && incoming().diff(existing()).affectedKeys().hasOnly(['adminUids', 'updatedAt'])))));
+        && (
+          isSuperAdminEmail()
+          || (isSignedIn() && canUpdateCompanyDocAdminOrModule(userResource(), existing().companyId, existing(), incoming(), 'admin_schedules'))
+        );
       allow delete: if false;
     }
 
     // Registos de ponto (ESTRITAMENTE IMUTÁVEIS: funcionários nunca alteram nem eliminam)
     match /timeEntries/{entryId} {
-      allow get: if isValidId(entryId) && (
-        isSuperAdmin()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_entries') || isAdminModuleAllowed('admin_dashboard') || isAdminModuleAllowed('admin_timesheets') || isAdminModuleAllowed('admin_reports')))
-        || (isCompanyMember(existing().companyId) && existing().employeeUid == request.auth.uid && (isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_history') || isEmployeeModuleAllowed('employee_timesheet')))
+      allow get: if isValidId(entryId) && isSignedIn() && (
+        isSuperAdminEmail()
+        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_entries', 'admin_dashboard', 'admin_timesheets', 'admin_reports'])
+        || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_clock_in', 'employee_history', 'employee_timesheet'])
       );
       allow list: if isSuperAdminEmail()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_entries') || isAdminModuleAllowed('admin_dashboard') || isAdminModuleAllowed('admin_timesheets') || isAdminModuleAllowed('admin_reports')))
-        || (isSignedIn() && existing().employeeUid == request.auth.uid && (isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_history') || isEmployeeModuleAllowed('employee_timesheet')));
-      allow create: if isValidId(entryId) && isAuthorizedPrincipal() && isValidTimeEntry(incoming())
-        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
-        && incoming().createdAt == request.time
-        && (
-          isSuperAdmin()
-          || (isCompanyMember(incoming().companyId) && (userDoc().role != 'FUNCIONARIO' || isEmployeeModuleAllowed('employee_clock_in')))
-        )
+        || (isSignedIn() && (
+          canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_entries', 'admin_dashboard', 'admin_timesheets', 'admin_reports'])
+          || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_clock_in', 'employee_history', 'employee_timesheet'])
+        ));
+      allow create: if isValidId(entryId)
+        && isValidTimeEntry(incoming())
         && incoming().employeeUid == request.auth.uid
-        && isCompanyAcceptingTimeEntry(incoming(), get(/databases/$(database)/documents/companies/$(incoming().companyId)).data);
+        && incoming().createdAt == request.time
+        && isValidId(incoming().companyId)
+        && isTimeEntryCreateAuthorized(incoming(), companyResource(incoming().companyId));
       allow update, delete: if false;
     }
 
     // Transferências de obra durante a jornada (ESTRITAMENTE IMUTÁVEIS)
     match /workplaceTransfers/{transferId} {
-      allow get: if isValidId(transferId) && (
-        isSuperAdmin()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_entries') || isAdminModuleAllowed('admin_workplaces')))
-        || (isCompanyMember(existing().companyId) && existing().employeeUid == request.auth.uid && (isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_history')))
+      allow get: if isValidId(transferId) && isSignedIn() && (
+        isSuperAdminEmail()
+        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_entries', 'admin_workplaces'])
+        || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_clock_in', 'employee_history'])
       );
       allow list: if isSuperAdminEmail()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_entries') || isAdminModuleAllowed('admin_workplaces')))
-        || (isSignedIn() && existing().employeeUid == request.auth.uid && (isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_history')));
-      allow create: if isValidId(transferId) && isAuthorizedPrincipal() && isValidWorkplaceTransfer(incoming())
-        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
-        && exists(/databases/$(database)/documents/workplaces/$(incoming().toWorkplaceId))
-        && get(/databases/$(database)/documents/workplaces/$(incoming().toWorkplaceId)).data.companyId == incoming().companyId
+        || (isSignedIn() && (
+          canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_entries', 'admin_workplaces'])
+          || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_clock_in', 'employee_history'])
+        ));
+      allow create: if isValidId(transferId)
+        && isValidWorkplaceTransfer(incoming())
+        && incoming().employeeUid == request.auth.uid
         && incoming().createdAt == request.time
+        && isValidId(incoming().companyId)
+        && resourceHasMapData(companyResource(incoming().companyId))
+        && resourceHasMapData(get(/databases/$(database)/documents/workplaces/$(incoming().toWorkplaceId)))
+        && get(/databases/$(database)/documents/workplaces/$(incoming().toWorkplaceId)).data.companyId == incoming().companyId
         && (
           isSuperAdmin()
-          || (isCompanyMember(incoming().companyId) && (userDoc().role != 'FUNCIONARIO' || isEmployeeModuleAllowed('employee_clock_in')))
-        )
-        && incoming().employeeUid == request.auth.uid;
+          || (isSignedIn() && canEmployeeCreateWorkplaceTransfer(userResource(), incoming().companyId))
+        );
       allow update, delete: if false;
     }
 
     // Histórico append-only de remuneração horária (preserva valores históricos)
     match /compensationRates/{rateId} {
-      allow get: if isValidId(rateId) && (
-        isSuperAdmin()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_compensation') || isAdminModuleAllowed('admin_employees') || isAdminModuleAllowed('admin_timesheets') || isAdminModuleAllowed('admin_reports')))
-        || (isCompanyMember(existing().companyId) && existing().employeeUid == request.auth.uid && (isEmployeeModuleAllowed('employee_timesheet') || isEmployeeModuleAllowed('employee_profile')))
+      allow get: if isValidId(rateId) && isSignedIn() && (
+        isSuperAdminEmail()
+        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_compensation', 'admin_employees', 'admin_timesheets', 'admin_reports'])
+        || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet', 'employee_profile'])
       );
       allow list: if isSuperAdminEmail()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_compensation') || isAdminModuleAllowed('admin_employees') || isAdminModuleAllowed('admin_timesheets') || isAdminModuleAllowed('admin_reports')))
-        || (isSignedIn() && existing().employeeUid == request.auth.uid && (isEmployeeModuleAllowed('employee_timesheet') || isEmployeeModuleAllowed('employee_profile')));
-      allow create: if isValidId(rateId) && isAuthorizedPrincipal() && isValidCompensationRate(incoming())
-        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
-        && exists(/databases/$(database)/documents/employees/$(incoming().employeeId))
-        && get(/databases/$(database)/documents/employees/$(incoming().employeeId)).data.companyId == incoming().companyId
+        || (isSignedIn() && (
+          canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_compensation', 'admin_employees', 'admin_timesheets', 'admin_reports'])
+          || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet', 'employee_profile'])
+        ));
+      allow create: if isValidId(rateId) && isValidCompensationRate(incoming())
         && incoming().createdAt == request.time
-        && (isSuperAdmin() || (isCompanyAdmin(incoming().companyId) && isAdminModuleAllowed('admin_compensation')));
+        && isValidId(incoming().companyId)
+        && isValidId(incoming().employeeId)
+        && (
+          (isSuperAdminEmail() && exists(/databases/$(database)/documents/companies/$(incoming().companyId)) && resourceHasMapData(get(/databases/$(database)/documents/employees/$(incoming().employeeId))) && get(/databases/$(database)/documents/employees/$(incoming().employeeId)).data.companyId == incoming().companyId)
+          || (
+            isSignedIn()
+            && canCreateCompensationWithRes(
+              userResource(),
+              companyResource(incoming().companyId),
+              get(/databases/$(database)/documents/employees/$(incoming().employeeId)),
+              incoming()
+            )
+          )
+        );
       allow update, delete: if false;
     }
 
     // Ocorrências
     match /occurrences/{occurrenceId} {
-      allow get: if isValidId(occurrenceId) && (
-        isSuperAdmin()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_occurrences') || isAdminModuleAllowed('admin_dashboard')))
-        || (isCompanyMember(existing().companyId) && existing().employeeUid == request.auth.uid && (isEmployeeModuleAllowed('employee_justifications') || isEmployeeModuleAllowed('employee_timesheet')))
+      allow get: if isValidId(occurrenceId) && isSignedIn() && (
+        isSuperAdminEmail()
+        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_occurrences', 'admin_dashboard'])
+        || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_justifications', 'employee_timesheet'])
       );
       allow list: if isSuperAdminEmail()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_occurrences') || isAdminModuleAllowed('admin_dashboard')))
-        || (isSignedIn() && existing().employeeUid == request.auth.uid && (isEmployeeModuleAllowed('employee_justifications') || isEmployeeModuleAllowed('employee_timesheet')));
-      allow create: if isValidId(occurrenceId) && isAuthorizedPrincipal() && isValidOccurrence(incoming())
-        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+        || (isSignedIn() && (
+          canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_occurrences', 'admin_dashboard'])
+          || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_justifications', 'employee_timesheet'])
+        ));
+      allow create: if isValidId(occurrenceId) && isValidOccurrence(incoming())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && (
-          isSuperAdmin()
-          || (isCompanyAdmin(incoming().companyId) && isAdminModuleAllowed('admin_occurrences'))
-          || (isCompanyMember(incoming().companyId) && incoming().employeeUid == request.auth.uid && incoming().status == 'PENDENTE' && isEmployeeModuleAllowed('employee_justifications'))
+          (isSuperAdminEmail() && exists(/databases/$(database)/documents/companies/$(incoming().companyId)))
+          || (
+            isSignedIn()
+            && canSuperOrAdminCreateInCompany(userResource(), companyResource(incoming().companyId), incoming().companyId, 'admin_occurrences')
+          )
+          || (
+            isSignedIn()
+            && canEmployeeCreateOccurrence(userResource(), companyResource(incoming().companyId), incoming())
+          )
         );
       allow update: if isValidId(occurrenceId) && isValidOccurrence(incoming())
         && incoming().companyId == existing().companyId
@@ -1025,53 +1510,68 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isSuperAdmin()
-          || (existing().status == 'PENDENTE' && isCompanyAdmin(existing().companyId) && isAdminModuleAllowed('admin_occurrences'))
-          || (isCompanyAdmin(existing().companyId) && isAdminModuleAllowed('admin_admins') && incoming().diff(existing()).affectedKeys().hasOnly(['adminUids', 'updatedAt']))
+          isSuperAdminEmail()
+          || (
+            isSignedIn()
+            && canUpdateCompanyDocAdminOrModule(userResource(), existing().companyId, existing(), incoming(), 'admin_occurrences')
+            && (existing().status == 'PENDENTE' || incoming().diff(existing()).affectedKeys().hasOnly(['adminUids', 'updatedAt']) || isSuperAdminRes(userResource()))
+          )
         );
       allow delete: if false;
     }
 
     // Espelhos de ponto
     match /timesheets/{timesheetId} {
-      allow get: if isValidId(timesheetId) && (
-        isSuperAdmin()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_timesheets') || isAdminModuleAllowed('admin_reports') || isAdminModuleAllowed('admin_signatures')))
-        || (isCompanyMember(existing().companyId) && existing().employeeUid == request.auth.uid && isEmployeeModuleAllowed('employee_timesheet'))
+      allow get: if isValidId(timesheetId) && isSignedIn() && (
+        isSuperAdminEmail()
+        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_timesheets', 'admin_reports', 'admin_signatures'])
+        || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet'])
       );
       allow list: if isSuperAdminEmail()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_timesheets') || isAdminModuleAllowed('admin_reports') || isAdminModuleAllowed('admin_signatures')))
-        || (isSignedIn() && existing().employeeUid == request.auth.uid && isEmployeeModuleAllowed('employee_timesheet'));
+        || (isSignedIn() && (
+          canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_timesheets', 'admin_reports', 'admin_signatures'])
+          || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet'])
+        ));
       allow create: if isValidId(timesheetId) && isValidTimesheet(incoming())
-        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && (isSuperAdmin() || (isCompanyAdmin(incoming().companyId) && isAdminModuleAllowed('admin_timesheets')));
+        && (
+          (isSuperAdminEmail() && exists(/databases/$(database)/documents/companies/$(incoming().companyId)))
+          || (isSignedIn() && canSuperOrAdminCreateInCompany(userResource(), companyResource(incoming().companyId), incoming().companyId, 'admin_timesheets'))
+        );
       allow update: if isValidId(timesheetId) && isValidTimesheet(incoming())
         && incoming().companyId == existing().companyId
         && incoming().employeeUid == existing().employeeUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isSuperAdmin()
-          || (existing().status != 'ASSINADO' && isCompanyAdmin(existing().companyId) && (isAdminModuleAllowed('admin_timesheets') || (isAdminModuleAllowed('admin_admins') && incoming().diff(existing()).affectedKeys().hasOnly(['adminUids', 'updatedAt']))))
+          isSuperAdminEmail()
+          || (
+            isSignedIn()
+            && existing().status != 'ASSINADO'
+            && canUpdateCompanyDocAdminOrModule(userResource(), existing().companyId, existing(), incoming(), 'admin_timesheets')
+          )
         );
       allow delete: if false;
     }
 
     // Assinaturas (estrutura preparada para dupla assinatura)
     match /signatures/{signatureId} {
-      allow get: if isValidId(signatureId) && (
-        isSuperAdmin()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_signatures') || isAdminModuleAllowed('admin_timesheets')))
-        || (isCompanyMember(existing().companyId) && existing().employeeUid == request.auth.uid && isEmployeeModuleAllowed('employee_timesheet'))
+      allow get: if isValidId(signatureId) && isSignedIn() && (
+        isSuperAdminEmail()
+        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_signatures', 'admin_timesheets'])
+        || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet'])
       );
       allow list: if isSuperAdminEmail()
-        || (isAdminOfCompany(existing().companyId) && (isAdminModuleAllowed('admin_signatures') || isAdminModuleAllowed('admin_timesheets')))
-        || (isSignedIn() && existing().employeeUid == request.auth.uid && isEmployeeModuleAllowed('employee_timesheet'));
+        || (isSignedIn() && (
+          canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_signatures', 'admin_timesheets'])
+          || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet'])
+        ));
       allow create: if isValidId(signatureId) && isValidSignature(incoming())
-        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && (isSuperAdmin() || (isCompanyAdmin(incoming().companyId) && isAdminModuleAllowed('admin_signatures')));
+        && (
+          (isSuperAdminEmail() && exists(/databases/$(database)/documents/companies/$(incoming().companyId)))
+          || (isSignedIn() && canSuperOrAdminCreateInCompany(userResource(), companyResource(incoming().companyId), incoming().companyId, 'admin_signatures'))
+        );
       allow update: if isValidId(signatureId) && isValidSignature(incoming())
         && incoming().companyId == existing().companyId
         && incoming().timesheetId == existing().timesheetId
@@ -1079,32 +1579,37 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isSuperAdmin()
-          || (existing().status != 'CONCLUIDA' && (
-            (isCompanyAdmin(existing().companyId) && (isAdminModuleAllowed('admin_signatures') || (isAdminModuleAllowed('admin_admins') && incoming().diff(existing()).affectedKeys().hasOnly(['adminUids', 'updatedAt']))))
-            || (isCompanyMember(existing().companyId) && existing().employeeUid == request.auth.uid && isEmployeeModuleAllowed('employee_timesheet') && incoming().diff(existing()).affectedKeys().hasOnly(['employeeSigned', 'status', 'updatedAt']))
-          ))
+          isSuperAdminEmail()
+          || (
+            isSignedIn()
+            && existing().status != 'CONCLUIDA'
+            && (
+              canUpdateCompanyDocAdminOrModule(userResource(), existing().companyId, existing(), incoming(), 'admin_signatures')
+              || (incoming().diff(existing()).affectedKeys().hasOnly(['employeeSigned', 'status', 'updatedAt']) && canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet']))
+            )
+          )
         );
       allow delete: if false;
     }
 
     // Relatórios PDF
     match /reports/{reportId} {
-      allow get: if isValidId(reportId) && (
-        isSuperAdmin()
-        || (isAdminOfCompany(existing().companyId) && isAdminModuleAllowed('admin_reports'))
-        || (isCompanyMember(existing().companyId) && existing().employeeUid == request.auth.uid && isEmployeeModuleAllowed('employee_timesheet'))
+      allow get: if isValidId(reportId) && isSignedIn() && (
+        isSuperAdminEmail()
+        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_reports'])
+        || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet'])
       );
       allow list: if isSuperAdminEmail()
-        || (isAdminOfCompany(existing().companyId) && isAdminModuleAllowed('admin_reports'))
-        || (isSignedIn() && existing().employeeUid == request.auth.uid && isEmployeeModuleAllowed('employee_timesheet'));
-      allow create: if isValidId(reportId) && isAuthorizedPrincipal() && isValidReport(incoming())
-        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+        || (isSignedIn() && (
+          canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_reports'])
+          || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet'])
+        ));
+      allow create: if isValidId(reportId) && isValidReport(incoming())
         && incoming().createdAt == request.time
         && (
-          isSuperAdmin()
-          || (isCompanyAdmin(incoming().companyId) && isAdminModuleAllowed('admin_reports'))
-          || (isCompanyMember(incoming().companyId) && incoming().employeeUid == request.auth.uid && isEmployeeModuleAllowed('employee_timesheet'))
+          (isSuperAdminEmail() && exists(/databases/$(database)/documents/companies/$(incoming().companyId)))
+          || (isSignedIn() && canSuperOrAdminCreateInCompany(userResource(), companyResource(incoming().companyId), incoming().companyId, 'admin_reports'))
+          || (isSignedIn() && canEmployeeCreateReport(userResource(), companyResource(incoming().companyId), incoming()))
         );
       allow update, delete: if false;
     }
@@ -1119,21 +1624,23 @@ service cloud.firestore {
 
     // Credenciais biométricas WebAuthn (Face ID / Touch ID)
     match /biometricCredentials/{credDocId} {
-      allow get: if isValidId(credDocId) && isAuthorizedPrincipal() && (
-        (existing().ownerUid == request.auth.uid && (isSuperAdmin() || userDoc().role != 'FUNCIONARIO' || isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_profile')))
-        || isCompanyAdmin(existing().companyId)
-        || isSuperAdmin()
+      allow get: if isValidId(credDocId) && isSignedIn() && (
+        isSuperAdminEmail()
+        || canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile'])
+        || (isCompanyAdmin(existing().companyId))
       );
-      allow list: if isSuperAdminEmail() || (isSignedIn() && existing().ownerUid == request.auth.uid && (isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_profile')));
-      allow create: if isValidId(credDocId) && isAuthorizedPrincipal() && isValidBiometricCredential(incoming())
-        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
-        && (isSuperAdmin() || (isCompanyMember(incoming().companyId) && (userDoc().role != 'FUNCIONARIO' || isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_profile'))))
+      allow list: if isSuperAdminEmail()
+        || (isSignedIn() && canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile']));
+      allow create: if isValidId(credDocId) && isValidBiometricCredential(incoming())
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isValidId(credDocId) && isAuthorizedPrincipal() && isValidBiometricCredential(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          (isSuperAdminEmail() && resourceHasMapData(companyResource(incoming().companyId)))
+          || (isSignedIn() && canCreateSelfEmployeeFeature(userResource(), companyResource(incoming().companyId), incoming().companyId, incoming().ownerUid, ['employee_clock_in', 'employee_profile']))
+        );
+      allow update: if isValidId(credDocId) && isValidBiometricCredential(incoming())
         && existing().ownerUid == request.auth.uid
-        && (isSuperAdmin() || userDoc().role != 'FUNCIONARIO' || isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_profile'))
         && incoming().ownerUid == existing().ownerUid
         && incoming().companyId == existing().companyId
         && incoming().credentialId == existing().credentialId
@@ -1141,41 +1648,58 @@ service cloud.firestore {
         && incoming().algorithm == existing().algorithm
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['lastUsedAtIso', 'deviceLabel', 'updatedAt']);
-      allow delete: if isValidId(credDocId) && isAuthorizedPrincipal() && (
-        (existing().ownerUid == request.auth.uid && (isSuperAdmin() || userDoc().role != 'FUNCIONARIO' || isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_profile')))
-        || isSuperAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lastUsedAtIso', 'deviceLabel', 'updatedAt'])
+        && (
+          isSuperAdminEmail()
+          || (isSignedIn() && canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile']))
+        );
+      allow delete: if isValidId(credDocId) && isSignedIn() && (
+        isSuperAdminEmail()
+        || canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile'])
       );
     }
 
     // Subscrições Web Push PWA (lembretes de marcação de ponto)
     match /pushSubscriptions/{subDocId} {
-      allow get: if isValidId(subDocId) && isAuthorizedPrincipal() && (
-        (existing().ownerUid == request.auth.uid && (isSuperAdmin() || userDoc().role != 'FUNCIONARIO' || isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_profile')))
-        || (isCompanyAdmin(existing().companyId) && isAdminModuleAllowed('admin_settings'))
-        || isSuperAdmin()
+      allow get: if isValidId(subDocId) && isSignedIn() && (
+        isSuperAdminEmail()
+        || canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile'])
+        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_settings'])
       );
       allow list: if isSuperAdminEmail()
-        || (isSignedIn() && existing().ownerUid == request.auth.uid && (isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_profile')))
-        || (isAdminOfCompany(existing().companyId) && isAdminModuleAllowed('admin_settings'));
-      allow create: if isValidId(subDocId) && isAuthorizedPrincipal() && isValidPushSubscription(incoming())
-        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
-        && (isSuperAdmin() || (isCompanyMember(incoming().companyId) && (userDoc().role != 'FUNCIONARIO' || isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_profile'))))
+        || (isSignedIn() && (
+          canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile'])
+          || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_settings'])
+        ));
+      allow create: if isValidId(subDocId) && isValidPushSubscription(incoming())
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isValidId(subDocId) && isAuthorizedPrincipal() && isValidPushSubscription(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          (isSuperAdminEmail() && resourceHasMapData(companyResource(incoming().companyId)))
+          || (isSignedIn() && canCreateSelfEmployeeFeature(userResource(), companyResource(incoming().companyId), incoming().companyId, incoming().ownerUid, ['employee_clock_in', 'employee_profile']))
+        );
+      allow update: if isValidId(subDocId) && isValidPushSubscription(incoming())
         && incoming().ownerUid == existing().ownerUid
         && incoming().companyId == existing().companyId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (existing().ownerUid == request.auth.uid && (isSuperAdmin() || userDoc().role != 'FUNCIONARIO' || isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_profile')) && incoming().diff(existing()).affectedKeys().hasOnly(['employeeName', 'endpoint', 'p256dh', 'auth', 'vapidPublicKey', 'deviceLabel', 'enabled', 'adminUids', 'lastNotifiedAtIso', 'dailyReminderEnabled', 'useAssignedSchedule', 'reminderEntradaTime', 'reminderSaidaTime', 'reminderDays', 'updatedAt']))
-          || ((isSuperAdmin() || (isCompanyAdmin(existing().companyId) && isAdminModuleAllowed('admin_settings'))) && incoming().diff(existing()).affectedKeys().hasOnly(['lastNotifiedAtIso', 'updatedAt']))
+          isSuperAdminEmail()
+          || (
+            isSignedIn()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['employeeName', 'endpoint', 'p256dh', 'auth', 'vapidPublicKey', 'deviceLabel', 'enabled', 'adminUids', 'lastNotifiedAtIso', 'dailyReminderEnabled', 'useAssignedSchedule', 'reminderEntradaTime', 'reminderSaidaTime', 'reminderDays', 'updatedAt'])
+            && canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile'])
+          )
+          || (
+            isSignedIn()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastNotifiedAtIso', 'updatedAt'])
+            && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_settings'])
+          )
         );
-      allow delete: if isValidId(subDocId) && isAuthorizedPrincipal() && (
-        (existing().ownerUid == request.auth.uid && (isSuperAdmin() || userDoc().role != 'FUNCIONARIO' || isEmployeeModuleAllowed('employee_clock_in') || isEmployeeModuleAllowed('employee_profile')))
-        || isSuperAdmin()
+      allow delete: if isValidId(subDocId) && isSignedIn() && (
+        isSuperAdminEmail()
+        || canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile'])
       );
     }
   }

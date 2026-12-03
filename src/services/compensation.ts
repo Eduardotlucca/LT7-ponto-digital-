@@ -85,7 +85,17 @@ export async function applyCompensationRateUpdate(
   }
 
   const todayKey = getCurrentLisbonDateKey();
-  const safeAdminUids = adminUids.slice(0, 25);
+  const safeAdminUids = Array.from(
+    new Set(
+      (adminUids ?? []).filter(
+        (uid): uid is string =>
+          typeof uid === 'string' &&
+          uid.length >= 1 &&
+          uid.length <= 128 &&
+          /^[a-zA-Z0-9_-]+$/.test(uid)
+      )
+    )
+  ).slice(0, 25);
   const cleanReason = reason?.trim().slice(0, 300) || undefined;
   const cleanScopeLabel = scopeLabel?.trim().slice(0, 140) || undefined;
 

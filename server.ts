@@ -193,6 +193,36 @@ export interface ServerRuntimeDependencies {
     disabled: boolean
   ) => Promise<{ authUpdated: boolean; tokensRevoked: boolean }>;
   mountFallbackHandlers?: boolean;
+  now?: () => number;
+}
+
+interface ConfirmedPunchRecord {
+  type: ServerTimeEntryType;
+  recordedAtIso: string;
+  recordedAtMs: number;
+  lisbonDateKey: string;
+  clientRequestId?: string;
+  integrityHash?: string;
+  workplaceId?: string | null;
+  workplaceName?: string | null;
+}
+
+interface PendingPreparedPunch {
+  preparationKey: string;
+  companyId: string;
+  employeeUid: string;
+  type: ServerTimeEntryType;
+  recordedAtIso: string;
+  recordedAtMs: number;
+  lisbonDateKey: string;
+  clientRequestId?: string;
+  integrityHash: string;
+  workplaceId: string | null;
+  workplaceName: string | null;
+  gpsCapturedAtIso: string | null;
+  rawGpsCapturedAtIso: string | null;
+  latitude: number | null;
+  longitude: number | null;
 }
 
 interface ServerRuntimeContext {
@@ -206,6 +236,10 @@ interface ServerRuntimeContext {
     disabled: boolean
   ) => Promise<{ authUpdated: boolean; tokensRevoked: boolean }>;
   activeChallenges: Map<string, number>;
+  now: () => number;
+  pendingPreparedPunches: Map<string, PendingPreparedPunch>;
+  recentConfirmedPunches: Map<string, ConfirmedPunchRecord>;
+  recentConfirmedGpsUsages: Map<string, PreviousGpsUsage[]>;
 }
 
 export type RestDocResult<T> =
@@ -244,6 +278,10 @@ function createRuntimeContext(deps: ServerRuntimeDependencies = {}): ServerRunti
     bruteForceGuard: deps.loginBruteForceGuard ?? loginBruteForceGuard,
     revokeAuthUser: deps.revokeAuthUser ?? defaultRevokeAuthUser,
     activeChallenges: new Map<string, number>(),
+    now: deps.now ?? (() => Date.now()),
+    pendingPreparedPunches: new Map<string, PendingPreparedPunch>(),
+    recentConfirmedPunches: new Map<string, ConfirmedPunchRecord>(),
+    recentConfirmedGpsUsages: new Map<string, PreviousGpsUsage[]>(),
   };
 }
 
@@ -1615,54 +1653,137 @@ async function fetchWorkplaceForGeofence(
     return null;
   }
 
-  const radius = parseFirestoreNumber(fields.radiusMeters) ?? 150;
+  const rawRadius = parseFirestoreNumber(fields.radiusMeters);
+  const radius = rawRadius ?? 150;
   return {
     id: workplaceId,
     name: fields.name?.stringValue ?? 'Local de trabalho',
     active: Boolean(fields.active?.booleanValue),
     latitude: parseFirestoreNumber(fields.latitude),
     longitude: parseFirestoreNumber(fields.longitude),
-    radiusMeters: Math.min(5000, Math.max(10, radius)),
+    radiusMeters: radius,
   };
 }
 
 type ServerTimeEntryType =
   'ENTRADA' | 'PAUSA_INICIO' | 'PAUSA_FIM' | 'TRANSFERENCIA_OBRA' | 'SAIDA';
 
-interface RecentPreparedPunch {
-  type: ServerTimeEntryType;
-  recordedAtIso: string;
-  recordedAtMs: number;
-  lisbonDateKey: string;
-  clientRequestId?: string;
-  workplaceId?: string | null;
-  workplaceName?: string | null;
-}
-
-const recentPreparedPunches = new Map<string, RecentPreparedPunch>();
-const recentGpsUsagesByEmployee = new Map<string, PreviousGpsUsage[]>();
-
-function pruneRecentPreparedPunches(nowMs = Date.now()): void {
-  if (recentPreparedPunches.size > 300) {
-    for (const [k, v] of recentPreparedPunches.entries()) {
+function pruneTimeEntryTrackingMaps(runtime: ServerRuntimeContext, nowMs = runtime.now()): void {
+  for (const [k, v] of runtime.pendingPreparedPunches.entries()) {
+    if (nowMs - v.recordedAtMs > 5 * 60_000) {
+      runtime.pendingPreparedPunches.delete(k);
+    }
+  }
+  if (runtime.recentConfirmedPunches.size > 300) {
+    for (const [k, v] of runtime.recentConfirmedPunches.entries()) {
       if (nowMs - v.recordedAtMs > 5 * 60_000) {
-        recentPreparedPunches.delete(k);
+        runtime.recentConfirmedPunches.delete(k);
       }
     }
   }
-  if (recentGpsUsagesByEmployee.size > 500) {
-    for (const [k, list] of recentGpsUsagesByEmployee.entries()) {
+  if (runtime.recentConfirmedGpsUsages.size > 500) {
+    for (const [k, list] of runtime.recentConfirmedGpsUsages.entries()) {
       const fresh = list.filter((item) => {
         if (!item.capturedAtIso) return false;
         const ms = Date.parse(item.capturedAtIso);
         return Number.isFinite(ms) && nowMs - ms <= 10 * 60_000;
       });
       if (fresh.length === 0) {
-        recentGpsUsagesByEmployee.delete(k);
+        runtime.recentConfirmedGpsUsages.delete(k);
       } else {
-        recentGpsUsagesByEmployee.set(k, fresh);
+        runtime.recentConfirmedGpsUsages.set(k, fresh);
       }
     }
+  }
+}
+
+function findPendingPreparedPunch(
+  runtime: ServerRuntimeContext,
+  companyId: string,
+  employeeUid: string,
+  clientRequestId?: string,
+  integrityHash?: string
+): PendingPreparedPunch | null {
+  if (clientRequestId) {
+    const directKey = `${companyId}:${employeeUid}:${clientRequestId}`;
+    const direct = runtime.pendingPreparedPunches.get(directKey);
+    if (direct && (!integrityHash || direct.integrityHash === integrityHash)) {
+      return direct;
+    }
+  }
+  if (integrityHash) {
+    const hashKey = `${companyId}:${employeeUid}:${integrityHash}`;
+    const directByHash = runtime.pendingPreparedPunches.get(hashKey);
+    if (directByHash) {
+      return directByHash;
+    }
+    for (const candidate of runtime.pendingPreparedPunches.values()) {
+      if (
+        candidate.companyId === companyId &&
+        candidate.employeeUid === employeeUid &&
+        candidate.integrityHash === integrityHash
+      ) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+function commitConfirmedPunch(
+  runtime: ServerRuntimeContext,
+  confirmed: {
+    companyId: string;
+    employeeUid: string;
+    type: ServerTimeEntryType;
+    recordedAtIso: string;
+    recordedAtMs: number;
+    lisbonDateKey: string;
+    clientRequestId?: string;
+    integrityHash?: string;
+    workplaceId: string | null;
+    workplaceName: string | null;
+    gpsCapturedAtIso: string | null;
+    rawGpsCapturedAtIso: string | null;
+    latitude: number | null;
+    longitude: number | null;
+  }
+): void {
+  const punchDedupeKey = `${confirmed.companyId}:${confirmed.employeeUid}`;
+  runtime.recentConfirmedPunches.set(punchDedupeKey, {
+    type: confirmed.type,
+    recordedAtIso: confirmed.recordedAtIso,
+    recordedAtMs: confirmed.recordedAtMs,
+    lisbonDateKey: confirmed.lisbonDateKey,
+    clientRequestId: confirmed.clientRequestId,
+    integrityHash: confirmed.integrityHash,
+    workplaceId: confirmed.workplaceId,
+    workplaceName: confirmed.workplaceName,
+  });
+
+  if (confirmed.gpsCapturedAtIso && confirmed.latitude !== null && confirmed.longitude !== null) {
+    const existingUsages = runtime.recentConfirmedGpsUsages.get(punchDedupeKey) ?? [];
+    runtime.recentConfirmedGpsUsages.set(
+      punchDedupeKey,
+      [
+        ...existingUsages,
+        {
+          capturedAtIso: confirmed.gpsCapturedAtIso,
+          rawCapturedAtIso: confirmed.rawGpsCapturedAtIso ?? confirmed.gpsCapturedAtIso,
+          latitude: confirmed.latitude,
+          longitude: confirmed.longitude,
+        },
+      ].slice(-20)
+    );
+  }
+
+  if (PUSH_REMINDERS_FEATURE_ENABLED) {
+    markTrackedPunchCompleted(
+      confirmed.companyId,
+      confirmed.employeeUid,
+      confirmed.type,
+      confirmed.recordedAtIso
+    );
   }
 }
 
@@ -1843,7 +1964,112 @@ const prepareTimeEntrySchema = z.object({
     .optional(),
 });
 
+const confirmOrCancelTimeEntrySchema = z.object({
+  companyId: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/),
+  clientRequestId: z
+    .string()
+    .min(8)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/)
+    .optional(),
+  integrityHash: z
+    .string()
+    .min(8)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/)
+    .optional(),
+  timeEntryId: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_\-]+$/)
+    .optional(),
+});
+
+async function fetchConfirmedTimeEntryRest(
+  timeEntryId: string,
+  expectedCompanyId: string,
+  expectedEmployeeUid: string,
+  userIdToken: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<{
+  type: ServerTimeEntryType;
+  recordedAtIso: string;
+  integrityHash: string;
+  workplaceId: string | null;
+  workplaceName: string | null;
+  gpsCapturedAtIso: string | null;
+  latitude: number | null;
+  longitude: number | null;
+} | null> {
+  const url = `${getFirestoreBaseUrl()}/timeEntries/${encodeURIComponent(timeEntryId)}`;
+  try {
+    const res = await fetchWithTimeout(fetchImpl, url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${userIdToken}` },
+    });
+    if (!res.ok) return null;
+
+    const docJson = (await res.json()) as {
+      fields?: {
+        companyId?: { stringValue?: string };
+        employeeUid?: { stringValue?: string };
+        type?: { stringValue?: string };
+        recordedAtIso?: { stringValue?: string };
+        integrityHash?: { stringValue?: string };
+        workplaceId?: { stringValue?: string };
+        workplaceName?: { stringValue?: string };
+        gpsCapturedAtIso?: { stringValue?: string };
+        latitude?: { integerValue?: string; doubleValue?: number };
+        longitude?: { integerValue?: string; doubleValue?: number };
+      };
+    };
+
+    const fields = docJson.fields;
+    if (
+      !fields ||
+      fields.companyId?.stringValue !== expectedCompanyId ||
+      fields.employeeUid?.stringValue !== expectedEmployeeUid
+    ) {
+      return null;
+    }
+
+    const entryType = fields.type?.stringValue as ServerTimeEntryType | undefined;
+    const recordedAtIso = fields.recordedAtIso?.stringValue ?? '';
+    const integrityHash = fields.integrityHash?.stringValue ?? '';
+    if (
+      !recordedAtIso ||
+      !integrityHash ||
+      (entryType !== 'ENTRADA' &&
+        entryType !== 'PAUSA_INICIO' &&
+        entryType !== 'PAUSA_FIM' &&
+        entryType !== 'TRANSFERENCIA_OBRA' &&
+        entryType !== 'SAIDA')
+    ) {
+      return null;
+    }
+
+    return {
+      type: entryType,
+      recordedAtIso,
+      integrityHash,
+      workplaceId: fields.workplaceId?.stringValue ?? null,
+      workplaceName: fields.workplaceName?.stringValue ?? null,
+      gpsCapturedAtIso: fields.gpsCapturedAtIso?.stringValue ?? null,
+      latitude: parseFirestoreNumber(fields.latitude),
+      longitude: parseFirestoreNumber(fields.longitude),
+    };
+  } catch {
+    return null;
+  }
+}
+
 // Prepara carimbo temporal autoritativo do servidor + validação de sequência + GPS de alta precisão + hash SHA-256
+// Nota: A janela anti-duplicação (< 1 min), avanço de sequência e anti-replay GPS só são registados após confirmação efetiva em /api/time-entries/confirm.
 function mountTimeEntryRoutes(
   targetApp: express.Express,
   requireFirebaseAuth: express.RequestHandler,
@@ -1860,11 +2086,11 @@ function mountTimeEntryRoutes(
       }
 
       const decoded = req.decodedToken!;
-      const nowDate = new Date();
-      const nowMs = nowDate.getTime();
+      const nowMs = runtime.now();
+      const nowDate = new Date(nowMs);
       const recordedAtIso = nowDate.toISOString();
       const lisbonToday = getLisbonDateContext(nowDate);
-      pruneRecentPreparedPunches(nowMs);
+      pruneTimeEntryTrackingMaps(runtime, nowMs);
 
       let verificationMethod: 'BIOMETRIA_WEBAUTHN' | 'SESSAO_PADRAO' = 'SESSAO_PADRAO';
       let biometricCredentialId: string | null = null;
@@ -1939,7 +2165,7 @@ function mountTimeEntryRoutes(
         }
       }
 
-      // Validação autoritativa de sequência diária, anti-duplicação, GPS (<= limite e fresco sem replay), múltiplas obras e geofencing
+      // Validação autoritativa de sequência diária, anti-duplicação (apenas após batida registada), GPS e geofencing
       let gpsStatus: 'VALIDADO_PERIMETRO' | 'CAPTURADO' | 'DISPENSA_GPS' | 'INDISPONIVEL' =
         'DISPENSA_GPS';
       let geofenceStatus: 'DENTRO_PERIMETRO' | 'FORA_PERIMETRO' | 'SEM_PERIMETRO_ATIVO' =
@@ -2013,22 +2239,22 @@ function mountTimeEntryRoutes(
           );
         }
 
-        // Impedir duplicação imediata (duplo clique ou reenvio idempotente)
-        const recentPrepared = recentPreparedPunches.get(punchDedupeKey);
-        if (recentPrepared && recentPrepared.lisbonDateKey === lisbonToday.dateKey) {
+        // Impedir duplicação apenas quando a marcação anterior foi efetivamente registada e aceite no Firestore
+        const recentConfirmed = runtime.recentConfirmedPunches.get(punchDedupeKey);
+        if (recentConfirmed && recentConfirmed.lisbonDateKey === lisbonToday.dateKey) {
           if (
             parsed.data.clientRequestId &&
-            recentPrepared.clientRequestId === parsed.data.clientRequestId
+            recentConfirmed.clientRequestId === parsed.data.clientRequestId
           ) {
             throw new GeofenceBlockedError(
               409,
               'DUPLICATE_TIME_ENTRY',
-              'Esta marcação já foi processada anteriormente. Atualize o ecrã antes de tentar novamente.'
+              'Esta marcação já foi registada anteriormente. Atualize o ecrã antes de tentar novamente.'
             );
           }
           if (
-            recentPrepared.type === parsed.data.type &&
-            nowMs - recentPrepared.recordedAtMs < 60_000
+            recentConfirmed.type === parsed.data.type &&
+            nowMs - recentConfirmed.recordedAtMs < 60_000
           ) {
             throw new GeofenceBlockedError(
               409,
@@ -2053,21 +2279,22 @@ function mountTimeEntryRoutes(
           }
         }
 
-        // Validar sequência lógica das marcações do dia
+        // Validar sequência lógica das marcações do dia (apenas com batidas confirmadas)
         let effectiveLastType: ServerTimeEntryType | null = latestTodayEntry?.type ?? null;
         let currentSessionWorkplaceId: string | null = latestTodayEntry?.workplaceId ?? null;
         let currentSessionWorkplaceName: string | null = latestTodayEntry?.workplaceName ?? null;
 
         if (
-          recentPrepared &&
-          recentPrepared.lisbonDateKey === lisbonToday.dateKey &&
-          nowMs - recentPrepared.recordedAtMs < 15_000 &&
+          recentConfirmed &&
+          recentConfirmed.lisbonDateKey === lisbonToday.dateKey &&
+          nowMs - recentConfirmed.recordedAtMs < 15_000 &&
           (!latestTodayEntry ||
-            recentPrepared.recordedAtIso.localeCompare(latestTodayEntry.recordedAtIso) > 0)
+            recentConfirmed.recordedAtIso.localeCompare(latestTodayEntry.recordedAtIso) > 0)
         ) {
-          effectiveLastType = recentPrepared.type;
-          currentSessionWorkplaceId = recentPrepared.workplaceId ?? currentSessionWorkplaceId;
-          currentSessionWorkplaceName = recentPrepared.workplaceName ?? currentSessionWorkplaceName;
+          effectiveLastType = recentConfirmed.type;
+          currentSessionWorkplaceId = recentConfirmed.workplaceId ?? currentSessionWorkplaceId;
+          currentSessionWorkplaceName =
+            recentConfirmed.workplaceName ?? currentSessionWorkplaceName;
         }
 
         const allowedNext = getAllowedNextServerEntryTypes(effectiveLastType);
@@ -2119,7 +2346,7 @@ function mountTimeEntryRoutes(
         }
 
         const previousUsages: PreviousGpsUsage[] = [
-          ...(recentGpsUsagesByEmployee.get(punchDedupeKey) ?? []),
+          ...(runtime.recentConfirmedGpsUsages.get(punchDedupeKey) ?? []),
           ...(latestTodayEntry?.gpsCapturedAtIso
             ? [
                 {
@@ -2131,7 +2358,7 @@ function mountTimeEntryRoutes(
             : []),
         ];
 
-        // Validação não bloqueante: GPS é informativo; previne apenas payloads manipulados/reutilizados
+        // Validação não bloqueante: GPS é informativo; previne apenas payloads manipulados/reutilizados em batidas já confirmadas
         const gpsValidation = validateSubmittedPunchGps({
           source: parsed.data.source,
           requireGps: false,
@@ -2184,15 +2411,23 @@ function mountTimeEntryRoutes(
 
         const activeGeofencedWorkplaces = activeWorkplaces.filter(
           (wp): wp is StoredWorkplaceDoc & { latitude: number; longitude: number } =>
-            wp.latitude !== null && wp.longitude !== null
+            wp.latitude !== null &&
+            wp.longitude !== null &&
+            wp.radiusMeters >= 10 &&
+            wp.radiusMeters <= 5000
         );
 
         if (gpsValidation.gps && latitude !== null && longitude !== null) {
-          let bestInside: { wp: StoredWorkplaceDoc; distance: number } | null = null;
+          let bestInside: {
+            wp: StoredWorkplaceDoc;
+            distance: number;
+            roundedDistance: number;
+          } | null = null;
           for (const wp of activeGeofencedWorkplaces) {
             const dist = calculateHaversineMeters(latitude, longitude, wp.latitude, wp.longitude);
-            if (dist <= wp.radiusMeters && (!bestInside || dist < bestInside.distance)) {
-              bestInside = { wp, distance: dist };
+            const roundedDist = Math.round(dist);
+            if (roundedDist <= wp.radiusMeters && (!bestInside || dist < bestInside.distance)) {
+              bestInside = { wp, distance: dist, roundedDistance: roundedDist };
             }
           }
 
@@ -2201,7 +2436,7 @@ function mountTimeEntryRoutes(
             geofenceStatus = 'DENTRO_PERIMETRO';
             workplaceId = bestInside.wp.id;
             workplaceName = bestInside.wp.name;
-            distanceMeters = Math.round(bestInside.distance);
+            distanceMeters = bestInside.roundedDistance;
             geofenceRadiusMeters = bestInside.wp.radiusMeters;
           } else {
             gpsStatus = 'CAPTURADO';
@@ -2258,41 +2493,25 @@ function mountTimeEntryRoutes(
       ].join('|');
 
       const integrityHash = crypto.createHash('sha256').update(payloadToSign).digest('hex');
+      const preparationKey = `${parsed.data.companyId}:${decoded.uid}:${parsed.data.clientRequestId ?? integrityHash}`;
 
-      recentPreparedPunches.set(punchDedupeKey, {
+      runtime.pendingPreparedPunches.set(preparationKey, {
+        preparationKey,
+        companyId: parsed.data.companyId,
+        employeeUid: decoded.uid,
         type: parsed.data.type,
         recordedAtIso,
         recordedAtMs: nowMs,
         lisbonDateKey: lisbonToday.dateKey,
         clientRequestId: parsed.data.clientRequestId,
+        integrityHash,
         workplaceId,
         workplaceName,
+        gpsCapturedAtIso,
+        rawGpsCapturedAtIso,
+        latitude,
+        longitude,
       });
-
-      if (gpsCapturedAtIso && latitude !== null && longitude !== null) {
-        const existingUsages = recentGpsUsagesByEmployee.get(punchDedupeKey) ?? [];
-        recentGpsUsagesByEmployee.set(
-          punchDedupeKey,
-          [
-            ...existingUsages,
-            {
-              capturedAtIso: gpsCapturedAtIso,
-              rawCapturedAtIso: rawGpsCapturedAtIso ?? gpsCapturedAtIso,
-              latitude,
-              longitude,
-            },
-          ].slice(-20)
-        );
-      }
-
-      if (PUSH_REMINDERS_FEATURE_ENABLED) {
-        markTrackedPunchCompleted(
-          parsed.data.companyId,
-          decoded.uid,
-          parsed.data.type,
-          recordedAtIso
-        );
-      }
 
       res.json({
         companyId: parsed.data.companyId,
@@ -2319,6 +2538,154 @@ function mountTimeEntryRoutes(
         biometricVerifiedAtIso,
         integrityHash,
         allowedNextTypes: getAllowedNextServerEntryTypes(parsed.data.type),
+      });
+    }
+  );
+
+  // Confirma efetivamente que a marcação foi gravada e aceite no Firestore para ativar o intervalo de 1 minuto e avanço de sequência
+  targetApp.post(
+    '/api/time-entries/confirm',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const parsed = confirmOrCancelTimeEntrySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Parâmetros de confirmação inválidos.' });
+        return;
+      }
+
+      const decoded = req.decodedToken!;
+      const nowMs = runtime.now();
+      pruneTimeEntryTrackingMaps(runtime, nowMs);
+
+      const isImpersonationHeader =
+        String(req.headers['x-lt7-impersonation'] ?? '').toLowerCase() === 'true';
+      const tenantDecision = evaluatePunchSubmissionAuthority({
+        callerProfile: req.callerProfile ? { uid: decoded.uid, ...req.callerProfile } : null,
+        targetCompanyId: parsed.data.companyId,
+        company: {
+          id: parsed.data.companyId,
+          status: req.callerCompany?.status ?? 'ATIVA',
+        },
+        isImpersonating: isImpersonationHeader,
+        impersonatedEmployeeUid: null,
+      });
+      if (!tenantDecision.allowed) {
+        res.status(tenantDecision.statusCode).json({
+          error: tenantDecision.error ?? 'Acesso não autorizado para esta empresa.',
+          code: tenantDecision.code,
+        });
+        return;
+      }
+
+      const pending = findPendingPreparedPunch(
+        runtime,
+        parsed.data.companyId,
+        decoded.uid,
+        parsed.data.clientRequestId,
+        parsed.data.integrityHash
+      );
+
+      if (pending) {
+        runtime.pendingPreparedPunches.delete(pending.preparationKey);
+        commitConfirmedPunch(runtime, {
+          companyId: pending.companyId,
+          employeeUid: pending.employeeUid,
+          type: pending.type,
+          recordedAtIso: pending.recordedAtIso,
+          recordedAtMs: Date.parse(pending.recordedAtIso) || pending.recordedAtMs,
+          lisbonDateKey: pending.lisbonDateKey,
+          clientRequestId: pending.clientRequestId,
+          integrityHash: pending.integrityHash,
+          workplaceId: pending.workplaceId,
+          workplaceName: pending.workplaceName,
+          gpsCapturedAtIso: pending.gpsCapturedAtIso,
+          rawGpsCapturedAtIso: pending.rawGpsCapturedAtIso,
+          latitude: pending.latitude,
+          longitude: pending.longitude,
+        });
+
+        res.json({
+          ok: true,
+          confirmed: true,
+          type: pending.type,
+          recordedAtIso: pending.recordedAtIso,
+        });
+        return;
+      }
+
+      if (parsed.data.timeEntryId) {
+        const persisted = await fetchConfirmedTimeEntryRest(
+          parsed.data.timeEntryId,
+          parsed.data.companyId,
+          decoded.uid,
+          req.rawToken!,
+          runtime.fetchImpl
+        );
+        if (
+          persisted &&
+          (!parsed.data.integrityHash || persisted.integrityHash === parsed.data.integrityHash)
+        ) {
+          const persistedMs = Date.parse(persisted.recordedAtIso);
+          commitConfirmedPunch(runtime, {
+            companyId: parsed.data.companyId,
+            employeeUid: decoded.uid,
+            type: persisted.type,
+            recordedAtIso: persisted.recordedAtIso,
+            recordedAtMs: Number.isFinite(persistedMs) ? persistedMs : nowMs,
+            lisbonDateKey: getLisbonDateKeyFromIso(persisted.recordedAtIso),
+            clientRequestId: parsed.data.clientRequestId,
+            integrityHash: persisted.integrityHash,
+            workplaceId: persisted.workplaceId,
+            workplaceName: persisted.workplaceName,
+            gpsCapturedAtIso: persisted.gpsCapturedAtIso,
+            rawGpsCapturedAtIso: persisted.gpsCapturedAtIso,
+            latitude: persisted.latitude,
+            longitude: persisted.longitude,
+          });
+          res.json({
+            ok: true,
+            confirmed: true,
+            type: persisted.type,
+            recordedAtIso: persisted.recordedAtIso,
+          });
+          return;
+        }
+      }
+
+      res.json({
+        ok: true,
+        confirmed: false,
+      });
+    }
+  );
+
+  // Cancela uma preparação pendente caso a escrita no Firestore tenha falhado (não bloqueia novas tentativas)
+  targetApp.post(
+    '/api/time-entries/cancel',
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const parsed = confirmOrCancelTimeEntrySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Parâmetros de cancelamento inválidos.' });
+        return;
+      }
+
+      const decoded = req.decodedToken!;
+      const pending = findPendingPreparedPunch(
+        runtime,
+        parsed.data.companyId,
+        decoded.uid,
+        parsed.data.clientRequestId,
+        parsed.data.integrityHash
+      );
+
+      if (pending) {
+        runtime.pendingPreparedPunches.delete(pending.preparationKey);
+      }
+
+      res.json({
+        ok: true,
+        cancelled: Boolean(pending),
       });
     }
   );

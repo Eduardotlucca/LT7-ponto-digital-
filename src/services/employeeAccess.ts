@@ -45,6 +45,21 @@ export function normalizeEmployeeUsername(raw: string): string {
   return raw.trim().toLowerCase();
 }
 
+export function sanitizeEmployeeAdminUids(adminUids?: string[] | null): string[] {
+  if (!Array.isArray(adminUids)) return [];
+  return Array.from(
+    new Set(
+      adminUids.filter(
+        (uid): uid is string =>
+          typeof uid === 'string' &&
+          uid.length >= 1 &&
+          uid.length <= 128 &&
+          /^[a-zA-Z0-9_-]+$/.test(uid)
+      )
+    )
+  ).slice(0, 25);
+}
+
 export function isValidEmployeeUsernameFormat(username: string): boolean {
   return /^[a-z0-9._-]{3,40}$/.test(username);
 }
@@ -245,9 +260,10 @@ export async function createEmployeeWithOptionalAccess(
   await assertActiveDeviceSession(actor.uid);
 
   const empRef = doc(collection(db, 'employees'));
-  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+  const normalizedAdmins = sanitizeEmployeeAdminUids(adminUids);
 
   let provisionedAuthUser: User | null = null;
+  let batchCommitted = false;
   const provisioningAuth = accessConfig ? await getProvisioningAuth() : null;
 
   try {
@@ -400,6 +416,7 @@ export async function createEmployeeWithOptionalAccess(
     }
 
     await batch.commit();
+    batchCommitted = true;
 
     // Remuneração inicial (se indicada) + Auditoria após confirmação atómica do lote
     if (employeeData.parsedNormalRate !== null && employeeData.parsedOvertimeRate !== null) {
@@ -430,56 +447,72 @@ export async function createEmployeeWithOptionalAccess(
         status: 'ATIVO',
         adminUids: normalizedAdmins,
       };
-      await applyCompensationRateUpdate({
-        companyId,
-        companyNormalRateEur: params.companyNormalRateEur,
-        companyOvertimeRateEur: params.companyOvertimeRateEur,
-        employees: [empRecord],
-        existingRates: params.existingRates,
-        normalHourlyRateEur: employeeData.parsedNormalRate,
-        overtimeHourlyRateEur: employeeData.parsedOvertimeRate,
-        effectiveFromDate: employeeData.rawRateEffectiveFrom,
-        scope: 'INDIVIDUAL',
-        reason: 'Remuneração inicial definida no registo do funcionário',
-        adminUids: normalizedAdmins,
-        actor,
-      });
+      try {
+        await applyCompensationRateUpdate({
+          companyId,
+          companyNormalRateEur: params.companyNormalRateEur,
+          companyOvertimeRateEur: params.companyOvertimeRateEur,
+          employees: [empRecord],
+          existingRates: params.existingRates,
+          normalHourlyRateEur: employeeData.parsedNormalRate,
+          overtimeHourlyRateEur: employeeData.parsedOvertimeRate,
+          effectiveFromDate: employeeData.rawRateEffectiveFrom,
+          scope: 'INDIVIDUAL',
+          reason: 'Remuneração inicial definida no registo do funcionário',
+          adminUids: normalizedAdmins,
+          actor,
+        });
+      } catch (compErr) {
+        console.warn(
+          '[LT7 Ponto] Funcionário criado, mas falhou o registo da taxa horária inicial:',
+          compErr
+        );
+        throw new Error(
+          en
+            ? 'Employee record was created, but saving the initial hourly rate failed. Open the Compensation module to set the rate.'
+            : 'O funcionário foi registado, mas não foi possível guardar a remuneração horária inicial. Atualize o valor na secção Remunerações.'
+        );
+      }
     }
 
-    await recordAuditEntry({
-      companyId,
-      actorUid: actor.uid,
-      actorRole: actor.role,
-      actorName: actor.fullName,
-      actorUsername: actor.username,
-      action: 'FUNCIONARIO_REGISTADO',
-      targetCollection: 'employees',
-      targetId: empRef.id,
-      summary:
-        `Funcionário ${employeeData.fullName}${normalizedUsername ? ` (@${normalizedUsername})` : ''} registado na empresa ${companyName}.`.slice(
-          0,
-          290
-        ),
-      adminUids: normalizedAdmins,
-    });
-
-    if (normalizedUsername) {
+    try {
       await recordAuditEntry({
         companyId,
         actorUid: actor.uid,
         actorRole: actor.role,
         actorName: actor.fullName,
         actorUsername: actor.username,
-        action: 'FUNCIONARIO_ACESSO_CRIADO',
-        targetCollection: 'users',
-        targetId: linkedUid,
+        action: 'FUNCIONARIO_REGISTADO',
+        targetCollection: 'employees',
+        targetId: empRef.id,
         summary:
-          `Acesso ao aplicativo criado para ${employeeData.fullName} (@${normalizedUsername}, estado: ${accessActive ? 'ativo' : 'desativado'}).`.slice(
+          `Funcionário ${employeeData.fullName}${normalizedUsername ? ` (@${normalizedUsername})` : ''} registado na empresa ${companyName}.`.slice(
             0,
             290
           ),
         adminUids: normalizedAdmins,
       });
+
+      if (normalizedUsername) {
+        await recordAuditEntry({
+          companyId,
+          actorUid: actor.uid,
+          actorRole: actor.role,
+          actorName: actor.fullName,
+          actorUsername: actor.username,
+          action: 'FUNCIONARIO_ACESSO_CRIADO',
+          targetCollection: 'users',
+          targetId: linkedUid,
+          summary:
+            `Acesso ao aplicativo criado para ${employeeData.fullName} (@${normalizedUsername}, estado: ${accessActive ? 'ativo' : 'desativado'}).`.slice(
+              0,
+              290
+            ),
+          adminUids: normalizedAdmins,
+        });
+      }
+    } catch (auditErr) {
+      console.warn('[LT7 Ponto] Falha ao registar auditoria da criação de funcionário:', auditErr);
     }
 
     return {
@@ -489,9 +522,12 @@ export async function createEmployeeWithOptionalAccess(
       temporaryPassword: normalizedUsername && accessConfig ? accessConfig.password : null,
     };
   } catch (err) {
-    // Reverter conta Firebase Auth criada se o lote Firestore falhar (zero contas órfãs)
-    if (provisionedAuthUser) {
+    // Reverter conta Firebase Auth criada apenas se o lote Firestore ainda não tiver sido confirmado
+    if (provisionedAuthUser && !batchCommitted) {
       await deleteUser(provisionedAuthUser).catch(() => undefined);
+    }
+    if (batchCommitted && err instanceof Error) {
+      throw err;
     }
     throw new Error(mapFirebaseAuthError(err, 'PROVISION', lang));
   } finally {
@@ -586,10 +622,11 @@ export async function provisionAccessForExistingEmployee(params: {
     );
   }
 
-  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+  const normalizedAdmins = sanitizeEmployeeAdminUids(adminUids);
   const authEmail = buildSyntheticEmployeeAuthEmail(normalizedUsername, companyId);
   const provisioningAuth = await getProvisioningAuth();
   let provisionedAuthUser: User | null = null;
+  let batchCommitted = false;
   const accessCreatedAtIso = new Date().toISOString();
 
   try {
@@ -650,23 +687,28 @@ export async function provisionAccessForExistingEmployee(params: {
     });
 
     await batch.commit();
+    batchCommitted = true;
 
-    await recordAuditEntry({
-      companyId,
-      actorUid: actor.uid,
-      actorRole: actor.role,
-      actorName: actor.fullName,
-      actorUsername: actor.username,
-      action: 'FUNCIONARIO_ACESSO_CRIADO',
-      targetCollection: 'users',
-      targetId: newUid,
-      summary:
-        `Acesso ao aplicativo criado para ${employee.fullName} (@${normalizedUsername}, papel FUNCIONARIO, exclusivo mobile).`.slice(
-          0,
-          290
-        ),
-      adminUids: normalizedAdmins,
-    });
+    try {
+      await recordAuditEntry({
+        companyId,
+        actorUid: actor.uid,
+        actorRole: actor.role,
+        actorName: actor.fullName,
+        actorUsername: actor.username,
+        action: 'FUNCIONARIO_ACESSO_CRIADO',
+        targetCollection: 'users',
+        targetId: newUid,
+        summary:
+          `Acesso ao aplicativo criado para ${employee.fullName} (@${normalizedUsername}, papel FUNCIONARIO, exclusivo mobile).`.slice(
+            0,
+            290
+          ),
+        adminUids: normalizedAdmins,
+      });
+    } catch (auditErr) {
+      console.warn('[LT7 Ponto] Falha ao registar auditoria da criação de acesso:', auditErr);
+    }
 
     return {
       uid: newUid,
@@ -676,7 +718,7 @@ export async function provisionAccessForExistingEmployee(params: {
       employeeModules: normalizedEmployeeModules,
     };
   } catch (err) {
-    if (provisionedAuthUser) {
+    if (provisionedAuthUser && !batchCommitted) {
       await deleteUser(provisionedAuthUser).catch(() => undefined);
     }
     throw new Error(mapFirebaseAuthError(err, 'PROVISION', lang));
@@ -710,7 +752,7 @@ export async function toggleEmployeeAppAccess(params: {
 
   await assertActiveDeviceSession(actor.uid);
 
-  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+  const normalizedAdmins = sanitizeEmployeeAdminUids(adminUids);
   const accessSuspendedAtIso = nextAccessActive ? null : new Date().toISOString();
   const batch = writeBatch(db);
 
@@ -795,7 +837,7 @@ export async function deleteEmployeeAppAccess(params: {
 
   const revokedUid = employee.uid;
   const revokedAtIso = new Date().toISOString();
-  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+  const normalizedAdmins = sanitizeEmployeeAdminUids(adminUids);
   const previousUids = Array.from(
     new Set([...(Array.isArray(employee.previousUids) ? employee.previousUids : []), revokedUid])
   ).slice(-20);
@@ -883,7 +925,7 @@ export async function forceEmployeePasswordChangeOnNextLogin(params: {
 
   await assertActiveDeviceSession(actor.uid);
 
-  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+  const normalizedAdmins = sanitizeEmployeeAdminUids(adminUids);
   const batch = writeBatch(db);
 
   batch.update(doc(db, 'users', employee.uid), {
@@ -951,7 +993,7 @@ export async function resetEmployeePassword(params: {
 
   await assertActiveDeviceSession(actor.uid);
 
-  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+  const normalizedAdmins = sanitizeEmployeeAdminUids(adminUids);
 
   if (mode === 'FORCE_ON_NEXT_LOGIN') {
     await forceEmployeePasswordChangeOnNextLogin({
@@ -1242,7 +1284,7 @@ export async function reissueEmployeeCredentials(params: {
   }
 
   const oldUid = employee.uid;
-  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+  const normalizedAdmins = sanitizeEmployeeAdminUids(adminUids);
   const previousUids = Array.from(
     new Set([...(Array.isArray(employee.previousUids) ? employee.previousUids : []), oldUid])
   ).slice(-20);
@@ -1254,6 +1296,7 @@ export async function reissueEmployeeCredentials(params: {
   );
   const provisioningAuth = await getProvisioningAuth();
   let provisionedAuthUser: User | null = null;
+  let batchCommitted = false;
   const nowIso = new Date().toISOString();
 
   try {
@@ -1353,25 +1396,30 @@ export async function reissueEmployeeCredentials(params: {
     });
 
     await batch.commit();
+    batchCommitted = true;
 
     await notifyBackendRevokeUser(oldUid, companyId, true);
 
-    await recordAuditEntry({
-      companyId,
-      actorUid: actor.uid,
-      actorRole: actor.role,
-      actorName: actor.fullName,
-      actorUsername: actor.username,
-      action: 'FUNCIONARIO_CREDENCIAIS_REEMITIDAS',
-      targetCollection: 'users',
-      targetId: newUid,
-      summary:
-        `Novas credenciais emitidas para ${employee.fullName} (@${targetUsername}) em recuperação de utilizador/palavra-passe.`.slice(
-          0,
-          290
-        ),
-      adminUids: normalizedAdmins,
-    });
+    try {
+      await recordAuditEntry({
+        companyId,
+        actorUid: actor.uid,
+        actorRole: actor.role,
+        actorName: actor.fullName,
+        actorUsername: actor.username,
+        action: 'FUNCIONARIO_CREDENCIAIS_REEMITIDAS',
+        targetCollection: 'users',
+        targetId: newUid,
+        summary:
+          `Novas credenciais emitidas para ${employee.fullName} (@${targetUsername}) em recuperação de utilizador/palavra-passe.`.slice(
+            0,
+            290
+          ),
+        adminUids: normalizedAdmins,
+      });
+    } catch (auditErr) {
+      console.warn('[LT7 Ponto] Falha ao registar auditoria de reemissão:', auditErr);
+    }
 
     return {
       uid: newUid,
@@ -1384,7 +1432,7 @@ export async function reissueEmployeeCredentials(params: {
         : `Novas credenciais criadas para ${employee.fullName} (@${targetUsername}).`,
     };
   } catch (err) {
-    if (provisionedAuthUser) {
+    if (provisionedAuthUser && !batchCommitted) {
       await deleteUser(provisionedAuthUser).catch(() => undefined);
     }
     throw new Error(mapFirebaseAuthError(err, 'PROVISION', lang));
@@ -1423,7 +1471,7 @@ export async function updateEmployeeModulePermissions(params: {
 
   await assertActiveDeviceSession(actor.uid);
 
-  const normalizedAdmins = Array.from(new Set(adminUids)).slice(0, 25);
+  const normalizedAdmins = sanitizeEmployeeAdminUids(adminUids);
   const batch = writeBatch(db);
 
   batch.update(doc(db, 'employees', employee.id), {

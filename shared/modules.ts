@@ -810,7 +810,11 @@ export function resolveRequiredModulesForApiRoute(
 
   const normalizedPath = pathname.replace(/\/+$/, '') || '/';
 
-  if (normalizedPath === '/api/time-entries/prepare') {
+  if (
+    normalizedPath === '/api/time-entries/prepare' ||
+    normalizedPath === '/api/time-entries/confirm' ||
+    normalizedPath === '/api/time-entries/cancel'
+  ) {
     return { anyOf: ['employee_clock_in'] };
   }
 

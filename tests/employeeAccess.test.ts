@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { resolveApiUrl } from '../src/services/api';
 import {
@@ -7,6 +9,7 @@ import {
   isSyntheticAuthEmail,
   isValidEmployeeUsernameFormat,
   normalizeEmployeeUsername,
+  sanitizeEmployeeAdminUids,
   validateEmployeeAccessInput,
 } from '../src/services/employeeAccess';
 
@@ -116,5 +119,35 @@ describe('Acesso ao aplicativo para funcionários (employeeAccess)', () => {
     expect(resolveApiUrl('https://external.example.com/hook', 'https://api.lt7ponto.pt')).toBe(
       'https://external.example.com/hook'
     );
+  });
+
+  it('sanitiza adminUids removendo entradas inválidas, duplicados e respeitando o limite de 25', () => {
+    expect(sanitizeEmployeeAdminUids(undefined)).toEqual([]);
+    expect(sanitizeEmployeeAdminUids(null)).toEqual([]);
+
+    const extra = Array.from({ length: 30 }, (_, idx) => `admin_uid_${idx + 1}`);
+    const sanitized = sanitizeEmployeeAdminUids([
+      '',
+      'uid com espaco',
+      'invalid/slash',
+      'admin_uid_1',
+      ...extra,
+    ]);
+
+    expect(sanitized).toHaveLength(25);
+    expect(sanitized[0]).toBe('admin_uid_1');
+    expect(sanitized).not.toContain('');
+    expect(sanitized).not.toContain('uid com espaco');
+    expect(sanitized).not.toContain('invalid/slash');
+  });
+
+  it('protege o utilizador Auth recém-provisionado contra rollback após batch.commit()', () => {
+    const source = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/services/employeeAccess.ts'),
+      'utf-8'
+    );
+    expect(source).toContain('let batchCommitted = false;');
+    expect(source).toContain('batchCommitted = true;');
+    expect(source).toContain('if (provisionedAuthUser && !batchCommitted)');
   });
 });

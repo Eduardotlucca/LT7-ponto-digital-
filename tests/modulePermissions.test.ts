@@ -103,6 +103,12 @@ describe('Arquitetura modular e controlo hierárquico de permissões', () => {
     );
     expect(empPunchReq).toEqual({ anyOf: ['employee_clock_in'] });
     expect(isAnyRequiredModuleEnabled(perms, 'FUNCIONARIO', empPunchReq)).toBe(false);
+    expect(resolveRequiredModulesForApiRoute('/api/time-entries/confirm', 'FUNCIONARIO')).toEqual({
+      anyOf: ['employee_clock_in'],
+    });
+    expect(resolveRequiredModulesForApiRoute('/api/time-entries/cancel', 'FUNCIONARIO')).toEqual({
+      anyOf: ['employee_clock_in'],
+    });
 
     const empBioReq = resolveRequiredModulesForApiRoute('/api/biometrics/challenge', 'FUNCIONARIO');
     expect(isAnyRequiredModuleEnabled(perms, 'FUNCIONARIO', empBioReq)).toBe(true);
@@ -138,9 +144,12 @@ describe('Arquitetura modular e controlo hierárquico de permissões', () => {
 
     const rulesCode = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8');
     expect(rulesCode).toContain('function isRoleModuleEnabled(');
+    expect(rulesCode).toContain('function isRoleModuleEnabledFromData(');
     expect(rulesCode).toContain('function isCompanyModuleAllowed(');
+    expect(rulesCode).toContain('function isCompanyModuleAllowedFromData(');
     expect(rulesCode).toContain('function isEmployeeModuleAllowed(');
     expect(rulesCode).toContain("isEmployeeModuleAllowed('employee_clock_in')");
+    expect(rulesCode).toContain('function isTimeEntryCreateAuthorized(');
     expect(rulesCode).toContain('function isAdminModuleAllowed(');
     expect(rulesCode).toContain('function isAdminOfCompany(');
   });
@@ -397,5 +406,39 @@ describe('Arquitetura modular e controlo hierárquico de permissões', () => {
     );
     expect(employeeAccessModal).toContain('EmployeeAccessBlocksSelector');
     expect(employeeAccessModal).toContain('updateEmployeeModulePermissions');
+  });
+
+  it('garante que firestore.rules usa helpers de leitura única e não excede o orçamento de get/exists na criação de funcionários pelo administrador', () => {
+    const rulesCode = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8');
+
+    expect(rulesCode).toContain('function userResource(');
+    expect(rulesCode).toContain('function companyResource(');
+    expect(rulesCode).toContain('function moduleConfigResource(');
+    expect(rulesCode).toContain('function hasAnyAdminModuleWithResources(');
+    expect(rulesCode).toContain('function hasAnyEmployeeModuleWithResources(');
+    expect(rulesCode).toContain('function canSuperOrAdminCreateInCompany(');
+    expect(rulesCode).toContain('function canCreateUserWithRes(');
+    expect(rulesCode).toContain('function canCreateCompensationWithRes(');
+    expect(rulesCode).toContain('function canEmployeeCreateOccurrence(');
+    expect(rulesCode).toContain('function canEmployeeCreateWorkplaceTransfer(');
+    expect(rulesCode).toContain('function canEmployeeCreateReport(');
+
+    // Helpers duplicados (exists + get) e cadeias OR multi-módulo aumentam leituras acima de 10/20
+    expect(rulesCode).not.toContain('function userDocExists(');
+    expect(rulesCode).not.toContain('function moduleConfigExists(');
+    expect(rulesCode).not.toContain('function companyDocExists(');
+    expect(rulesCode).not.toContain("isAdminModuleAllowed('admin_employees') ||");
+    expect(rulesCode).not.toContain("isEmployeeModuleAllowed('employee_clock_in') ||");
+  });
+
+  it('condiciona campos de taxa horária em EmployeesPage à permissão admin_compensation', () => {
+    const employeesPage = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/admin/EmployeesPage.tsx'),
+      'utf-8'
+    );
+    expect(employeesPage).toContain(
+      "const canManageCompensation = isModuleEnabled('admin_compensation');"
+    );
+    expect(employeesPage).toContain('canManageCompensation &&');
   });
 });

@@ -102,6 +102,36 @@ function generateClientRequestId(): string {
   return `req_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
 }
 
+function formatPunchSubmissionError(
+  err: unknown,
+  tx: (ptText: string, enText: string) => string,
+  fallback: string
+): string {
+  if (!(err instanceof Error)) {
+    return fallback;
+  }
+  const msg = err.message.trim();
+  if (msg.startsWith('{') && msg.includes('"operationType"')) {
+    try {
+      const parsed = JSON.parse(msg) as { error?: unknown; path?: unknown };
+      const rawInner = typeof parsed.error === 'string' ? parsed.error : '';
+      if (/missing or insufficient permissions|permission-denied/i.test(rawInner)) {
+        return tx(
+          'Não foi possível gravar a marcação por falta de permissão ou validação da sessão. Atualize o ecrã e tente novamente.',
+          'Could not save the time entry due to missing permissions or session validation. Refresh and try again.'
+        );
+      }
+      return tx(
+        'Não foi possível gravar a marcação de ponto no servidor. Tente novamente.',
+        'Could not save the time entry on the server. Please try again.'
+      );
+    } catch {
+      return fallback;
+    }
+  }
+  return msg || fallback;
+}
+
 function getLiveStatusTextClass(status: WorkdayLiveStatus): string {
   switch (status) {
     case 'EM_TRABALHO':
@@ -608,8 +638,26 @@ export function ClockInPage() {
           });
           docId = ref.id;
         } catch (err) {
+          await apiRequest('/api/time-entries/cancel', {
+            method: 'POST',
+            body: JSON.stringify({
+              companyId: profile.companyId,
+              clientRequestId: requestId,
+              integrityHash: prepared.integrityHash,
+            }),
+          }).catch(() => undefined);
           handleFirestoreError(err, OperationType.CREATE, 'timeEntries');
         }
+
+        await apiRequest('/api/time-entries/confirm', {
+          method: 'POST',
+          body: JSON.stringify({
+            companyId: profile.companyId,
+            clientRequestId: requestId,
+            integrityHash: prepared.integrityHash,
+            timeEntryId: docId,
+          }),
+        }).catch(() => undefined);
 
         if (prepared.type === 'TRANSFERENCIA_OBRA' && prepared.workplaceId) {
           try {
@@ -633,7 +681,7 @@ export function ClockInPage() {
               createdAt: serverTimestamp(),
             });
           } catch (err) {
-            handleFirestoreError(err, OperationType.CREATE, 'workplaceTransfers');
+            console.warn('[LT7 Ponto] Falha ao registar transferência complementar:', err);
           }
         }
 
@@ -650,25 +698,29 @@ export function ClockInPage() {
                 ? ` GPS: ${formatCoordinatesPT(prepared.latitude, prepared.longitude)} (±${prepared.accuracyMeters ?? 0} m).`
                 : ' Sem captura GPS.';
 
-        await recordAuditEntry({
-          companyId: profile.companyId,
-          actorUid: profile.uid,
-          actorRole: profile.role,
-          actorName: profile.fullName,
-          actorUsername: profile.username,
-          action:
-            prepared.type === 'TRANSFERENCIA_OBRA'
-              ? 'TRANSFERENCIA_OBRA_REGISTADA'
-              : `PONTO_${type}`,
-          targetCollection: 'timeEntries',
-          targetId: docId || requestId,
-          summary:
-            `Marcação imutável (${formatTimeEntryLabel(type, 'pt')}) registada via PWA.${gpsAuditSuffix}`.slice(
-              0,
-              295
-            ),
-          adminUids: company.adminUids.slice(0, 25),
-        });
+        try {
+          await recordAuditEntry({
+            companyId: profile.companyId,
+            actorUid: profile.uid,
+            actorRole: profile.role,
+            actorName: profile.fullName,
+            actorUsername: profile.username,
+            action:
+              prepared.type === 'TRANSFERENCIA_OBRA'
+                ? 'TRANSFERENCIA_OBRA_REGISTADA'
+                : `PONTO_${type}`,
+            targetCollection: 'timeEntries',
+            targetId: docId || requestId,
+            summary:
+              `Marcação imutável (${formatTimeEntryLabel(type, 'pt')}) registada via PWA.${gpsAuditSuffix}`.slice(
+                0,
+                295
+              ),
+            adminUids: safeAdminUids,
+          });
+        } catch (auditErr) {
+          console.warn('[LT7 Ponto] Falha ao registar auditoria da marcação:', auditErr);
+        }
 
         setTodayEntries((prev) =>
           [
@@ -707,7 +759,7 @@ export function ClockInPage() {
         if (err instanceof ApiError && err.code === 'INVALID_PUNCH_SEQUENCE') {
           void loadTodayEntries();
         }
-        setErrorMessage(err instanceof Error ? err.message : t('punch.error.generic'));
+        setErrorMessage(formatPunchSubmissionError(err, tx, t('punch.error.generic')));
       } finally {
         setSubmittingType(null);
       }
@@ -1059,7 +1111,7 @@ export function ClockInPage() {
         {errorMessage && (
           <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm text-rose-800">
             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
-            <span>{errorMessage}</span>
+            <span className="min-w-0 flex-1 break-words">{errorMessage}</span>
           </div>
         )}
 

@@ -109,6 +109,7 @@ function buildEmptyEmployeeForm(): EmployeeFormState {
 export function EmployeesPage() {
   const { profile, company, modulePermissions, isModuleEnabled } = useAuth();
   const { language, tx } = useLanguage();
+  const canManageCompensation = isModuleEnabled('admin_compensation');
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [workplaces, setWorkplaces] = useState<WorkplaceRecord[]>([]);
   const [schedules, setSchedules] = useState<ScheduleRecord[]>([]);
@@ -209,9 +210,16 @@ export function EmployeesPage() {
 
   const getAdminUids = useCallback(() => {
     if (!profile || !company) return [];
-    return profile.role === 'ADMINISTRADOR' && !company.adminUids.includes(profile.uid)
-      ? [...company.adminUids, profile.uid].slice(0, 25)
-      : company.adminUids.slice(0, 25);
+    const baseAdmins = (company.adminUids ?? []).filter(
+      (uid): uid is string =>
+        typeof uid === 'string' &&
+        uid.length >= 1 &&
+        uid.length <= 128 &&
+        /^[a-zA-Z0-9_-]+$/.test(uid)
+    );
+    return profile.role === 'ADMINISTRADOR' && !baseAdmins.includes(profile.uid)
+      ? [...baseAdmins, profile.uid].slice(0, 25)
+      : baseAdmins.slice(0, 25);
   }, [company, profile]);
 
   const openCreateModal = () => {
@@ -314,7 +322,9 @@ export function EmployeesPage() {
     const emailLower = form.email.trim().toLowerCase();
     if (
       emailLower.length > 0 &&
-      (emailLower.length < 5 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLower))
+      (emailLower.length < 5 ||
+        emailLower.length > 160 ||
+        !/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(emailLower))
     ) {
       setFormError(
         tx('Se preenchido, indique um e-mail válido.', 'If provided, enter a valid email address.')
@@ -340,12 +350,12 @@ export function EmployeesPage() {
       }
     }
 
-    const hasNormalInput = form.normalHourlyRateEur.trim().length > 0;
-    const hasOvertimeInput = form.overtimeHourlyRateEur.trim().length > 0;
+    const hasNormalInput = canManageCompensation && form.normalHourlyRateEur.trim().length > 0;
+    const hasOvertimeInput = canManageCompensation && form.overtimeHourlyRateEur.trim().length > 0;
     let parsedNormal: number | null = null;
     let parsedOvertime: number | null = null;
 
-    if (hasNormalInput || hasOvertimeInput) {
+    if (canManageCompensation && (hasNormalInput || hasOvertimeInput)) {
       const n = hasNormalInput
         ? Number(form.normalHourlyRateEur.replace(',', '.'))
         : (company.normalHourlyRateEur ?? 8.5);
@@ -695,7 +705,7 @@ export function EmployeesPage() {
           0,
           290
         ),
-        adminUids: company.adminUids.slice(0, 25),
+        adminUids: getAdminUids(),
       });
 
       setEmployees((prev) =>
@@ -737,7 +747,7 @@ export function EmployeesPage() {
         targetCollection: 'employees',
         targetId: emp.id,
         summary: `Horário de ${emp.fullName} definido para "${schedName}".`.slice(0, 290),
-        adminUids: company.adminUids.slice(0, 25),
+        adminUids: getAdminUids(),
       });
 
       setEmployees((prev) =>
@@ -1836,67 +1846,71 @@ export function EmployeesPage() {
                 </select>
               </div>
 
-              <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3.5 sm:col-span-2">
-                <p className="text-xs font-bold text-slate-800">
-                  {tx(
-                    'Remuneração horária individual (€ / hora)',
-                    'Individual hourly rate (€ / hour)'
-                  )}{' '}
-                  <span className="font-normal text-slate-500">
-                    {tx('(opcional)', '(optional)')}
-                  </span>
-                </p>
-                <p className="mt-0.5 text-[11px] text-slate-500">
-                  {tx(
-                    'Se vazio, aplica-se o valor padrão da empresa ({{rate}}/h normal). Alterações preservam sempre os períodos anteriores.',
-                    'If empty, the company default rate ({{rate}}/h normal) applies. Updates always preserve prior periods.',
-                    { rate: formatCurrencyEUR(defaultCompanyNormal, language) }
-                  )}
-                </p>
-                <div className="mt-2.5 grid gap-2.5 sm:grid-cols-3">
-                  <div>
-                    <label className="text-[11px] font-semibold text-slate-700">
-                      {tx('Hora normal (€/h)', 'Normal hour (€/h)')}
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      max={5000}
-                      value={form.normalHourlyRateEur}
-                      onChange={(e) => setForm({ ...form, normalHourlyRateEur: e.target.value })}
-                      placeholder={defaultCompanyNormal.toFixed(2)}
-                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs outline-none focus:border-indigo-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-semibold text-slate-700">
-                      {tx('Hora extra (€/h)', 'Overtime hour (€/h)')}
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      max={5000}
-                      value={form.overtimeHourlyRateEur}
-                      onChange={(e) => setForm({ ...form, overtimeHourlyRateEur: e.target.value })}
-                      placeholder={defaultCompanyOvertime.toFixed(2)}
-                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs outline-none focus:border-indigo-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-semibold text-slate-700">
-                      {tx('Válido desde', 'Effective from')}
-                    </label>
-                    <input
-                      type="date"
-                      value={form.rateEffectiveFrom}
-                      onChange={(e) => setForm({ ...form, rateEffectiveFrom: e.target.value })}
-                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
-                    />
+              {canManageCompensation && (
+                <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3.5 sm:col-span-2">
+                  <p className="text-xs font-bold text-slate-800">
+                    {tx(
+                      'Remuneração horária individual (€ / hora)',
+                      'Individual hourly rate (€ / hour)'
+                    )}{' '}
+                    <span className="font-normal text-slate-500">
+                      {tx('(opcional)', '(optional)')}
+                    </span>
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    {tx(
+                      'Se vazio, aplica-se o valor padrão da empresa ({{rate}}/h normal). Alterações preservam sempre os períodos anteriores.',
+                      'If empty, the company default rate ({{rate}}/h normal) applies. Updates always preserve prior periods.',
+                      { rate: formatCurrencyEUR(defaultCompanyNormal, language) }
+                    )}
+                  </p>
+                  <div className="mt-2.5 grid gap-2.5 sm:grid-cols-3">
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-700">
+                        {tx('Hora normal (€/h)', 'Normal hour (€/h)')}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        max={5000}
+                        value={form.normalHourlyRateEur}
+                        onChange={(e) => setForm({ ...form, normalHourlyRateEur: e.target.value })}
+                        placeholder={defaultCompanyNormal.toFixed(2)}
+                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-700">
+                        {tx('Hora extra (€/h)', 'Overtime hour (€/h)')}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        max={5000}
+                        value={form.overtimeHourlyRateEur}
+                        onChange={(e) =>
+                          setForm({ ...form, overtimeHourlyRateEur: e.target.value })
+                        }
+                        placeholder={defaultCompanyOvertime.toFixed(2)}
+                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-700">
+                        {tx('Válido desde', 'Effective from')}
+                      </label>
+                      <input
+                        type="date"
+                        value={form.rateEffectiveFrom}
+                        onChange={(e) => setForm({ ...form, rateEffectiveFrom: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
+                      />
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
 
               <div className="mt-2 flex justify-end gap-2 sm:col-span-2">
                 <button
