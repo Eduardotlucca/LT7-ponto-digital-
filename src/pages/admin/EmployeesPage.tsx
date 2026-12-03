@@ -504,7 +504,10 @@ export function EmployeesPage() {
           summary: `Ficha de ${fullName} atualizada (obras: ${wpLabel}).`.slice(0, 290),
           adminUids,
         }).catch((auditErr) => {
-          console.warn('[LT7 Ponto] Falha ao registar auditoria da edição de funcionário:', auditErr);
+          console.warn(
+            '[LT7 Ponto] Falha ao registar auditoria da edição de funcionário:',
+            auditErr
+          );
         });
       } else {
         const todayKey = getCurrentLisbonDateKey();
@@ -783,7 +786,10 @@ export function EmployeesPage() {
         summary: `Horário de ${emp.fullName} definido para "${schedName}".`.slice(0, 290),
         adminUids: getAdminUids(),
       }).catch((auditErr) => {
-        console.warn('[LT7 Ponto] Falha ao registar auditoria do horário do funcionário:', auditErr);
+        console.warn(
+          '[LT7 Ponto] Falha ao registar auditoria do horário do funcionário:',
+          auditErr
+        );
       });
 
       setEmployees((prev) =>

@@ -35,7 +35,9 @@ describe('Permissões do administrador para gerir e criar funcionários', () => 
     expect(rules).toContain("(!('accessDeleted' in uRes.data) || uRes.data.accessDeleted != true)");
     expect(rules).toContain('companyId == uRes.data.companyId');
 
-    expect(rules).toContain('function canSuperOrAdminListAnyModuleWithRes(uRes, companyId, adminKeys)');
+    expect(rules).toContain(
+      'function canSuperOrAdminListAnyModuleWithRes(uRes, companyId, adminKeys)'
+    );
     expect(rules).toContain(
       'function canListCompanyMemberOrAdmin(uRes, companyId, ownerUid, adminKeys, employeeKeys)'
     );

@@ -7,7 +7,15 @@ import {
   signOut,
   updatePassword,
 } from 'firebase/auth';
-import { collection, doc, getDoc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDoc,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
 import {
   EmployeeModulePermissions,
   normalizeEmployeeModuleOverrides,
@@ -1072,7 +1080,10 @@ export async function forceEmployeePasswordChangeOnNextLogin(params: {
       adminUids: normalizedAdmins,
     });
   } catch (auditErr) {
-    console.warn('[LT7 Ponto] Falha ao registar auditoria da alteração de palavra-passe:', auditErr);
+    console.warn(
+      '[LT7 Ponto] Falha ao registar auditoria da alteração de palavra-passe:',
+      auditErr
+    );
   }
 }
 
@@ -1448,7 +1459,11 @@ export async function reissueEmployeeCredentials(params: {
       });
     }
 
-    if (oldUsername && oldUsername !== targetUsername && isValidEmployeeUsernameFormat(oldUsername)) {
+    if (
+      oldUsername &&
+      oldUsername !== targetUsername &&
+      isValidEmployeeUsernameFormat(oldUsername)
+    ) {
       const oldUsernameRef = doc(db, 'appUsernames', oldUsername);
       const oldUsernameSnap = await safeGetDoc(oldUsernameRef);
       if (oldUsernameSnap?.exists()) {
