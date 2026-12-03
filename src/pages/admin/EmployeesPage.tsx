@@ -23,7 +23,6 @@ import {
   getDocs,
   query,
   serverTimestamp,
-  setDoc,
   updateDoc,
   where,
   writeBatch,
@@ -33,7 +32,7 @@ import { getCurrentLisbonDateKey } from '../../../shared/workdayEngine';
 import { EmployeeAccessBlocksSelector } from '../../components/admin/EmployeeAccessBlocksSelector';
 import { EmployeeAccessModal } from '../../components/admin/EmployeeAccessModal';
 import { PageHeader } from '../../components/common/PageHeader';
-import { db, handleFirestoreError } from '../../config/firebase';
+import { db } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { apiRequest, isApiBackendUnavailableError } from '../../services/api';
@@ -44,15 +43,16 @@ import {
   createEmployeeWithOptionalAccess,
   generateSecureTemporaryPassword,
   getEmployeeAccessStatus,
+  isFirestorePermissionDeniedError,
   isSyntheticAuthEmail,
   isValidEmployeeUsernameFormat,
   normalizeEmployeeUsername,
+  syncEmployeeEmailInvitationSafe,
   validateEmployeeAccessInput,
 } from '../../services/employeeAccess';
 import {
   CompensationRateRecord,
   EmployeeRecord,
-  OperationType,
   ScheduleRecord,
   WorkplaceRecord,
   getEmployeeAssignedWorkplaceIds,
@@ -133,6 +133,7 @@ export function EmployeesPage() {
   const [accessModalEmployee, setAccessModalEmployee] = useState<EmployeeRecord | null>(null);
 
   const [formError, setFormError] = useState<string | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const [lastCreatedCredentials, setLastCreatedCredentials] = useState<{
     fullName: string;
@@ -150,6 +151,7 @@ export function EmployeesPage() {
       return;
     }
     setLoading(true);
+    setPageError(null);
     try {
       const scopeConstraint = where('companyId', '==', profile.companyId);
 
@@ -160,13 +162,22 @@ export function EmployeesPage() {
       const [empSnap, wpSnap, schedSnap, ratesSnap] = await Promise.all([
         getDocs(query(collection(db, 'employees'), scopeConstraint)),
         canReadWorkplaces
-          ? getDocs(query(collection(db, 'workplaces'), scopeConstraint))
+          ? getDocs(query(collection(db, 'workplaces'), scopeConstraint)).catch((subErr) => {
+              console.warn('[LT7 Ponto] Falha ao carregar obras auxiliares:', subErr);
+              return null;
+            })
           : Promise.resolve(null),
         canReadSchedules
-          ? getDocs(query(collection(db, 'schedules'), scopeConstraint))
+          ? getDocs(query(collection(db, 'schedules'), scopeConstraint)).catch((subErr) => {
+              console.warn('[LT7 Ponto] Falha ao carregar horários auxiliares:', subErr);
+              return null;
+            })
           : Promise.resolve(null),
         canReadCompensation
-          ? getDocs(query(collection(db, 'compensationRates'), scopeConstraint))
+          ? getDocs(query(collection(db, 'compensationRates'), scopeConstraint)).catch((subErr) => {
+              console.warn('[LT7 Ponto] Falha ao carregar taxas auxiliares:', subErr);
+              return null;
+            })
           : Promise.resolve(null),
       ]);
       const empList = empSnap.docs
@@ -198,11 +209,19 @@ export function EmployeesPage() {
         : [];
       setCompensationRates(ratesList);
     } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'employees');
+      console.error('[LT7 Ponto] Erro ao carregar funcionários:', err);
+      setPageError(
+        isFirestorePermissionDeniedError(err)
+          ? tx(
+              'Não foi possível carregar os funcionários desta empresa por falta de permissão ou módulo desativado.',
+              'Could not load company employees due to missing permissions or a disabled module.'
+            )
+          : mapFirebaseAuthError(err, 'PROVISION', language)
+      );
     } finally {
       setLoading(false);
     }
-  }, [isModuleEnabled, profile?.companyId, profile?.role, profile?.uid]);
+  }, [isModuleEnabled, language, profile?.companyId, profile?.uid, tx]);
 
   useEffect(() => {
     void loadEmployees();
@@ -295,9 +314,10 @@ export function EmployeesPage() {
     e.preventDefault();
     if (!profile?.companyId || !company) return;
     setFormError(null);
+    setPageError(null);
     setFeedbackMessage(null);
 
-    const fullName = form.fullName.trim();
+    const fullName = form.fullName.trim().slice(0, 140);
     if (fullName.length < 2) {
       setFormError(
         tx(
@@ -388,10 +408,10 @@ export function EmployeesPage() {
     try {
       await assertActiveDeviceSession(profile.uid);
       const adminUids = getAdminUids();
-      const phoneTrim = form.phone.trim();
-      const jobTitleTrim = form.jobTitle.trim();
-      const departmentTrim = form.department.trim();
-      const groupTrim = form.employeeGroup.trim();
+      const phoneTrim = form.phone.trim().slice(0, 30);
+      const jobTitleTrim = form.jobTitle.trim().slice(0, 100);
+      const departmentTrim = form.department.trim().slice(0, 100);
+      const groupTrim = form.employeeGroup.trim().slice(0, 100);
       const normalizedWpIds = Array.from(new Set(form.workplaceIds)).slice(0, 50);
       const primaryWorkplaceId = normalizedWpIds[0] ?? null;
 
@@ -449,16 +469,12 @@ export function EmployeesPage() {
           !isSyntheticAuthEmail(effectiveEmail) &&
           effectiveEmail !== profile.email.trim().toLowerCase()
         ) {
-          await setDoc(doc(db, 'invitations', effectiveEmail), {
+          await syncEmployeeEmailInvitationSafe({
             email: effectiveEmail,
             fullName,
-            role: 'FUNCIONARIO',
             companyId: profile.companyId,
             jobTitle: jobTitleTrim,
-            status: 'PENDENTE',
             adminUids,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
           });
         }
         setFeedbackMessage(
@@ -487,6 +503,8 @@ export function EmployeesPage() {
           targetId: editingEmployee.id,
           summary: `Ficha de ${fullName} atualizada (obras: ${wpLabel}).`.slice(0, 290),
           adminUids,
+        }).catch((auditErr) => {
+          console.warn('[LT7 Ponto] Falha ao registar auditoria da edição de funcionário:', auditErr);
         });
       } else {
         const todayKey = getCurrentLisbonDateKey();
@@ -588,6 +606,7 @@ export function EmployeesPage() {
 
   const toggleStatus = async (emp: EmployeeRecord) => {
     if (!profile?.companyId) return;
+    setPageError(null);
     const nextStatus = emp.status === 'ATIVO' ? 'INATIVO' : 'ATIVO';
     const nextActive = nextStatus === 'ATIVO';
     const nowIso = new Date().toISOString();
@@ -609,8 +628,11 @@ export function EmployeesPage() {
 
       if (hasLinkedUid) {
         const userRef = doc(db, 'users', emp.uid);
-        const userSnap = await getDoc(userRef);
-        if (userSnap.exists()) {
+        const userSnap = await getDoc(userRef).catch((readErr) => {
+          if (isFirestorePermissionDeniedError(readErr)) return null;
+          throw readErr;
+        });
+        if (userSnap?.exists()) {
           batch.update(userRef, {
             active: nextActive,
             revokedAtIso: nextActive ? null : nowIso,
@@ -619,13 +641,19 @@ export function EmployeesPage() {
         }
 
         if (emp.username) {
-          const usernameRef = doc(db, 'appUsernames', normalizeEmployeeUsername(emp.username));
-          const usernameSnap = await getDoc(usernameRef);
-          if (usernameSnap.exists()) {
-            batch.update(usernameRef, {
-              active: nextActive,
-              updatedAt: serverTimestamp(),
+          const normalizedUsername = normalizeEmployeeUsername(emp.username);
+          if (isValidEmployeeUsernameFormat(normalizedUsername)) {
+            const usernameRef = doc(db, 'appUsernames', normalizedUsername);
+            const usernameSnap = await getDoc(usernameRef).catch((readErr) => {
+              if (isFirestorePermissionDeniedError(readErr)) return null;
+              throw readErr;
             });
+            if (usernameSnap?.exists()) {
+              batch.update(usernameRef, {
+                active: nextActive,
+                updatedAt: serverTimestamp(),
+              });
+            }
           }
         }
       }
@@ -664,7 +692,8 @@ export function EmployeesPage() {
 
       await loadEmployees();
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `employees/${emp.id}`);
+      console.error('[LT7 Ponto] Erro ao alterar estado do funcionário:', err);
+      setPageError(mapFirebaseAuthError(err, 'PROVISION', language));
     }
   };
 
@@ -676,6 +705,7 @@ export function EmployeesPage() {
   const handleSaveWorkplacesPicker = async () => {
     if (!profile?.companyId || !company || !workplacesPickerEmployee) return;
     setSavingWorkplacesPicker(true);
+    setPageError(null);
     try {
       await assertActiveDeviceSession(profile.uid);
       const normalizedIds = Array.from(new Set(pickerWorkplaceIds)).slice(0, 50);
@@ -706,6 +736,8 @@ export function EmployeesPage() {
           290
         ),
         adminUids: getAdminUids(),
+      }).catch((auditErr) => {
+        console.warn('[LT7 Ponto] Falha ao registar auditoria das obras do funcionário:', auditErr);
       });
 
       setEmployees((prev) =>
@@ -717,7 +749,8 @@ export function EmployeesPage() {
       );
       setWorkplacesPickerEmployee(null);
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `employees/${workplacesPickerEmployee.id}`);
+      console.error('[LT7 Ponto] Erro ao guardar obras do funcionário:', err);
+      setPageError(mapFirebaseAuthError(err, 'PROVISION', language));
     } finally {
       setSavingWorkplacesPicker(false);
     }
@@ -729,6 +762,7 @@ export function EmployeesPage() {
     if ((emp.scheduleId ?? null) === normalized) return;
 
     setUpdatingScheduleId(emp.id);
+    setPageError(null);
     try {
       await assertActiveDeviceSession(profile.uid);
       await updateDoc(doc(db, 'employees', emp.id), {
@@ -748,13 +782,16 @@ export function EmployeesPage() {
         targetId: emp.id,
         summary: `Horário de ${emp.fullName} definido para "${schedName}".`.slice(0, 290),
         adminUids: getAdminUids(),
+      }).catch((auditErr) => {
+        console.warn('[LT7 Ponto] Falha ao registar auditoria do horário do funcionário:', auditErr);
       });
 
       setEmployees((prev) =>
         prev.map((item) => (item.id === emp.id ? { ...item, scheduleId: normalized } : item))
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `employees/${emp.id}`);
+      console.error('[LT7 Ponto] Erro ao atualizar horário do funcionário:', err);
+      setPageError(mapFirebaseAuthError(err, 'PROVISION', language));
     } finally {
       setUpdatingScheduleId(null);
     }
@@ -805,6 +842,29 @@ export function EmployeesPage() {
           </button>
         }
       />
+
+      {pageError && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800">
+          <span>{pageError}</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void loadEmployees()}
+              className="rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+            >
+              {tx('Tentar novamente', 'Try again')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPageError(null)}
+              className="rounded p-1 text-rose-700 hover:bg-rose-100"
+              aria-label={tx('Fechar erro', 'Dismiss error')}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {feedbackMessage && (
         <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900">
@@ -1331,6 +1391,7 @@ export function EmployeesPage() {
                 <input
                   required
                   minLength={2}
+                  maxLength={140}
                   value={form.fullName}
                   onChange={(e) => setForm({ ...form, fullName: e.target.value })}
                   placeholder={tx('João Ferreira', 'John Smith')}
@@ -1347,6 +1408,7 @@ export function EmployeesPage() {
                 <input
                   disabled={emailLocked}
                   type="email"
+                  maxLength={160}
                   value={form.email}
                   onChange={(e) => setForm({ ...form, email: e.target.value })}
                   placeholder="joao.ferreira@empresa.pt"
@@ -1361,6 +1423,7 @@ export function EmployeesPage() {
                   </span>
                 </label>
                 <input
+                  maxLength={30}
                   value={form.phone}
                   onChange={(e) => setForm({ ...form, phone: e.target.value })}
                   placeholder="910000000"
@@ -1390,6 +1453,7 @@ export function EmployeesPage() {
                   </span>
                 </label>
                 <input
+                  maxLength={100}
                   value={form.jobTitle}
                   onChange={(e) => setForm({ ...form, jobTitle: e.target.value })}
                   placeholder={tx('Técnico de Obra', 'Site Technician')}
@@ -1404,6 +1468,7 @@ export function EmployeesPage() {
                   </span>
                 </label>
                 <input
+                  maxLength={100}
                   value={form.department}
                   onChange={(e) => setForm({ ...form, department: e.target.value })}
                   placeholder={tx('Obras / Operações', 'Sites / Operations')}
@@ -1418,6 +1483,7 @@ export function EmployeesPage() {
                   </span>
                 </label>
                 <input
+                  maxLength={100}
                   value={form.employeeGroup}
                   onChange={(e) => setForm({ ...form, employeeGroup: e.target.value })}
                   placeholder={tx(

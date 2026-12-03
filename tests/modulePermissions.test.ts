@@ -440,5 +440,29 @@ describe('Arquitetura modular e controlo hierárquico de permissões', () => {
       "const canManageCompensation = isModuleEnabled('admin_compensation');"
     );
     expect(employeesPage).toContain('canManageCompensation &&');
+    expect(employeesPage).toContain('await syncEmployeeEmailInvitationSafe(');
+  });
+
+  it('reforça segurança em firestore.rules (utilizador ativo, nulidade em get, auditoria isolada, admin_settings restrito e integridade de ponto)', () => {
+    const rulesCode = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8');
+
+    expect(rulesCode).toContain('function isActiveRegisteredUser(');
+    expect(rulesCode).toContain('function isActiveRegisteredAuditActor(');
+    expect(rulesCode).toContain('inviteId == request.auth.token.email.lower()');
+    expect(rulesCode).toContain("&& data.integrityHash.matches('^[a-f0-9]{64}$')");
+    expect(rulesCode).toContain("(data.gpsStatus == 'DISPENSA_GPS' && data.source == 'PAINEL')");
+    expect(rulesCode).toContain(
+      'exists(/databases/$(database)/documents/timeEntries/$(incoming().timeEntryId))'
+    );
+    expect(rulesCode).toContain(
+      'get(/databases/$(database)/documents/workplaces/$(incoming().toWorkplaceId)).data.active == true'
+    );
+
+    // admin_settings não pode alterar adminUids nem workplaceIds na empresa
+    expect(rulesCode).not.toContain(
+      "'overtimeHourlyRateEur', 'workplaceIds', 'adminUids', 'updatedAt']) && isAdminModuleAllowedWithResources(uRes.data, companyResource(companyId), moduleConfigResource(), 'admin_settings')"
+    );
+    // biometricCredentials allow get não deve ignorar controlo de módulos de administrador
+    expect(rulesCode).not.toContain('|| (isCompanyAdmin(existing().companyId))');
   });
 });

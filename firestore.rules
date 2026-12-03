@@ -67,6 +67,7 @@ service cloud.firestore {
         && u.uid == request.auth.uid
         && u.role in ['ADMINISTRADOR', 'FUNCIONARIO']
         && u.active == true
+        && (!('accessDeleted' in u) || u.accessDeleted != true)
         && u.authMode == 'USERNAME_PASSWORD';
     }
 
@@ -88,8 +89,38 @@ service cloud.firestore {
       return isVerifiedUser() || isProvisionedUsernameUser();
     }
 
+    function isActiveRegisteredUser(uRes) {
+      return isSignedIn()
+        && resourceHasMapData(uRes)
+        && uRes.data.active == true
+        && (!('accessDeleted' in uRes.data) || uRes.data.accessDeleted != true)
+        && (
+          isVerifiedUser()
+          || (
+            request.auth.token.firebase.sign_in_provider == 'password'
+            && uRes.data.uid == request.auth.uid
+            && uRes.data.role in ['ADMINISTRADOR', 'FUNCIONARIO']
+            && uRes.data.authMode == 'USERNAME_PASSWORD'
+          )
+        );
+    }
+
+    function isActiveRegisteredAuditActor(uRes, data) {
+      return isActiveRegisteredUser(uRes)
+        && data.actorRole == uRes.data.role
+        && (
+          uRes.data.role == 'SUPERADMIN'
+          || (
+            'companyId' in uRes.data
+            && uRes.data.companyId is string
+            && ('companyId' in data)
+            && data.companyId == uRes.data.companyId
+          )
+        );
+    }
+
     function pendingInviteResource() {
-      return get(/databases/$(database)/documents/invitations/$(request.auth.token.email));
+      return get(/databases/$(database)/documents/invitations/$(request.auth.token.email.lower()));
     }
 
     function isPendingInviteRes(invRes) {
@@ -100,7 +131,10 @@ service cloud.firestore {
     }
 
     function isSuperAdminUserDoc(u) {
-      return u is map && u.role == 'SUPERADMIN' && u.active == true;
+      return u is map
+        && u.role == 'SUPERADMIN'
+        && u.active == true
+        && (!('accessDeleted' in u) || u.accessDeleted != true);
     }
 
     function isSuperAdminRes(uRes) {
@@ -118,6 +152,7 @@ service cloud.firestore {
         && u is map
         && u.role == 'ADMINISTRADOR'
         && u.active == true
+        && (!('accessDeleted' in u) || u.accessDeleted != true)
         && u.companyId == companyId;
     }
 
@@ -136,6 +171,7 @@ service cloud.firestore {
         && isValidId(companyId)
         && u is map
         && u.active == true
+        && (!('accessDeleted' in u) || u.accessDeleted != true)
         && u.companyId == companyId;
     }
 
@@ -282,11 +318,39 @@ service cloud.firestore {
       return isSignedIn() && isEmployeeModuleAllowedWithUserRes(userResource(), moduleKey);
     }
 
+    function isCompanyMemberForList(uRes, companyId) {
+      return resourceHasMapData(uRes)
+        && isAuthorizedPrincipalDoc(uRes.data)
+        && uRes.data.active == true
+        && (!('accessDeleted' in uRes.data) || uRes.data.accessDeleted != true)
+        && ('companyId' in uRes.data)
+        && uRes.data.companyId is string
+        && companyId == uRes.data.companyId;
+    }
+
+    function isCompanyAdminForList(uRes, companyId) {
+      return isCompanyMemberForList(uRes, companyId)
+        && uRes.data.role == 'ADMINISTRADOR';
+    }
+
     function canSuperOrAdminAccessAnyModuleWithRes(uRes, companyId, adminKeys) {
       return isSuperAdminRes(uRes)
         || (
           companyId is string
           && isCompanyAdminFromRes(uRes, companyId)
+          && hasAnyAdminModuleWithResources(
+            uRes.data,
+            companyResource(uRes.data.companyId),
+            moduleConfigResource(),
+            adminKeys
+          )
+        );
+    }
+
+    function canSuperOrAdminListAnyModuleWithRes(uRes, companyId, adminKeys) {
+      return isSuperAdminRes(uRes)
+        || (
+          isCompanyAdminForList(uRes, companyId)
           && hasAnyAdminModuleWithResources(
             uRes.data,
             companyResource(uRes.data.companyId),
@@ -624,7 +688,7 @@ service cloud.firestore {
         && (!('verificationMethod' in data) || data.verificationMethod in ['BIOMETRIA_WEBAUTHN', 'SESSAO_PADRAO'])
         && (!('biometricCredentialId' in data) || data.biometricCredentialId == null || (data.biometricCredentialId is string && isValidId(data.biometricCredentialId)))
         && (!('biometricVerifiedAtIso' in data) || data.biometricVerifiedAtIso == null || (data.biometricVerifiedAtIso is string && data.biometricVerifiedAtIso.size() >= 10 && data.biometricVerifiedAtIso.size() <= 40))
-        && data.integrityHash is string && data.integrityHash.size() >= 8 && data.integrityHash.size() <= 128
+        && data.integrityHash is string && data.integrityHash.size() == 64 && data.integrityHash.matches('^[a-f0-9]{64}$')
         && isValidAdminUids(data.adminUids)
         && data.createdAt is timestamp;
     }
@@ -696,7 +760,8 @@ service cloud.firestore {
     function isCompanyAcceptingTimeEntry(data, comp) {
       return comp.status != 'SUSPENSA'
         && (
-          data.gpsStatus in ['DISPENSA_GPS', 'INDISPONIVEL', 'CAPTURADO']
+          (data.gpsStatus == 'DISPENSA_GPS' && data.source == 'PAINEL')
+          || data.gpsStatus in ['INDISPONIVEL', 'CAPTURADO']
           || (
             data.gpsStatus == 'VALIDADO_PERIMETRO'
             && ('geofenceStatus' in data && data.geofenceStatus == 'DENTRO_PERIMETRO')
@@ -904,6 +969,34 @@ service cloud.firestore {
         );
     }
 
+    function canListCompanyMemberOrAdmin(uRes, companyId, ownerUid, adminKeys, employeeKeys) {
+      return isSuperAdminRes(uRes)
+        || (
+          isCompanyMemberForList(uRes, companyId)
+          && (
+            (
+              uRes.data.role == 'ADMINISTRADOR'
+              && hasAnyAdminModuleWithResources(
+                uRes.data,
+                companyResource(uRes.data.companyId),
+                moduleConfigResource(),
+                adminKeys
+              )
+            )
+            || (
+              ownerUid == request.auth.uid
+              && uRes.data.role == 'FUNCIONARIO'
+              && hasAnyEmployeeModuleWithResources(
+                uRes.data,
+                companyResource(uRes.data.companyId),
+                moduleConfigResource(),
+                employeeKeys
+              )
+            )
+          )
+        );
+    }
+
     function canUpdateCompanyWithRes(uRes, companyId, existingData, incomingData) {
       return isSuperAdminRes(uRes)
         || (
@@ -914,7 +1007,7 @@ service cloud.firestore {
           && (
             (incomingData.diff(existingData).affectedKeys().hasOnly(['adminUids', 'updatedAt']) && isAdminModuleAllowedWithResources(uRes.data, companyResource(companyId), moduleConfigResource(), 'admin_admins'))
             || (incomingData.diff(existingData).affectedKeys().hasOnly(['workplaceIds', 'updatedAt']) && isAdminModuleAllowedWithResources(uRes.data, companyResource(companyId), moduleConfigResource(), 'admin_workplaces'))
-            || (incomingData.diff(existingData).affectedKeys().hasOnly(['phone', 'address', 'postalCode', 'city', 'requireGpsOnClock', 'maxGpsAccuracyMeters', 'pushRemindersEnabled', 'reminderGraceMinutes', 'toleranceMinutes', 'normalHourlyRateEur', 'overtimeHourlyRateEur', 'workplaceIds', 'adminUids', 'updatedAt']) && isAdminModuleAllowedWithResources(uRes.data, companyResource(companyId), moduleConfigResource(), 'admin_settings'))
+            || (incomingData.diff(existingData).affectedKeys().hasOnly(['phone', 'address', 'postalCode', 'city', 'requireGpsOnClock', 'maxGpsAccuracyMeters', 'pushRemindersEnabled', 'reminderGraceMinutes', 'toleranceMinutes', 'normalHourlyRateEur', 'overtimeHourlyRateEur', 'updatedAt']) && isAdminModuleAllowedWithResources(uRes.data, companyResource(companyId), moduleConfigResource(), 'admin_settings'))
           )
         );
     }
@@ -942,16 +1035,14 @@ service cloud.firestore {
     function canCreateUserWithRes(uRes, uid, incomingData) {
       return isSuperAdminRes(uRes)
         || (
-          isAuthorizedPrincipalDoc(uRes.data)
-          && incomingData.role == 'ADMINISTRADOR'
+          incomingData.role == 'ADMINISTRADOR'
           && incomingData.companyId is string
           && isCompanyAdminFromRes(uRes, incomingData.companyId)
           && isAdminModuleAllowedWithResources(uRes.data, companyResource(incomingData.companyId), moduleConfigResource(), 'admin_admins')
           && (!('employeeModules' in incomingData) || incomingData.employeeModules == null)
         )
         || (
-          isAuthorizedPrincipalDoc(uRes.data)
-          && incomingData.role == 'FUNCIONARIO'
+          incomingData.role == 'FUNCIONARIO'
           && incomingData.companyId is string
           && isCompanyAdminFromRes(uRes, incomingData.companyId)
           && isAdminModuleAllowedWithResources(uRes.data, companyResource(incomingData.companyId), moduleConfigResource(), 'admin_employees')
@@ -999,6 +1090,7 @@ service cloud.firestore {
           isCompanyAdminFromRes(uRes, existingData.companyId)
           && (
             (incomingData.diff(existingData).affectedKeys().hasOnly(['adminUids', 'updatedAt']) && hasAnyAdminModuleWithResources(uRes.data, companyResource(existingData.companyId), moduleConfigResource(), ['admin_admins', 'admin_employees']))
+            || (incomingData.diff(existingData).affectedKeys().hasOnly(['workplaceId', 'workplaceIds', 'updatedAt']) && hasAnyAdminModuleWithResources(uRes.data, companyResource(existingData.companyId), moduleConfigResource(), ['admin_workplaces', 'admin_employees']))
             || (incomingData.diff(existingData).affectedKeys().hasOnly(['normalHourlyRateEur', 'overtimeHourlyRateEur', 'rateEffectiveFrom', 'updatedAt']) && hasAnyAdminModuleWithResources(uRes.data, companyResource(existingData.companyId), moduleConfigResource(), ['admin_compensation', 'admin_employees']))
             || isAdminModuleAllowedWithResources(uRes.data, companyResource(existingData.companyId), moduleConfigResource(), 'admin_employees')
           )
@@ -1115,44 +1207,56 @@ service cloud.firestore {
     // Planos SaaS
     match /plans/{planId} {
       allow get: if isValidId(planId) && isSignedIn();
-      allow list: if isSuperAdminEmail() || (isSignedIn() && existing().active == true);
-      allow create: if isValidId(planId) && isSuperAdmin() && isValidPlan(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isValidId(planId) && isSuperAdmin() && isValidPlan(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow list: if isSuperAdmin() || (isSignedIn() && existing().active == true);
+      allow create: if isValidId(planId) && isValidPlan(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time && isSuperAdmin();
+      allow update: if isValidId(planId) && isValidPlan(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isSuperAdmin();
       allow delete: if false;
     }
 
     // Configurações globais
     match /globalSettings/{settingId} {
       allow get: if isValidId(settingId) && isSuperAdmin();
-      allow list: if isSuperAdminEmail();
-      allow create, update: if isValidId(settingId) && isSuperAdmin() && isValidGlobalSetting(incoming()) && incoming().updatedAt == request.time;
+      allow list: if isSuperAdmin();
+      allow create, update: if isValidId(settingId) && isValidGlobalSetting(incoming()) && incoming().updatedAt == request.time && isSuperAdmin();
       allow delete: if false;
     }
 
     // Módulos e permissões por nível hierárquico
     match /modulePermissions/{configId} {
-      allow get: if isValidId(configId) && isAuthorizedPrincipal();
-      allow list: if isSuperAdminEmail();
-      allow create, update: if isValidId(configId) && configId == 'default' && isSuperAdmin() && isValidModulePermissions(incoming()) && incoming().updatedAt == request.time;
+      allow get: if isValidId(configId) && (
+        isSuperAdminEmail()
+        || (isSignedIn() && (
+          isActiveRegisteredUser(userResource())
+          || (isVerifiedUser() && request.auth.token.email is string && isPendingInviteRes(pendingInviteResource()))
+        ))
+      );
+      allow list: if isSuperAdmin();
+      allow create, update: if isValidId(configId) && configId == 'default' && isValidModulePermissions(incoming()) && incoming().updatedAt == request.time && isSuperAdmin();
       allow delete: if false;
     }
 
     // Controlo centralizado de sessão única ativa por utilizador
     match /userSessions/{uid} {
       allow get: if isValidId(uid) && isSignedIn() && (
-        (request.auth.uid == uid && isAuthorizedPrincipal())
+        (request.auth.uid == uid && isActiveRegisteredUser(userResource()))
         || isSuperAdmin()
       );
-      allow list: if isSuperAdminEmail();
-      allow create: if isValidId(uid) && isAuthorizedPrincipal() && isValidUserSession(incoming(), uid)
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(uid)
+        && isSignedIn()
         && request.auth.uid == uid
+        && isValidUserSession(incoming(), uid)
         && incoming().version == 1
-        && incoming().updatedAt == request.time;
-      allow update: if isValidId(uid) && isAuthorizedPrincipal() && isValidUserSession(incoming(), uid)
+        && incoming().updatedAt == request.time
+        && (isSuperAdminEmail() || isActiveRegisteredUser(userResource()));
+      allow update: if isValidId(uid)
+        && isSignedIn()
         && request.auth.uid == uid
+        && isValidUserSession(incoming(), uid)
         && incoming().uid == existing().uid
         && incoming().version == existing().version + 1
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (isSuperAdminEmail() || isActiveRegisteredUser(userResource()));
       allow delete: if false;
     }
 
@@ -1160,15 +1264,15 @@ service cloud.firestore {
     match /invitations/{inviteId} {
       allow get: if isValidEmailId(inviteId) && isSignedIn() && (
         isSuperAdminEmail()
-        || (isVerifiedUser() && existing().email == request.auth.token.email)
-        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins', 'admin_employees'])
+        || (isVerifiedUser() && request.auth.token.email is string && inviteId == request.auth.token.email.lower())
+        || (resource != null && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins', 'admin_employees']))
       );
       allow list: if isSuperAdminEmail()
-        || (isSignedIn() && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins', 'admin_employees']));
+        || (isSignedIn() && canSuperOrAdminListAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins', 'admin_employees']));
       allow create: if isValidEmailId(inviteId) && isValidInvitation(incoming(), inviteId)
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && (
-          (isSuperAdminEmail() && exists(/databases/$(database)/documents/companies/$(incoming().companyId)))
+          (isSuperAdmin() && resourceHasMapData(companyResource(incoming().companyId)))
           || (
             isSignedIn()
             && incoming().role == 'FUNCIONARIO'
@@ -1183,7 +1287,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isSuperAdminEmail()
-          || (isVerifiedUser() && existing().email == request.auth.token.email && existing().status == 'PENDENTE' && incoming().status == 'ACEITE' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          || (isVerifiedUser() && request.auth.token.email is string && existing().email == request.auth.token.email.lower() && existing().status == 'PENDENTE' && incoming().status == 'ACEITE' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
           || (isSignedIn() && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins', 'admin_employees']))
         );
       allow delete: if false;
@@ -1196,17 +1300,18 @@ service cloud.firestore {
         || isSuperAdminRes(userResource())
         || isCompanyMemberFromRes(userResource(), companyId)
       );
-      allow list: if isSuperAdminEmail() || (isSignedIn() && request.auth.uid in existing().adminUids);
-      allow create: if isValidId(companyId) && isSuperAdmin() && isValidCompany(incoming())
-        && exists(/databases/$(database)/documents/plans/$(incoming().planId))
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow list: if isSuperAdmin() || (isSignedIn() && request.auth.uid in existing().adminUids);
+      allow create: if isValidId(companyId) && isValidCompany(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && isSuperAdmin()
+        && exists(/databases/$(database)/documents/plans/$(incoming().planId));
       allow update: if isValidId(companyId) && isValidCompany(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           isSuperAdminEmail()
           || (isSignedIn() && canUpdateCompanyWithRes(userResource(), companyId, existing(), incoming()))
-          || canAcceptAdminInviteOnCompany(pendingInviteResource(), companyId, existing(), incoming())
+          || (isVerifiedUser() && request.auth.token.email is string && canAcceptAdminInviteOnCompany(pendingInviteResource(), companyId, existing(), incoming()))
         );
       allow delete: if false;
     }
@@ -1216,17 +1321,16 @@ service cloud.firestore {
       allow get: if isValidId(uid) && isSignedIn() && (
         request.auth.uid == uid
         || isSuperAdminEmail()
-        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins', 'admin_employees'])
+        || (resource != null && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins', 'admin_employees']))
       );
       allow list: if isSuperAdminEmail()
-        || (isSignedIn() && (existing().uid == request.auth.uid || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins'])));
+        || (isSignedIn() && (existing().uid == request.auth.uid || canSuperOrAdminListAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins'])));
       allow create: if isValidId(uid) && isValidUser(incoming(), uid)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
           isSuperAdminEmail()
-          || (isSuperAdminEmail() && request.auth.uid == uid && incoming().role == 'SUPERADMIN')
-          || (isVerifiedUser() && request.auth.uid == uid && canCreateUserFromInvite(pendingInviteResource(), uid, incoming()))
+          || (isVerifiedUser() && request.auth.uid == uid && request.auth.token.email is string && canCreateUserFromInvite(pendingInviteResource(), uid, incoming()))
           || (isSignedIn() && canCreateUserWithRes(userResource(), uid, incoming()))
         );
       allow update: if isValidId(uid) && isValidUser(incoming(), uid)
@@ -1240,10 +1344,11 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Resolução de usernames de administradores por empresa (listagem restrita a Superadmin e Admin da empresa)
+    // Resolução pré-autenticação de usernames de administradores (listagem restrita a Superadmin e Admin da empresa)
     match /adminUsernames/{usernameId} {
       allow get: if isValidUsernameId(usernameId);
-      allow list: if isSuperAdminEmail() || (isAdminOfCompany(existing().companyId) && isAdminModuleAllowed('admin_admins'));
+      allow list: if isSuperAdminEmail()
+        || (isSignedIn() && canSuperOrAdminListAnyModuleWithRes(userResource(), existing().companyId, ['admin_admins']));
       allow create: if isValidUsernameId(usernameId) && isValidAdminUsername(incoming(), usernameId)
         && !exists(/databases/$(database)/documents/appUsernames/$(usernameId))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -1270,11 +1375,11 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Índice global único de nomes de utilizador (funcionários e administradores)
+    // Índice global único pré-autenticação de nomes de utilizador (listagem restrita a Superadmin e Admin da empresa)
     match /appUsernames/{usernameId} {
       allow get: if isValidUsernameId(usernameId);
       allow list: if isSuperAdminEmail()
-        || (isSignedIn() && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_employees', 'admin_admins']));
+        || (isSignedIn() && canSuperOrAdminListAnyModuleWithRes(userResource(), existing().companyId, ['admin_employees', 'admin_admins']));
       allow create: if isValidUsernameId(usernameId) && isValidAppUsername(incoming(), usernameId)
         && !exists(/databases/$(database)/documents/adminUsernames/$(usernameId))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -1314,14 +1419,18 @@ service cloud.firestore {
     match /employees/{employeeId} {
       allow get: if isValidId(employeeId) && isSignedIn() && (
         isSuperAdminEmail()
-        || (isVerifiedUser() && existing().email == request.auth.token.email)
-        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_employees', 'admin_dashboard', 'admin_compensation', 'admin_workplaces', 'admin_timesheets', 'admin_reports'])
-        || (existing().uid == request.auth.uid && isCompanyMemberFromRes(userResource(), existing().companyId))
+        || (
+          resource != null && (
+            (isVerifiedUser() && request.auth.token.email is string && ('email' in existing()) && existing().email == request.auth.token.email.lower())
+            || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_employees', 'admin_dashboard', 'admin_compensation', 'admin_workplaces', 'admin_timesheets', 'admin_reports'])
+            || (existing().uid == request.auth.uid && isCompanyMemberFromRes(userResource(), existing().companyId))
+          )
+        )
       );
       allow list: if isSuperAdminEmail()
-        || (isVerifiedUser() && existing().email == request.auth.token.email)
+        || (isVerifiedUser() && request.auth.token.email is string && existing().email == request.auth.token.email.lower())
         || (isSignedIn() && existing().uid == request.auth.uid)
-        || (isSignedIn() && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_employees', 'admin_dashboard', 'admin_compensation', 'admin_workplaces', 'admin_timesheets', 'admin_reports']));
+        || (isSignedIn() && canSuperOrAdminListAnyModuleWithRes(userResource(), existing().companyId, ['admin_employees', 'admin_dashboard', 'admin_compensation', 'admin_workplaces', 'admin_timesheets', 'admin_reports']));
       allow create: if isValidId(employeeId) && isValidEmployee(incoming())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && (
@@ -1335,7 +1444,7 @@ service cloud.firestore {
         && (
           isSuperAdminEmail()
           || (isSignedIn() && canUpdateEmployeeWithRes(userResource(), existing(), incoming()))
-          || (isPendingInviteRes(pendingInviteResource()) && pendingInviteResource().data.role == 'FUNCIONARIO' && pendingInviteResource().data.companyId == existing().companyId && existing().email == request.auth.token.email && incoming().uid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'updatedAt']))
+          || (isVerifiedUser() && request.auth.token.email is string && ('email' in existing()) && existing().email == request.auth.token.email.lower() && isPendingInviteRes(pendingInviteResource()) && pendingInviteResource().data.role == 'FUNCIONARIO' && pendingInviteResource().data.companyId == existing().companyId && incoming().uid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'updatedAt']))
         );
       allow delete: if false;
     }
@@ -1344,15 +1453,17 @@ service cloud.firestore {
     match /workplaces/{workplaceId} {
       allow get: if isValidId(workplaceId) && isSignedIn() && (
         isSuperAdminEmail()
-        || canReadCompanyMemberOrAdmin(
-          userResource(),
-          existing().companyId,
-          ['admin_workplaces', 'admin_dashboard', 'admin_employees', 'admin_compensation', 'admin_entries', 'admin_reports'],
-          ['employee_clock_in', 'employee_history', 'employee_timesheet']
+        || (
+          resource != null && canReadCompanyMemberOrAdmin(
+            userResource(),
+            existing().companyId,
+            ['admin_workplaces', 'admin_dashboard', 'admin_employees', 'admin_compensation', 'admin_entries', 'admin_reports'],
+            ['employee_clock_in', 'employee_history', 'employee_timesheet']
+          )
         )
       );
       allow list: if isSuperAdminEmail()
-        || (isSignedIn() && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_workplaces', 'admin_dashboard', 'admin_employees', 'admin_compensation', 'admin_entries', 'admin_reports']));
+        || (isSignedIn() && canSuperOrAdminListAnyModuleWithRes(userResource(), existing().companyId, ['admin_workplaces', 'admin_dashboard', 'admin_employees', 'admin_compensation', 'admin_entries', 'admin_reports']));
       allow create: if isValidId(workplaceId) && isValidWorkplace(incoming())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && (
@@ -1374,15 +1485,17 @@ service cloud.firestore {
     match /schedules/{scheduleId} {
       allow get: if isValidId(scheduleId) && isSignedIn() && (
         isSuperAdminEmail()
-        || canReadCompanyMemberOrAdmin(
-          userResource(),
-          existing().companyId,
-          ['admin_schedules', 'admin_employees'],
-          ['employee_clock_in', 'employee_timesheet']
+        || (
+          resource != null && canReadCompanyMemberOrAdmin(
+            userResource(),
+            existing().companyId,
+            ['admin_schedules', 'admin_employees'],
+            ['employee_clock_in', 'employee_timesheet']
+          )
         )
       );
       allow list: if isSuperAdminEmail()
-        || (isSignedIn() && canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_schedules', 'admin_employees']));
+        || (isSignedIn() && canSuperOrAdminListAnyModuleWithRes(userResource(), existing().companyId, ['admin_schedules', 'admin_employees']));
       allow create: if isValidId(scheduleId) && isValidSchedule(incoming())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && (
@@ -1404,14 +1517,15 @@ service cloud.firestore {
     match /timeEntries/{entryId} {
       allow get: if isValidId(entryId) && isSignedIn() && (
         isSuperAdminEmail()
-        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_entries', 'admin_dashboard', 'admin_timesheets', 'admin_reports'])
-        || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_clock_in', 'employee_history', 'employee_timesheet'])
+        || (
+          resource != null && (
+            canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_entries', 'admin_dashboard', 'admin_timesheets', 'admin_reports'])
+            || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_clock_in', 'employee_history', 'employee_timesheet'])
+          )
+        )
       );
       allow list: if isSuperAdminEmail()
-        || (isSignedIn() && (
-          canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_entries', 'admin_dashboard', 'admin_timesheets', 'admin_reports'])
-          || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_clock_in', 'employee_history', 'employee_timesheet'])
-        ));
+        || (isSignedIn() && canListCompanyMemberOrAdmin(userResource(), existing().companyId, existing().employeeUid, ['admin_entries', 'admin_dashboard', 'admin_timesheets', 'admin_reports'], ['employee_clock_in', 'employee_history', 'employee_timesheet']));
       allow create: if isValidId(entryId)
         && isValidTimeEntry(incoming())
         && incoming().employeeUid == request.auth.uid
@@ -1425,22 +1539,25 @@ service cloud.firestore {
     match /workplaceTransfers/{transferId} {
       allow get: if isValidId(transferId) && isSignedIn() && (
         isSuperAdminEmail()
-        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_entries', 'admin_workplaces'])
-        || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_clock_in', 'employee_history'])
+        || (
+          resource != null && (
+            canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_entries', 'admin_workplaces'])
+            || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_clock_in', 'employee_history'])
+          )
+        )
       );
       allow list: if isSuperAdminEmail()
-        || (isSignedIn() && (
-          canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_entries', 'admin_workplaces'])
-          || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_clock_in', 'employee_history'])
-        ));
+        || (isSignedIn() && canListCompanyMemberOrAdmin(userResource(), existing().companyId, existing().employeeUid, ['admin_entries', 'admin_workplaces'], ['employee_clock_in', 'employee_history']));
       allow create: if isValidId(transferId)
         && isValidWorkplaceTransfer(incoming())
         && incoming().employeeUid == request.auth.uid
         && incoming().createdAt == request.time
         && isValidId(incoming().companyId)
         && resourceHasMapData(companyResource(incoming().companyId))
+        && exists(/databases/$(database)/documents/timeEntries/$(incoming().timeEntryId))
         && resourceHasMapData(get(/databases/$(database)/documents/workplaces/$(incoming().toWorkplaceId)))
         && get(/databases/$(database)/documents/workplaces/$(incoming().toWorkplaceId)).data.companyId == incoming().companyId
+        && get(/databases/$(database)/documents/workplaces/$(incoming().toWorkplaceId)).data.active == true
         && (
           isSuperAdmin()
           || (isSignedIn() && canEmployeeCreateWorkplaceTransfer(userResource(), incoming().companyId))
@@ -1452,14 +1569,15 @@ service cloud.firestore {
     match /compensationRates/{rateId} {
       allow get: if isValidId(rateId) && isSignedIn() && (
         isSuperAdminEmail()
-        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_compensation', 'admin_employees', 'admin_timesheets', 'admin_reports'])
-        || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet', 'employee_profile'])
+        || (
+          resource != null && (
+            canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_compensation', 'admin_employees', 'admin_timesheets', 'admin_reports'])
+            || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet', 'employee_profile'])
+          )
+        )
       );
       allow list: if isSuperAdminEmail()
-        || (isSignedIn() && (
-          canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_compensation', 'admin_employees', 'admin_timesheets', 'admin_reports'])
-          || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet', 'employee_profile'])
-        ));
+        || (isSignedIn() && canListCompanyMemberOrAdmin(userResource(), existing().companyId, existing().employeeUid, ['admin_compensation', 'admin_employees', 'admin_timesheets', 'admin_reports'], ['employee_timesheet', 'employee_profile']));
       allow create: if isValidId(rateId) && isValidCompensationRate(incoming())
         && incoming().createdAt == request.time
         && isValidId(incoming().companyId)
@@ -1483,14 +1601,15 @@ service cloud.firestore {
     match /occurrences/{occurrenceId} {
       allow get: if isValidId(occurrenceId) && isSignedIn() && (
         isSuperAdminEmail()
-        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_occurrences', 'admin_dashboard'])
-        || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_justifications', 'employee_timesheet'])
+        || (
+          resource != null && (
+            canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_occurrences', 'admin_dashboard'])
+            || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_justifications', 'employee_timesheet'])
+          )
+        )
       );
       allow list: if isSuperAdminEmail()
-        || (isSignedIn() && (
-          canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_occurrences', 'admin_dashboard'])
-          || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_justifications', 'employee_timesheet'])
-        ));
+        || (isSignedIn() && canListCompanyMemberOrAdmin(userResource(), existing().companyId, existing().employeeUid, ['admin_occurrences', 'admin_dashboard'], ['employee_justifications', 'employee_timesheet']));
       allow create: if isValidId(occurrenceId) && isValidOccurrence(incoming())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && (
@@ -1524,14 +1643,15 @@ service cloud.firestore {
     match /timesheets/{timesheetId} {
       allow get: if isValidId(timesheetId) && isSignedIn() && (
         isSuperAdminEmail()
-        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_timesheets', 'admin_reports', 'admin_signatures'])
-        || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet'])
+        || (
+          resource != null && (
+            canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_timesheets', 'admin_reports', 'admin_signatures'])
+            || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet'])
+          )
+        )
       );
       allow list: if isSuperAdminEmail()
-        || (isSignedIn() && (
-          canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_timesheets', 'admin_reports', 'admin_signatures'])
-          || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet'])
-        ));
+        || (isSignedIn() && canListCompanyMemberOrAdmin(userResource(), existing().companyId, existing().employeeUid, ['admin_timesheets', 'admin_reports', 'admin_signatures'], ['employee_timesheet']));
       allow create: if isValidId(timesheetId) && isValidTimesheet(incoming())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && (
@@ -1558,14 +1678,15 @@ service cloud.firestore {
     match /signatures/{signatureId} {
       allow get: if isValidId(signatureId) && isSignedIn() && (
         isSuperAdminEmail()
-        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_signatures', 'admin_timesheets'])
-        || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet'])
+        || (
+          resource != null && (
+            canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_signatures', 'admin_timesheets'])
+            || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet'])
+          )
+        )
       );
       allow list: if isSuperAdminEmail()
-        || (isSignedIn() && (
-          canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_signatures', 'admin_timesheets'])
-          || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet'])
-        ));
+        || (isSignedIn() && canListCompanyMemberOrAdmin(userResource(), existing().companyId, existing().employeeUid, ['admin_signatures', 'admin_timesheets'], ['employee_timesheet']));
       allow create: if isValidId(signatureId) && isValidSignature(incoming())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && (
@@ -1596,14 +1717,15 @@ service cloud.firestore {
     match /reports/{reportId} {
       allow get: if isValidId(reportId) && isSignedIn() && (
         isSuperAdminEmail()
-        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_reports'])
-        || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet'])
+        || (
+          resource != null && (
+            canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_reports'])
+            || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet'])
+          )
+        )
       );
       allow list: if isSuperAdminEmail()
-        || (isSignedIn() && (
-          canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_reports'])
-          || canReadOwnEmployeeRecord(userResource(), existing().companyId, existing().employeeUid, ['employee_timesheet'])
-        ));
+        || (isSignedIn() && canListCompanyMemberOrAdmin(userResource(), existing().companyId, existing().employeeUid, ['admin_reports'], ['employee_timesheet']));
       allow create: if isValidId(reportId) && isValidReport(incoming())
         && incoming().createdAt == request.time
         && (
@@ -1618,7 +1740,14 @@ service cloud.firestore {
     match /auditLogs/{logId} {
       allow get: if isValidId(logId) && isSuperAdmin();
       allow list: if isSuperAdmin();
-      allow create: if isValidId(logId) && isAuthorizedPrincipal() && isValidAuditLog(incoming()) && incoming().createdAt == request.time;
+      allow create: if isValidId(logId)
+        && isSignedIn()
+        && isValidAuditLog(incoming())
+        && incoming().createdAt == request.time
+        && (
+          isSuperAdminEmail()
+          || isActiveRegisteredAuditActor(userResource(), incoming())
+        );
       allow update, delete: if false;
     }
 
@@ -1626,8 +1755,12 @@ service cloud.firestore {
     match /biometricCredentials/{credDocId} {
       allow get: if isValidId(credDocId) && isSignedIn() && (
         isSuperAdminEmail()
-        || canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile'])
-        || (isCompanyAdmin(existing().companyId))
+        || (
+          resource != null && (
+            canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile'])
+            || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_employees', 'admin_settings'])
+          )
+        )
       );
       allow list: if isSuperAdminEmail()
         || (isSignedIn() && canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile']));
@@ -1655,7 +1788,7 @@ service cloud.firestore {
         );
       allow delete: if isValidId(credDocId) && isSignedIn() && (
         isSuperAdminEmail()
-        || canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile'])
+        || (resource != null && canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile']))
       );
     }
 
@@ -1663,13 +1796,17 @@ service cloud.firestore {
     match /pushSubscriptions/{subDocId} {
       allow get: if isValidId(subDocId) && isSignedIn() && (
         isSuperAdminEmail()
-        || canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile'])
-        || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_settings'])
+        || (
+          resource != null && (
+            canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile'])
+            || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_settings'])
+          )
+        )
       );
       allow list: if isSuperAdminEmail()
         || (isSignedIn() && (
           canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile'])
-          || canSuperOrAdminAccessAnyModuleWithRes(userResource(), existing().companyId, ['admin_settings'])
+          || canSuperOrAdminListAnyModuleWithRes(userResource(), existing().companyId, ['admin_settings'])
         ));
       allow create: if isValidId(subDocId) && isValidPushSubscription(incoming())
         && incoming().ownerUid == request.auth.uid
@@ -1699,7 +1836,7 @@ service cloud.firestore {
         );
       allow delete: if isValidId(subDocId) && isSignedIn() && (
         isSuperAdminEmail()
-        || canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile'])
+        || (resource != null && canSelfManageEmployeeFeature(userResource(), existing().ownerUid, ['employee_clock_in', 'employee_profile']))
       );
     }
   }

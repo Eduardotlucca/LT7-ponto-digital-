@@ -7,7 +7,7 @@ import {
   signOut,
   updatePassword,
 } from 'firebase/auth';
-import { collection, doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDoc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import {
   EmployeeModulePermissions,
   normalizeEmployeeModuleOverrides,
@@ -37,6 +37,96 @@ async function notifyBackendRevokeUser(
   } catch (err) {
     if (!isApiBackendUnavailableError(err)) {
       console.warn('[LT7 Ponto] Falha ao sincronizar revogação de sessão no backend:', err);
+    }
+  }
+}
+
+export function isFirestorePermissionDeniedError(err: unknown): boolean {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    const code = String((err as { code?: unknown }).code).toLowerCase();
+    if (code === 'permission-denied' || code.endsWith('/permission-denied')) {
+      return true;
+    }
+  }
+  return err instanceof Error && /missing or insufficient permissions/i.test(err.message);
+}
+
+async function safeGetDoc(ref: ReturnType<typeof doc>) {
+  try {
+    return await getDoc(ref);
+  } catch (err) {
+    if (isFirestorePermissionDeniedError(err)) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function syncEmployeeEmailInvitationSafe(params: {
+  email: string;
+  fullName: string;
+  companyId: string;
+  jobTitle?: string;
+  adminUids: string[];
+}): Promise<void> {
+  const cleanEmail = params.email.trim().toLowerCase();
+  if (
+    !cleanEmail ||
+    cleanEmail.length < 5 ||
+    cleanEmail.length > 160 ||
+    !/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(cleanEmail) ||
+    isSyntheticAuthEmail(cleanEmail)
+  ) {
+    return;
+  }
+
+  const safeFullName = params.fullName.trim().slice(0, 140);
+  if (safeFullName.length < 2) return;
+  const safeJobTitle = (params.jobTitle ?? '').trim().slice(0, 100);
+  const safeAdmins = sanitizeEmployeeAdminUids(params.adminUids);
+  const inviteRef = doc(db, 'invitations', cleanEmail);
+
+  try {
+    const existingSnap = await getDoc(inviteRef);
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as { companyId?: string; role?: string };
+      if (existingData.companyId === params.companyId && existingData.role === 'FUNCIONARIO') {
+        await updateDoc(inviteRef, {
+          fullName: safeFullName,
+          jobTitle: safeJobTitle,
+          adminUids: safeAdmins,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return;
+    }
+
+    await setDoc(inviteRef, {
+      email: cleanEmail,
+      fullName: safeFullName,
+      role: 'FUNCIONARIO',
+      companyId: params.companyId,
+      jobTitle: safeJobTitle,
+      status: 'PENDENTE',
+      adminUids: safeAdmins,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    // Company admins receive permission-denied on getDoc when the invite does not exist yet
+    // because firestore.rules requires `resource != null` to prevent cross-tenant probing.
+    if (isFirestorePermissionDeniedError(err)) {
+      await setDoc(inviteRef, {
+        email: cleanEmail,
+        fullName: safeFullName,
+        role: 'FUNCIONARIO',
+        companyId: params.companyId,
+        jobTitle: safeJobTitle,
+        status: 'PENDENTE',
+        adminUids: safeAdmins,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
     }
   }
 }
@@ -318,20 +408,30 @@ export async function createEmployeeWithOptionalAccess(
 
     const batch = writeBatch(db);
 
+    const safeFullName = employeeData.fullName.trim().slice(0, 140);
+    const safeEmail = employeeData.email.trim().toLowerCase().slice(0, 160);
+    const safePhone = employeeData.phone.trim().slice(0, 30);
+    const safeNif = employeeData.nif.trim();
+    const safeJobTitle = employeeData.jobTitle.trim().slice(0, 100);
+    const safeDepartment = employeeData.department.trim().slice(0, 100);
+    const safeGroup = employeeData.employeeGroup.trim().slice(0, 100);
+    const safeWorkplaceIds = Array.from(new Set(employeeData.workplaceIds)).slice(0, 50);
+    const safeWorkplaceId = safeWorkplaceIds[0] ?? employeeData.workplaceId ?? null;
+
     const nowIso = new Date().toISOString();
     const newEmpPayload = {
       companyId,
       uid: linkedUid,
-      fullName: employeeData.fullName,
-      email: employeeData.email,
-      phone: employeeData.phone,
-      nif: employeeData.nif,
-      jobTitle: employeeData.jobTitle,
-      department: employeeData.department,
-      employeeGroup: employeeData.employeeGroup,
+      fullName: safeFullName,
+      email: safeEmail,
+      phone: safePhone,
+      nif: safeNif,
+      jobTitle: safeJobTitle,
+      department: safeDepartment,
+      employeeGroup: safeGroup,
       scheduleId: employeeData.scheduleId,
-      workplaceId: employeeData.workplaceId,
-      workplaceIds: employeeData.workplaceIds,
+      workplaceId: safeWorkplaceId,
+      workplaceIds: safeWorkplaceIds,
       normalHourlyRateEur: employeeData.applyImmediateRate ? employeeData.parsedNormalRate : null,
       overtimeHourlyRateEur: employeeData.applyImmediateRate
         ? employeeData.parsedOvertimeRate
@@ -369,15 +469,15 @@ export async function createEmployeeWithOptionalAccess(
     if (normalizedUsername && provisionedAuthUser) {
       batch.set(doc(db, 'users', linkedUid), {
         uid: linkedUid,
-        fullName: employeeData.fullName.slice(0, 140),
-        email: employeeData.email || authEmail,
+        fullName: safeFullName,
+        email: safeEmail || authEmail,
         username: normalizedUsername,
         authEmail,
         authMode: 'USERNAME_PASSWORD',
-        ...(employeeData.phone ? { phone: employeeData.phone.slice(0, 30) } : {}),
+        ...(safePhone ? { phone: safePhone } : {}),
         role: 'FUNCIONARIO',
         companyId,
-        ...(employeeData.jobTitle ? { jobTitle: employeeData.jobTitle.slice(0, 100) } : {}),
+        ...(safeJobTitle ? { jobTitle: safeJobTitle } : {}),
         employeeModules: normalizedEmployeeModules,
         mobileOnly: true,
         active: accessActive,
@@ -400,23 +500,20 @@ export async function createEmployeeWithOptionalAccess(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } else if (employeeData.email.length > 0 && employeeData.email !== '') {
-      // Convite verificado apenas quando existir e-mail associado sem acesso por username
-      batch.set(doc(db, 'invitations', employeeData.email), {
-        email: employeeData.email,
-        fullName: employeeData.fullName,
-        role: 'FUNCIONARIO',
-        companyId,
-        jobTitle: employeeData.jobTitle,
-        status: 'PENDENTE',
-        adminUids: normalizedAdmins,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
     }
 
     await batch.commit();
     batchCommitted = true;
+
+    if (!normalizedUsername && safeEmail.length > 0) {
+      await syncEmployeeEmailInvitationSafe({
+        email: safeEmail,
+        fullName: safeFullName,
+        companyId,
+        jobTitle: safeJobTitle,
+        adminUids: normalizedAdmins,
+      });
+    }
 
     // Remuneração inicial (se indicada) + Auditoria após confirmação atómica do lote
     if (employeeData.parsedNormalRate !== null && employeeData.parsedOvertimeRate !== null) {
@@ -756,11 +853,15 @@ export async function toggleEmployeeAppAccess(params: {
   const accessSuspendedAtIso = nextAccessActive ? null : new Date().toISOString();
   const batch = writeBatch(db);
 
-  batch.update(doc(db, 'users', employee.uid), {
-    active: nextAccessActive,
-    revokedAtIso: accessSuspendedAtIso,
-    updatedAt: serverTimestamp(),
-  });
+  const userRef = doc(db, 'users', employee.uid);
+  const userSnap = await safeGetDoc(userRef);
+  if (userSnap?.exists()) {
+    batch.update(userRef, {
+      active: nextAccessActive,
+      revokedAtIso: accessSuspendedAtIso,
+      updatedAt: serverTimestamp(),
+    });
+  }
 
   batch.update(doc(db, 'employees', employee.id), {
     accessActive: nextAccessActive,
@@ -770,14 +871,16 @@ export async function toggleEmployeeAppAccess(params: {
 
   if (employee.username) {
     const normalizedUsername = normalizeEmployeeUsername(employee.username);
-    const appUsernameRef = doc(db, 'appUsernames', normalizedUsername);
-    const snap = await getDoc(appUsernameRef);
-    if (snap.exists()) {
-      batch.update(appUsernameRef, {
-        active: nextAccessActive,
-        adminUids: normalizedAdmins,
-        updatedAt: serverTimestamp(),
-      });
+    if (isValidEmployeeUsernameFormat(normalizedUsername)) {
+      const appUsernameRef = doc(db, 'appUsernames', normalizedUsername);
+      const snap = await safeGetDoc(appUsernameRef);
+      if (snap?.exists()) {
+        batch.update(appUsernameRef, {
+          active: nextAccessActive,
+          adminUids: normalizedAdmins,
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
   }
 
@@ -785,22 +888,26 @@ export async function toggleEmployeeAppAccess(params: {
 
   await notifyBackendRevokeUser(employee.uid, companyId, !nextAccessActive);
 
-  await recordAuditEntry({
-    companyId,
-    actorUid: actor.uid,
-    actorRole: actor.role,
-    actorName: actor.fullName,
-    actorUsername: actor.username,
-    action: nextAccessActive ? 'FUNCIONARIO_ACESSO_REATIVADO' : 'FUNCIONARIO_ACESSO_SUSPENSO',
-    targetCollection: 'users',
-    targetId: employee.uid,
-    summary:
-      `Acesso ao aplicativo de ${employee.fullName}${employee.username ? ` (@${employee.username})` : ''} ${nextAccessActive ? 'reativado' : 'suspenso'} (histórico preservado).`.slice(
-        0,
-        290
-      ),
-    adminUids: normalizedAdmins,
-  });
+  try {
+    await recordAuditEntry({
+      companyId,
+      actorUid: actor.uid,
+      actorRole: actor.role,
+      actorName: actor.fullName,
+      actorUsername: actor.username,
+      action: nextAccessActive ? 'FUNCIONARIO_ACESSO_REATIVADO' : 'FUNCIONARIO_ACESSO_SUSPENSO',
+      targetCollection: 'users',
+      targetId: employee.uid,
+      summary:
+        `Acesso ao aplicativo de ${employee.fullName}${employee.username ? ` (@${employee.username})` : ''} ${nextAccessActive ? 'reativado' : 'suspenso'} (histórico preservado).`.slice(
+          0,
+          290
+        ),
+      adminUids: normalizedAdmins,
+    });
+  } catch (auditErr) {
+    console.warn('[LT7 Ponto] Falha ao registar auditoria da suspensão/reativação:', auditErr);
+  }
 
   return { accessSuspendedAtIso };
 }
@@ -845,8 +952,8 @@ export async function deleteEmployeeAppAccess(params: {
   const batch = writeBatch(db);
 
   const userRef = doc(db, 'users', revokedUid);
-  const userSnap = await getDoc(userRef);
-  if (userSnap.exists()) {
+  const userSnap = await safeGetDoc(userRef);
+  if (userSnap?.exists()) {
     batch.update(userRef, {
       active: false,
       accessDeleted: true,
@@ -857,10 +964,12 @@ export async function deleteEmployeeAppAccess(params: {
 
   if (employee.username) {
     const normalizedUsername = normalizeEmployeeUsername(employee.username);
-    const appUsernameRef = doc(db, 'appUsernames', normalizedUsername);
-    const usernameSnap = await getDoc(appUsernameRef);
-    if (usernameSnap.exists()) {
-      batch.delete(appUsernameRef);
+    if (isValidEmployeeUsernameFormat(normalizedUsername)) {
+      const appUsernameRef = doc(db, 'appUsernames', normalizedUsername);
+      const usernameSnap = await safeGetDoc(appUsernameRef);
+      if (usernameSnap?.exists()) {
+        batch.delete(appUsernameRef);
+      }
     }
   }
 
@@ -881,22 +990,26 @@ export async function deleteEmployeeAppAccess(params: {
 
   await notifyBackendRevokeUser(revokedUid, companyId, true);
 
-  await recordAuditEntry({
-    companyId,
-    actorUid: actor.uid,
-    actorRole: actor.role,
-    actorName: actor.fullName,
-    actorUsername: actor.username,
-    action: 'FUNCIONARIO_ACESSO_EXCLUIDO',
-    targetCollection: 'employees',
-    targetId: employee.id,
-    summary:
-      `Acesso ao aplicativo de ${employee.fullName}${employee.username ? ` (@${employee.username})` : ''} excluído (registo e histórico de ponto preservados).`.slice(
-        0,
-        290
-      ),
-    adminUids: normalizedAdmins,
-  });
+  try {
+    await recordAuditEntry({
+      companyId,
+      actorUid: actor.uid,
+      actorRole: actor.role,
+      actorName: actor.fullName,
+      actorUsername: actor.username,
+      action: 'FUNCIONARIO_ACESSO_EXCLUIDO',
+      targetCollection: 'employees',
+      targetId: employee.id,
+      summary:
+        `Acesso ao aplicativo de ${employee.fullName}${employee.username ? ` (@${employee.username})` : ''} excluído (registo e histórico de ponto preservados).`.slice(
+          0,
+          290
+        ),
+      adminUids: normalizedAdmins,
+    });
+  } catch (auditErr) {
+    console.warn('[LT7 Ponto] Falha ao registar auditoria da exclusão de acesso:', auditErr);
+  }
 
   return {
     revokedUid,
@@ -928,10 +1041,14 @@ export async function forceEmployeePasswordChangeOnNextLogin(params: {
   const normalizedAdmins = sanitizeEmployeeAdminUids(adminUids);
   const batch = writeBatch(db);
 
-  batch.update(doc(db, 'users', employee.uid), {
-    forcePasswordChange: force,
-    updatedAt: serverTimestamp(),
-  });
+  const userRef = doc(db, 'users', employee.uid);
+  const userSnap = await safeGetDoc(userRef);
+  if (userSnap?.exists()) {
+    batch.update(userRef, {
+      forcePasswordChange: force,
+      updatedAt: serverTimestamp(),
+    });
+  }
   batch.update(doc(db, 'employees', employee.id), {
     forcePasswordChange: force,
     updatedAt: serverTimestamp(),
@@ -939,20 +1056,24 @@ export async function forceEmployeePasswordChangeOnNextLogin(params: {
 
   await batch.commit();
 
-  await recordAuditEntry({
-    companyId,
-    actorUid: actor.uid,
-    actorRole: actor.role,
-    actorName: actor.fullName,
-    actorUsername: actor.username,
-    action: 'FUNCIONARIO_ALTERACAO_PASSWORD_FORCADA',
-    targetCollection: 'users',
-    targetId: employee.uid,
-    summary: force
-      ? `Alteração obrigatória de palavra-passe ativada no próximo login para ${employee.fullName}.`
-      : `Obrigatoriedade de alteração de palavra-passe removida para ${employee.fullName}.`,
-    adminUids: normalizedAdmins,
-  });
+  try {
+    await recordAuditEntry({
+      companyId,
+      actorUid: actor.uid,
+      actorRole: actor.role,
+      actorName: actor.fullName,
+      actorUsername: actor.username,
+      action: 'FUNCIONARIO_ALTERACAO_PASSWORD_FORCADA',
+      targetCollection: 'users',
+      targetId: employee.uid,
+      summary: force
+        ? `Alteração obrigatória de palavra-passe ativada no próximo login para ${employee.fullName}.`
+        : `Obrigatoriedade de alteração de palavra-passe removida para ${employee.fullName}.`,
+      adminUids: normalizedAdmins,
+    });
+  } catch (auditErr) {
+    console.warn('[LT7 Ponto] Falha ao registar auditoria da alteração de palavra-passe:', auditErr);
+  }
 }
 
 export async function resetEmployeePassword(params: {
@@ -1100,8 +1221,8 @@ export async function resetEmployeePassword(params: {
     }
   }
 
-  const userSnap = await getDoc(doc(db, 'users', employee.uid));
-  const userData = userSnap.exists()
+  const userSnap = await safeGetDoc(doc(db, 'users', employee.uid));
+  const userData = userSnap?.exists()
     ? (userSnap.data() as { authEmail?: string; email?: string; active?: boolean })
     : null;
   const authEmail =
@@ -1133,11 +1254,13 @@ export async function resetEmployeePassword(params: {
   }
 
   const batch = writeBatch(db);
-  batch.update(doc(db, 'users', employee.uid), {
-    ...(usernameChanged && requestedUsername ? { username: requestedUsername } : {}),
-    forcePasswordChange,
-    updatedAt: serverTimestamp(),
-  });
+  if (userSnap?.exists()) {
+    batch.update(doc(db, 'users', employee.uid), {
+      ...(usernameChanged && requestedUsername ? { username: requestedUsername } : {}),
+      forcePasswordChange,
+      updatedAt: serverTimestamp(),
+    });
+  }
   batch.update(doc(db, 'employees', employee.id), {
     ...(usernameChanged && requestedUsername ? { username: requestedUsername } : {}),
     temporaryPassword: newPassword,
@@ -1146,10 +1269,10 @@ export async function resetEmployeePassword(params: {
   });
 
   if (usernameChanged && requestedUsername) {
-    if (currentUsername) {
+    if (currentUsername && isValidEmployeeUsernameFormat(currentUsername)) {
       const oldUsernameRef = doc(db, 'appUsernames', currentUsername);
-      const oldUsernameSnap = await getDoc(oldUsernameRef);
-      if (oldUsernameSnap.exists()) {
+      const oldUsernameSnap = await safeGetDoc(oldUsernameRef);
+      if (oldUsernameSnap?.exists()) {
         batch.delete(oldUsernameRef);
       }
     }
@@ -1170,22 +1293,26 @@ export async function resetEmployeePassword(params: {
 
   await batch.commit();
 
-  await recordAuditEntry({
-    companyId,
-    actorUid: actor.uid,
-    actorRole: actor.role,
-    actorName: actor.fullName,
-    actorUsername: actor.username,
-    action: 'FUNCIONARIO_PASSWORD_REDEFINIDA',
-    targetCollection: 'users',
-    targetId: employee.uid,
-    summary:
-      `Credenciais de ${employee.fullName} atualizadas${usernameChanged && requestedUsername ? ` (novo utilizador @${requestedUsername})` : ''}${forcePasswordChange ? ' (troca exigida no próximo login)' : ''}.`.slice(
-        0,
-        290
-      ),
-    adminUids: normalizedAdmins,
-  });
+  try {
+    await recordAuditEntry({
+      companyId,
+      actorUid: actor.uid,
+      actorRole: actor.role,
+      actorName: actor.fullName,
+      actorUsername: actor.username,
+      action: 'FUNCIONARIO_PASSWORD_REDEFINIDA',
+      targetCollection: 'users',
+      targetId: employee.uid,
+      summary:
+        `Credenciais de ${employee.fullName} atualizadas${usernameChanged && requestedUsername ? ` (novo utilizador @${requestedUsername})` : ''}${forcePasswordChange ? ' (troca exigida no próximo login)' : ''}.`.slice(
+          0,
+          290
+        ),
+      adminUids: normalizedAdmins,
+    });
+  } catch (auditErr) {
+    console.warn('[LT7 Ponto] Falha ao registar auditoria da redefinição de senha:', auditErr);
+  }
 
   return {
     message:
@@ -1311,8 +1438,8 @@ export async function reissueEmployeeCredentials(params: {
     const batch = writeBatch(db);
 
     const oldUserRef = doc(db, 'users', oldUid);
-    const oldUserSnap = await getDoc(oldUserRef);
-    if (oldUserSnap.exists()) {
+    const oldUserSnap = await safeGetDoc(oldUserRef);
+    if (oldUserSnap?.exists()) {
       batch.update(oldUserRef, {
         active: false,
         accessDeleted: true,
@@ -1321,10 +1448,10 @@ export async function reissueEmployeeCredentials(params: {
       });
     }
 
-    if (oldUsername && oldUsername !== targetUsername) {
+    if (oldUsername && oldUsername !== targetUsername && isValidEmployeeUsernameFormat(oldUsername)) {
       const oldUsernameRef = doc(db, 'appUsernames', oldUsername);
-      const oldUsernameSnap = await getDoc(oldUsernameRef);
-      if (oldUsernameSnap.exists()) {
+      const oldUsernameSnap = await safeGetDoc(oldUsernameRef);
+      if (oldUsernameSnap?.exists()) {
         batch.delete(oldUsernameRef);
       }
     }
@@ -1355,9 +1482,9 @@ export async function reissueEmployeeCredentials(params: {
 
     const targetUsernameRef = doc(db, 'appUsernames', targetUsername);
     const targetUsernameSnap =
-      oldUsername === targetUsername ? await getDoc(targetUsernameRef) : null;
+      oldUsername === targetUsername ? await safeGetDoc(targetUsernameRef) : null;
 
-    if (targetUsernameSnap && targetUsernameSnap.exists()) {
+    if (targetUsernameSnap?.exists()) {
       batch.update(targetUsernameRef, {
         uid: newUid,
         authEmail,
@@ -1482,8 +1609,8 @@ export async function updateEmployeeModulePermissions(params: {
 
   if (employee.uid && !employee.uid.startsWith('pendente-')) {
     const userRef = doc(db, 'users', employee.uid);
-    const userSnap = await getDoc(userRef);
-    if (userSnap.exists()) {
+    const userSnap = await safeGetDoc(userRef);
+    if (userSnap?.exists()) {
       batch.update(userRef, {
         employeeModules: normalizedModules,
         mobileOnly: true,
@@ -1494,22 +1621,26 @@ export async function updateEmployeeModulePermissions(params: {
 
   await batch.commit();
 
-  await recordAuditEntry({
-    companyId,
-    actorUid: actor.uid,
-    actorRole: actor.role,
-    actorName: actor.fullName,
-    actorUsername: actor.username,
-    action: 'FUNCIONARIO_MODULOS_ATUALIZADOS',
-    targetCollection: 'employees',
-    targetId: employee.id,
-    summary:
-      `Módulos mobile de "${employee.fullName}"${employee.username ? ` (@${employee.username})` : ''} atualizados na empresa.`.slice(
-        0,
-        290
-      ),
-    adminUids: normalizedAdmins,
-  });
+  try {
+    await recordAuditEntry({
+      companyId,
+      actorUid: actor.uid,
+      actorRole: actor.role,
+      actorName: actor.fullName,
+      actorUsername: actor.username,
+      action: 'FUNCIONARIO_MODULOS_ATUALIZADOS',
+      targetCollection: 'employees',
+      targetId: employee.id,
+      summary:
+        `Módulos mobile de "${employee.fullName}"${employee.username ? ` (@${employee.username})` : ''} atualizados na empresa.`.slice(
+          0,
+          290
+        ),
+      adminUids: normalizedAdmins,
+    });
+  } catch (auditErr) {
+    console.warn('[LT7 Ponto] Falha ao registar auditoria dos módulos do funcionário:', auditErr);
+  }
 
   return normalizedModules;
 }
